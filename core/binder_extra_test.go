@@ -308,3 +308,85 @@ func TestCompileBindPlanErrors(t *testing.T) {
 		t.Fatalf("steps = %d want 2", len(plan.steps))
 	}
 }
+
+// --- bind tag 逗号选项与 default 回填（query:status,default=all）---
+
+func TestBindTagWithOptionsAndDefaults(t *testing.T) {
+	t.Parallel()
+
+	// parseBindSource：选项解析矩阵。
+	t.Run("parse", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			tag            string
+			wantSrc        bindSource
+			wantName       string
+			wantDef        string
+			wantHasDef     bool
+			wantParseError bool
+		}{
+			{tag: "query:status,default=all", wantSrc: srcQuery, wantName: "status", wantDef: "all", wantHasDef: true},
+			{tag: "query:page", wantSrc: srcQuery, wantName: "page"},
+			{tag: "path:id,required", wantSrc: srcPath, wantName: "id", wantParseError: true},
+			{tag: "header:X-Request-Id,default=none", wantSrc: srcHeader, wantName: "X-Request-Id", wantDef: "none", wantHasDef: true},
+			{tag: "query:status,default=", wantParseError: true},
+			{tag: "query:status,bogus=1", wantParseError: true},
+			{tag: "query:,default=all", wantParseError: true},
+			{tag: "query:page,", wantSrc: srcQuery, wantName: "page"},
+			{tag: "default=fallback", wantSrc: srcDefault, wantDef: "fallback", wantHasDef: true},
+		}
+		for _, tc := range cases {
+			src, name, def, hasDef, err := parseBindSource(tc.tag)
+			if tc.wantParseError {
+				if err == nil {
+					t.Errorf("parseBindSource(%q): want error, got src=%v name=%q", tc.tag, src, name)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatalf("parseBindSource(%q): %v", tc.tag, err)
+			}
+			if src != tc.wantSrc || name != tc.wantName || def != tc.wantDef || hasDef != tc.wantHasDef {
+				t.Errorf("parseBindSource(%q) = (%v,%q,%q,%v), want (%v,%q,%q,%v)",
+					tc.tag, src, name, def, hasDef, tc.wantSrc, tc.wantName, tc.wantDef, tc.wantHasDef)
+			}
+		}
+	})
+
+	// 端到端：query 缺省回填 default，缺省值参与 oneof 裁决；显式传值覆盖默认。
+	t.Run("endpoint-default", func(t *testing.T) {
+		t.Parallel()
+		type reqT struct {
+			Status string `bind:"query:status,default=all" validate:"oneof=all|pending|paid"`
+		}
+		type respT struct {
+			Status string `json:"status"`
+		}
+		newApp := func(t *testing.T) http.Handler {
+			t.Helper()
+			a, r := testApp(t)
+			Get(r, "/echo", func(c *Context, req *reqT) (*respT, error) {
+				return &respT{Status: req.Status}, nil
+			}, Public())
+			return a.Handler()
+		}
+
+		// 缺省 → default=all。
+		rec := doReq(t, newApp(t), http.MethodGet, "/echo", nil, nil)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"all"`) {
+			t.Fatalf("default query: status %d body %s", rec.Code, rec.Body.String())
+		}
+
+		// 显式合法值覆盖默认。
+		rec2 := doReq(t, newApp(t), http.MethodGet, "/echo?status=paid", nil, nil)
+		if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), `"status":"paid"`) {
+			t.Fatalf("explicit query: status %d body %s", rec2.Code, rec2.Body.String())
+		}
+
+		// 显式非法值仍被 oneof 拒绝。
+		rec3 := doReq(t, newApp(t), http.MethodGet, "/echo?status=bogus", nil, nil)
+		if rec3.Code != http.StatusBadRequest {
+			t.Fatalf("invalid query: status %d body %s", rec3.Code, rec3.Body.String())
+		}
+	})
+}

@@ -189,8 +189,38 @@ func walkFields(t reflect.Type, pattern string, pathParams map[string]bool, step
 }
 
 // parseBindSource 解析 bind tag："path:id"、"query:page"、"header:X-Request-Id"、"default=5"。
-// 空或 "json" 表示 JSON 绑定。
+// path/query/header 可携带逗号分隔选项，目前支持 default=<v>：
+// 例如 "query:status,default=all"。空或 "json" 表示 JSON 绑定。
 func parseBindSource(tag string) (src bindSource, name, defaultVal string, hasDefault bool, err error) {
+	simple := func(prefix string, src bindSource, canon bool) (bindSource, string, string, bool, error) {
+		rest := strings.TrimPrefix(tag, prefix)
+		name, opts, _ := strings.Cut(rest, ",")
+		if name == "" {
+			return srcJSON, "", "", false, fmt.Errorf("bind tag %q: empty %s name", tag, strings.TrimSuffix(prefix, ":"))
+		}
+		defaultVal, hasDefault := "", false
+		for opts != "" {
+			var opt string
+			opt, opts, _ = strings.Cut(opts, ",")
+			switch {
+			case opt == "":
+				// 容忍尾逗号/空选项。
+			case strings.HasPrefix(opt, "default="):
+				defaultVal = strings.TrimPrefix(opt, "default=")
+				if defaultVal == "" {
+					return srcJSON, "", "", false, fmt.Errorf("bind tag %q: empty default value", tag)
+				}
+				hasDefault = true
+			default:
+				return srcJSON, "", "", false, fmt.Errorf(
+					"bind tag %q: unknown option %q (want default=<v>)", tag, opt)
+			}
+		}
+		if canon {
+			name = http.CanonicalHeaderKey(name)
+		}
+		return src, name, defaultVal, hasDefault, nil
+	}
 	switch {
 	case tag == "", tag == "json":
 		return srcJSON, "", "", false, nil
@@ -201,23 +231,11 @@ func parseBindSource(tag string) (src bindSource, name, defaultVal string, hasDe
 		}
 		return srcDefault, "", v, true, nil
 	case strings.HasPrefix(tag, "path:"):
-		n := strings.TrimPrefix(tag, "path:")
-		if n == "" {
-			return srcJSON, "", "", false, fmt.Errorf("bind tag %q: empty path name", tag)
-		}
-		return srcPath, n, "", false, nil
+		return simple("path:", srcPath, false)
 	case strings.HasPrefix(tag, "query:"):
-		n := strings.TrimPrefix(tag, "query:")
-		if n == "" {
-			return srcJSON, "", "", false, fmt.Errorf("bind tag %q: empty query name", tag)
-		}
-		return srcQuery, n, "", false, nil
+		return simple("query:", srcQuery, false)
 	case strings.HasPrefix(tag, "header:"):
-		n := strings.TrimPrefix(tag, "header:")
-		if n == "" {
-			return srcJSON, "", "", false, fmt.Errorf("bind tag %q: empty header name", tag)
-		}
-		return srcHeader, http.CanonicalHeaderKey(n), "", false, nil
+		return simple("header:", srcHeader, true)
 	default:
 		return srcJSON, "", "", false, fmt.Errorf(
 			"unknown bind source %q (want path:<name>, query:<name>, header:<name>, default=<v> or json)", tag)
@@ -403,7 +421,18 @@ func (p *bindPlan) bind(r *http.Request, ptr unsafe.Pointer) []FieldViolation {
 			continue
 		}
 		if !present {
-			if s.required {
+			switch {
+			case s.hasDefault:
+				// 参数缺省时回填 default（query:status,default=all 等）。
+				fieldPtr := unsafe.Add(ptr, s.offset)
+				if s.multi != nil {
+					if derr := s.multi(fieldPtr, []string{s.defaultVal}); derr != nil {
+						out = append(out, FieldViolation{Field: field, Rule: "parse", Message: derr.Error()})
+					}
+				} else if derr := s.assign(fieldPtr, s.defaultVal); derr != nil {
+					out = append(out, FieldViolation{Field: field, Rule: "parse", Message: derr.Error()})
+				}
+			case s.required:
 				out = append(out, FieldViolation{Field: field, Rule: "required",
 					Message: fmt.Sprintf("parameter %q is required", s.name)})
 			}
