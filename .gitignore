@@ -1,0 +1,17 @@
+# Build & tooling artifacts
+/bin/
+/dist/
+*.test
+*.out
+coverage*.txt
+bench-*.txt
+
+# Editor & OS noise
+.idea/
+.vscode/
+.DS_Store
+
+# Local runtime state
+*.log
+.ggo-baseline.json.bak
+/.gocache/

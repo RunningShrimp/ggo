@@ -1,0 +1,171 @@
+# gGo AI 友好型 Harness 与架构边界门禁规范
+
+- 状态：Draft v1.0
+- 理论依据：`AI友好型开发框架特征.md`（`Agent = Model + Harness`、ACI/AX、棘轮机制与验证税前置）
+- 目标：将原本依赖人类代码审查的“验证税（Verification Tax）”前置为秒级可执行的确定性机器门禁，使人类与 AI Agent 均能低成本、低返工地高频迭代企业级 Go 代码。
+
+---
+
+## 1. 为什么必须内置 Harness
+
+行业基准实证表明：
+1. **概率联乘衰减**：多步自主开发链路中，单步 95% 准确率连续执行 20 步后整体成功率仅约 36%。高可靠交付必须依靠每一步的即时校验与快速自愈，而非指望模型单次零失误。
+2. **失败集中在行为与契约层**：类型错误仅消耗编码 Agent 不到 1% 的时间，绝大部分生产缺陷源于行为逻辑遗漏、接口契约破坏、权限漏控、并发竞态与跨模块隐式耦合。
+3. **Go 跨文件补丁痛点**：缺少显式模块地图、零配置内存测试环境和统一静态门禁时，AI 在 Go 大仓中极易出现跨文件遗漏或破坏既有边界。
+
+因此，`gGo` 将 `testkit`、`analyzer`、`cmd/ggo`（Headless CLI + MCP）作为框架一等公民（Layer 2）。
+
+---
+
+## 2. `ggo/testkit`：零配置内存行为测试底座
+
+`testkit` 直接包装 `core.App.Handler()`，无需监听真实端口、无需拉起外部 Docker 容器即可在毫秒级完成完整 HTTP → 鉴权 → 绑定校验 → 业务逻辑 → 错误映射的端到端行为测试。
+
+### 核心能力
+
+```go
+package testkit
+
+type TestApp struct { /* ... */ }
+
+func NewApp(t testing.TB, mods ...core.Module) *TestApp
+func NewAppWithOptions(t testing.TB, opts ...core.Option) *TestApp
+
+// 流式请求构造器（内置鉴权身份模拟，无需伪造 JWT 字符串）
+func (a *TestApp) Get(path string) *RequestBuilder
+func (a *TestApp) Post(path string) *RequestBuilder
+func (a *TestApp) Put(path string) *RequestBuilder
+func (a *TestApp) Patch(path string) *RequestBuilder
+func (a *TestApp) Delete(path string) *RequestBuilder
+
+// 身份、时钟与并发辅助
+func (r *RequestBuilder) AsUser(userID string, perms ...string) *RequestBuilder
+func (r *RequestBuilder) Anonymous() *RequestBuilder
+func (r *RequestBuilder) Header(k, v string) *RequestBuilder
+func (r *RequestBuilder) JSON(body any) *RequestBuilder
+func (r *RequestBuilder) Do() *ResponseAssertion
+
+// 契约与错误断言
+func (res *ResponseAssertion) AssertStatus(code int) *ResponseAssertion
+func (res *ResponseAssertion) AssertErrorCode(code string) *ResponseAssertion
+func (res *ResponseAssertion) AssertJSONPath(path string, want any) *ResponseAssertion
+func (res *ResponseAssertion) Decode(target any) *ResponseAssertion
+```
+
+关键特性：
+- **零外部依赖起步**：配合 `kit/data` 的内存/SQLite 事务回滚沙箱与 Fake Clock，每条测试用例默认毫秒级独立执行，支持 `t.Parallel()` 并发测试与 `-race` 竞态检测。
+- **契约自动校验**：测试执行时可选开启 Schema 校验，确保实际响应体与端点注册的 `Resp` 类型及 `Errors(...)` 声明 100% 一致，防止契约漂移。
+
+---
+
+## 3. `ggo/analyzer`：确定性架构边界与安全门禁
+
+基于 Go 官方 `golang.org/x/tools/go/analysis` 实现，直接解析源码 AST 与类型信息，**拒绝将可机械化校验的规则只停留在自然语言文档中**。
+
+### 3.1 受保护边界与内置规则集（首批 7 条高信号规则）
+
+| 规则 ID | 检查对象 | 阻断条件 | 防范的失效模式 |
+| :--- | :--- | :--- | :--- |
+| `GGO001` | 模块导入边界 | `internal/modules/<A>` 直接导入 `internal/modules/<B>` 的非契约实现包 | 跨模块耦合、架构腐化、AI 随意绕过接口直连内部仓储 |
+| `GGO002` | 路由鉴权显式性 | 注册 `core.Get/Post/.../Raw` 时未显式传入 `Public()`、`RequireAuth()` 或 `RequirePerm()` | 重构或新增接口遗漏鉴权导致越权漏洞 |
+| `GGO003` | 禁用 `init()` 与可变包级依赖 | 业务模块中声明 `func init()` 或包级 `*sql.DB` / `*http.Client` 全局状态 | 隐式初始化顺序陷阱、测试污染、不可替换依赖 |
+| `GGO004` | 错误单次处理规则 | 同一 `if err != nil` 分支中既调用 `slog.Error*` 又返回该 `err` | 错误日志在调用链中被重复打印 N 次 |
+| `GGO005` | Context 断链检测 | 在携带 `ctx context.Context` 参数的函数内部重新调用 `context.Background()`/`context.TODO()` 传入下游 I/O | 超时失效、Trace 断链、优雅停机无法取消在途任务 |
+| `GGO006` | 外部调用超时约束 | 创建 `&http.Client{}` 未设置 `Timeout` 或未配置 `Transport` 限制 | 慢下游耗尽 Goroutine 与连接池导致雪崩 |
+| `GGO007` | 高基数指标标签检查 | 在 Prometheus/OTel 指标标签中传入疑似动态 ID（如 `r.URL.Path`、`userID`、`orderID`） | 指标基数爆炸打垮监控存储 |
+
+### 3.2 Diff 模式 vs Audit 模式与历史基线治理
+
+参考仓库契约与边界治理最佳实践，防止存量项目引入门禁后因历史债导致永久报红：
+- **`--mode diff`（默认内环 & PR 门禁）**：仅对 `git diff` 变更文件与新增代码执行阻断检查，确保**零新增架构漂移（Freeze New Violations First）**。
+- **`--mode audit`（周期巡检 & 质量报告）**：扫描全仓库并输出按模块汇总的债务快照报告。
+- **Baseline / Allowlist 策略**：存量违规可显式登记到 `.ggo-baseline.json`（每条记录必须包含 `file`、`rule`、`owner`、`reason` 与 `expires_at`），禁止静默忽略；基线只允许缩减（棘轮机制），新增违规直接失败。
+
+### 3.3 “报错即 Prompt”的诊断输出结构
+
+所有静态检查失败、构建失败与测试失败，均输出机器可解析且自带修复指向的结构化诊断，促成 Agent 单轮自愈：
+
+```json
+{
+  "tool": "ggo-analyzer",
+  "mode": "diff",
+  "passed": false,
+  "violations": [
+    {
+      "rule": "GGO002",
+      "severity": "error",
+      "path": "internal/modules/order/module.go",
+      "line": 24,
+      "column": 2,
+      "reason": "endpoint POST /v1/orders has no explicit auth policy option",
+      "context": "core.Post(r, \"/v1/orders\", m.createOrder, core.Summary(\"create order\"))",
+      "suggested_fix": "Add core.RequirePerm(\"order:create\"), core.RequireAuth(), or core.Public() to endpoint options."
+    }
+  ]
+}
+```
+
+---
+
+## 4. `cmd/ggo`：面向 Agent 的双接口设计（Headless CLI + MCP）
+
+### 4.1 Headless CLI 契约
+
+`cmd/ggo` 严格遵循非交互式无头设计：
+- **零交互阻塞**：绝不在终端等待用户输入确认或密码；缺失必需参数直接报错并退出。
+- **双输出格式**：默认人类可读精简文本，传入 `--format=json` 输出严格 JSON Schema，供 CI 与 Agent 直接解析。
+- **定量截断防上下文溢出**：检索与报错列表默认限制返回前 50 条并附带总计与缩窄查询建议，防止全量输出撑爆上下文窗口。
+- **确定性退出码**：
+  - `0`：全部通过
+  - `1`：代码编译、测试或架构门禁失败（可自愈错误）
+  - `2`：参数错误或配置非法（调用方式错误）
+  - `3`：环境/外部依赖不可用（基础设施异常，需升级人工介入）
+
+核心子命令一览：
+
+| 命令 | 作用 | 典型耗时目标 |
+| :--- | :--- | :--- |
+| `ggo check [--mode=diff\|audit] [--format=json]` | 内环一站式门禁：编译 + `analyzer` + 变更相关 `go test -race` + 契约漂移检测 | `< 3s`（增量内环） |
+| `ggo map --compact [--module=order] [--format=json\|md]` | 基于 AST 导出低 Token 体积的模块拓扑、路由契约、权限表与错误码清单 | `< 500ms` |
+| `ggo docs llms [--out=.]` | 从单一事实来源生成 `openapi.json`、`llms.txt`、`llms-full.txt` 与 `/.well-known/skills/index.json` | `< 1s` |
+| `ggo new <app-name>` | 按垂直切片模板初始化企业级应用（自动生成 `<3000` 字符的 `AGENTS.md` 与 `Makefile`） | `< 500ms` |
+| `ggo gen module <name>` | 生成标准垂直切片骨架（`contract.go`、`module.go`、`service.go`、`repo.go`、`<name>_test.go`） | `< 300ms` |
+| `ggo mcp` | 启动本地 stdio MCP Server，向 Coding Agent 提供符号级与门禁工具 | 常驻轻量进程 |
+
+### 4.2 内置 MCP Server 工具清单（`ggo mcp`）
+
+为避免 Agent 在大仓中依赖盲目 `grep` 翻页导致上下文塌陷，`ggo mcp` 暴露最小高信噪比工具集：
+1. `ggo_project_map(module?, max_tokens?)`：返回模块依赖图与路由/权限/错误码契约索引。
+2. `ggo_endpoint_inspect(method, path)`：精确返回单个端点的 Req/Resp Schema、鉴权策略、文件行号与关联测试路径。
+3. `ggo_check_diff(paths?)`：执行增量编译、架构边界检查与受影响包的 `-race` 测试，返回结构化诊断。
+4. `ggo_run_behavior_test(module, test_pattern?)`：运行指定垂直切片的内存端到端测试并折叠无关日志，仅返回失败断言与上下文片段。
+
+### 4.3 零幻觉文档发现协议（AX Discovery）
+
+基于 `gGo` 构建的框架自身与业务服务均默认支持：
+- `llms.txt`（精简导航，`< 4KB`）：列出模块清单、核心约定与关键文件指针。
+- `llms-full.txt`（全量去噪纯文本 API 参考）：由源码与注释直接生成，与当前 `go.mod` 版本 100% 同步，消除模型训练截断期造成的 API 幻觉。
+- 可选 HTTP 内容协商中间件：对文档路径响应 `Accept: text/markdown` 请求头，直接返回纯 Markdown 而非 HTML。
+
+---
+
+## 5. 三层反馈闭环与六维度量体系
+
+### 5.1 三层反馈闭环（Three-Loop Ratchet）
+
+1. **内环（Inner Loop，秒级）**：编码/AI 修改文件后立即运行 `ggo check --mode=diff --format=json`；未通过则直接依据 `suggested_fix` 与失败测试断言在单轮内自愈，不打扰人类。
+2. **外环（Outer Loop，PR 合并边界）**：CI 执行全量 `go test -race ./...`、`ggo check --mode=audit`、`golangci-lint`、安全扫描（`govulncheck`）与性能基准 `benchstat` 回归对比。
+3. **元环（Meta Loop，周级演进）**：复盘人类在 PR Review 中反复指出的缺陷类型，**优先编写一条新的 `ggo/analyzer` 规则或 `testkit` 断言，而不是往 `AGENTS.md` 追加冗长自然语言**；同时监控规则误报率防止过约束。
+
+### 5.2 六项核心工程度量指标
+
+团队在研发与推广 `gGo` 时，以如下 6 项量化指标评估框架对人机协同效能的真实收益：
+
+| 指标 | 定义 | 采集来源 |
+| :--- | :--- | :--- |
+| **任务解决率（Task Resolution Rate）** | 提交变更经全套自动化门禁（编译+边界+行为测试）一次通过的比例 | CI 流水线统计 |
+| **首次通过率（Pass@1）** | 无需人类额外提示或多次返工即通过 `ggo check` 的任务占比 | 基准任务集评测 |
+| **代码翻修率（Code Churn Rate）** | 合入后 14 天内被回滚或重写的 AI/人工代码占比 | Git 提交历史分析 |
+| **验证税（Verification Tax）** | PR 首次提交到获批合并的人工审查耗时 | PR 生命周期指标 |
+| **底座约束效应（Harness Constraint Effect）** | 固定底层模型，开启 `ggo/analyzer + testkit + ggo map` 前后任务解决率与 Token 消耗净变化 | 对照评测集（参考 `eval-harness`） |
+| **缺陷逃逸率（Defect Escape Rate）** | 绕过所有自动门禁流入生产环境的缺陷占比 | 线上故障归因统计 |

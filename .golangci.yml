@@ -1,0 +1,35 @@
+# gGo 统一静态检查配置：高信号规则，禁止过约束噪音。
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: none
+  enable:
+    - govet        # 可疑结构与拷贝锁
+    - errcheck     # 未检查错误
+    - staticcheck  # 高信号静态缺陷
+    - unused       # 死代码
+    - ineffassign  # 无效赋值
+    - gosimple     # 可简化的代码
+    - misspell     # 拼写
+
+linters-settings:
+  errcheck:
+    check-type-assertions: false
+  govet:
+    enable-all: false
+    enable:
+      - fieldalignment  # 热路径结构体对齐（docs/design/04 §3.1）
+      - shadow
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  exclude-rules:
+    # 测试允许宽松的错误断言风格
+    - path: _test\.go
+      linters:
+        - errcheck
