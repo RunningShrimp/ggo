@@ -27,6 +27,8 @@ func run(args []string) int {
 	switch args[0] {
 	case "check":
 		return cmdCheck(args[1:])
+	case "mcp":
+		return cmdMCP(args[1:])
 	case "version":
 		fmt.Printf("ggo %s\n", version)
 		return 0

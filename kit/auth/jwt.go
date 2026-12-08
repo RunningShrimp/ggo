@@ -37,14 +37,14 @@ var supportedAlgs = map[string]bool{
 
 // jwtClaims 是 RFC 7519 标准声明子集 + 自由扩展。
 type jwtClaims struct {
-	Sub   string          `json:"sub"`
-	Iss   string          `json:"iss"`
-	Aud   audience        `json:"aud"`
-	Exp   int64           `json:"exp"`
-	Nbf   int64           `json:"nbf"`
-	Roles []string        `json:"-"`
-	Perms []string        `json:"-"`
-	Raw   map[string]any  `json:"-"`
+	Sub   string         `json:"sub"`
+	Iss   string         `json:"iss"`
+	Aud   audience       `json:"aud"`
+	Exp   int64          `json:"exp"`
+	Nbf   int64          `json:"nbf"`
+	Roles []string       `json:"-"`
+	Perms []string       `json:"-"`
+	Raw   map[string]any `json:"-"`
 }
 
 // audience 兼容字符串与数组两种 aud 形态。
@@ -94,8 +94,8 @@ type KeyProvider interface {
 // JWTVerifier 实现 core.AuthVerifier：解析 Bearer JWT 并按白名单算法与
 // 标准声明校验，映射 claims 至 core.Principal。
 type JWTVerifier struct {
-	cfg    JWTConfig
-	algOK  map[string]bool
+	cfg        JWTConfig
+	algOK      map[string]bool
 	rolesClaim string
 	permsClaim string
 }

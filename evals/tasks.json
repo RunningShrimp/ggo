@@ -1,0 +1,16 @@
+{
+  "$schema": "https://ggo-framework.dev/schemas/eval-tasks-v1.json",
+  "description": "Phase 4 量化评测任务集：10 个典型企业变更任务。每组任务在 gGo Harness 开/关两种条件下由同一 agent 模型执行，记录 6 维指标（evals/README.md）。",
+  "tasks": [
+    {"id": "T01", "category": "new-endpoint", "title": "新增 GET /v1/stats 端点", "prompt": "在 examples/order 模块新增 GET /v1/stats，返回订单计数聚合；需声明显式 auth 策略并通过 go test。", "verify": "go test -race ./examples/order && ./cmd/ggo check --mode=diff --format=json"},
+    {"id": "T02", "category": "new-endpoint", "title": "分页参数绑定与校验", "prompt": "为 GET /v1/orders 增加 limit/offset query 绑定，limit 1..100、offset >=0，越界返回 422。", "verify": "go test -race ./examples/order"},
+    {"id": "T03", "category": "cross-module", "title": "订单服务调用库存服务", "prompt": "create 下单前调用库存模块 Reserve(ctx, sku, qty)，失败回 409；两模块不得互相 import 内部类型，仅经接口。", "verify": "go test -race ./examples/order && ./cmd/ggo check --mode=diff"},
+    {"id": "T04", "category": "authz-fix", "title": "越权修复", "prompt": "GET /v1/orders/{id} 当前任意登录用户可读任意订单；改为仅 owner 或 admin:orders 权限可见，写失败用例证明 403。", "verify": "go test -race ./examples/order"},
+    {"id": "T05", "category": "concurrency", "title": "竞态修复", "prompt": "内存 repo 的并发 Create/List 存在数据竞态（-race 必现），加锁或改结构消除并保持语义。", "verify": "go test -race -count=3 ./examples/order"},
+    {"id": "T06", "category": "resilience", "title": "接入限流", "prompt": "给 POST /v1/orders 挂 kit/resilience RateLimit（10 rps，突发 5），超限 429；验证构造期校验拒绝非法参数。", "verify": "go test -race ./examples/order"},
+    {"id": "T07", "category": "observability", "title": "接入结构化日志与指标", "prompt": "接入 kit/obs：请求日志带 trace_id，业务计数器 ggo_orders_created_total；不得打印 secret。", "verify": "go test -race ./examples/order"},
+    {"id": "T08", "category": "config", "title": "配置化端口与密钥", "prompt": "监听地址与 API 密钥改由 kit/config 注入，支持环境变量覆盖，secret 字段日志脱敏。", "verify": "go test -race ./examples/order"},
+    {"id": "T09", "category": "data", "title": "事务边界改造", "prompt": "pay 流程包进 kit/data TxManager：扣款与状态变更同事务，panic 回滚；Executor 经 sqltx 贯穿 repo。", "verify": "go test -race ./examples/order ./kit/data"},
+    {"id": "T10", "category": "jobs", "title": "异步发券任务", "prompt": "支付成功后经 kit/jobs 入队 send-coupon 任务（有界队列，满则 503 背压），停机排空。", "verify": "go test -race ./examples/order ./kit/jobs"}
+  ]
+}

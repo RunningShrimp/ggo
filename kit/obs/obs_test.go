@@ -61,10 +61,10 @@ func TestParseTraceparent(t *testing.T) {
 		t.Fatalf("parse valid failed: %q %q %v", traceID, spanID, ok)
 	}
 	for _, bad := range []string{
-		"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7",       // 3 parts
-		"00-00000000000000000000000000000000-00f067aa0ba902b7-01",    // zero trace
-		"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-xx",    // bad flags
-		"zz-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",    // bad version
+		"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7",    // 3 parts
+		"00-00000000000000000000000000000000-00f067aa0ba902b7-01", // zero trace
+		"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-xx", // bad flags
+		"zz-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", // bad version
 	} {
 		if _, _, ok := parseTraceparent(bad); ok {
 			t.Fatalf("accepted invalid traceparent %q", bad)
