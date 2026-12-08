@@ -1,0 +1,284 @@
+package testkit
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ggo-framework/ggo/core"
+)
+
+// ---- 测试夹具：最小订单模块 ----
+
+type orderReq struct {
+	ID   string `bind:"path:id"`
+	Note string `json:"note"`
+}
+
+type orderResp struct {
+	ID   string `json:"id"`
+	Note string `json:"note"`
+}
+
+type emptyReq struct{}
+
+// createReq 是 POST /orders 的请求体：无路径参数。
+type createReq struct {
+	Note string `json:"note"`
+}
+
+type pingResp struct {
+	Subject string `json:"subject"`
+}
+
+// orderModule 覆盖三类鉴权策略与一个带 Errors 声明的端点。
+type orderModule struct{}
+
+func (orderModule) Name() string { return "orders" }
+
+func (orderModule) Routes(r *core.Router) {
+	core.Get[orderReq, orderResp](r, "/orders/{id}",
+		func(_ *core.Context, req *orderReq) (*orderResp, error) {
+			return &orderResp{ID: req.ID, Note: "n"}, nil
+		}, core.Public())
+
+	core.Get[emptyReq, pingResp](r, "/auth/ping",
+		func(c *core.Context, _ *emptyReq) (*pingResp, error) {
+			p, _ := c.Principal()
+			return &pingResp{Subject: p.Subject}, nil
+		}, core.RequireAuth())
+
+	core.Post[createReq, orderResp](r, "/orders",
+		func(_ *core.Context, req *createReq) (*orderResp, error) {
+			return &orderResp{ID: "new", Note: req.Note}, nil
+		}, core.RequirePerm("orders:write"))
+
+	// 返回未在 Errors(...) 清单声明的业务码 → 契约漂移检测用。
+	core.Get[orderReq, orderResp](r, "/drift/{id}",
+		func(_ *core.Context, _ *orderReq) (*orderResp, error) {
+			return nil, core.NewError(core.KindNotFound, "UNDECLARED_X", "boom")
+		}, core.Public(), core.Errors("OTHER_X"))
+
+	// 返回已声明业务码 → 漂移校验通过。
+	core.Get[orderReq, orderResp](r, "/declared/{id}",
+		func(_ *core.Context, _ *orderReq) (*orderResp, error) {
+			return nil, core.NewError(core.KindNotFound, "DECLARED_X", "boom")
+		}, core.Public(), core.Errors("DECLARED_X"))
+}
+
+// lifecycleModule 验证 testkit 启停钩子接线。
+type lifecycleModule struct {
+	started bool
+	stopped bool
+}
+
+func (*lifecycleModule) Name() string          { return "lifecycle" }
+func (*lifecycleModule) Routes(*core.Router)   {}
+func (m *lifecycleModule) OnStart(context.Context) error { m.started = true; return nil }
+func (m *lifecycleModule) OnStop(context.Context) error  { m.stopped = true; return nil }
+
+// fakeTB 承接断言器 Fatal，验证契约漂移与错误分支。
+type fakeTB struct {
+	fatalCalled bool
+	msg         string
+}
+
+func (f *fakeTB) Fatalf(format string, args ...any) {
+	f.fatalCalled = true
+	f.msg = format
+	_ = args
+}
+func (f *fakeTB) Errorf(string, ...any) {}
+
+// ---- 用例 ----
+
+func TestTestAppInMemoryRoundTrip(t *testing.T) {
+	t.Parallel()
+	ta := NewApp(t, orderModule{})
+
+	res := ta.Get("/orders/o-123").Do()
+	res.AssertStatus(http.StatusOK).AssertJSONPath("id", "o-123")
+
+	var got orderResp
+	res.Decode(&got)
+	if got.ID != "o-123" || got.Note != "n" {
+		t.Fatalf("Decode: got %+v", got)
+	}
+}
+
+func TestTestAppIdentitySimulation(t *testing.T) {
+	t.Parallel()
+	ta := NewApp(t, orderModule{})
+
+	// AsUser 注入身份头 → RequireAuth 端点可见主体。
+	ta.Get("/auth/ping").AsUser("u-1", "orders:write").
+		Do().AssertStatus(http.StatusOK).AssertJSONPath("subject", "u-1")
+
+	// Anonymous → 401 结构化错误。
+	ta.Get("/auth/ping").Anonymous().
+		Do().AssertStatus(http.StatusUnauthorized).AssertErrorCode("UNAUTHENTICATED")
+}
+
+func TestTestAppPermGate(t *testing.T) {
+	t.Parallel()
+	ta := NewApp(t, orderModule{})
+
+	ta.Post("/orders").AsUser("u-2", "orders:write").
+		JSON(createReq{Note: "hi"}).
+		Do().AssertStatus(http.StatusOK).AssertJSONPath("note", "hi")
+
+	// 缺权限 → 403。
+	ta.Post("/orders").AsUser("u-3").JSON(createReq{}).
+		Do().AssertStatus(http.StatusForbidden).AssertErrorCode("FORBIDDEN")
+}
+
+func TestTestAppJSONBodyBind(t *testing.T) {
+	t.Parallel()
+	ta := NewApp(t, orderModule{})
+
+	// JSON 请求体绑定 + 校验（Note 无 required 标签，仅验证通路）。
+	ta.Post("/orders").AsUser("u-4", "orders:write").
+		JSON(map[string]any{"note": "中文备注"}).
+		Do().AssertStatus(http.StatusOK).AssertJSONPath("note", "中文备注")
+}
+
+func TestAssertErrorCodeContractDrift(t *testing.T) {
+	t.Parallel()
+	ta := NewApp(t, orderModule{})
+
+	// 未声明码 → AssertErrorCode 必须 Fatal 报契约漂移。
+	res := ta.Get("/drift/x").Do()
+	if res.Status() != http.StatusNotFound {
+		t.Fatalf("status: %d", res.Status())
+	}
+	probe := &fakeTB{}
+	ra := &ResponseAssertion{
+		a: probe, app: ta.App,
+		method: http.MethodGet, path: "/drift/x",
+		status: res.Status(), body: res.Body(), header: res.Header(),
+	}
+	ra.AssertErrorCode("UNDECLARED_X")
+	if !probe.fatalCalled {
+		t.Fatal("expected contract-drift Fatal, got none")
+	}
+
+	// 已声明码 → 通过，无 Fatal。
+	res2 := ta.Get("/declared/y").Do()
+	probe2 := &fakeTB{}
+	ra2 := &ResponseAssertion{
+		a: probe2, app: ta.App,
+		method: http.MethodGet, path: "/declared/y",
+		status: res2.Status(), body: res2.Body(), header: res2.Header(),
+	}
+	ra2.AssertErrorCode("DECLARED_X")
+	if probe2.fatalCalled {
+		t.Fatalf("declared code should pass, got Fatal: %s", probe2.msg)
+	}
+}
+
+func TestPatternMatchesMatrix(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		pattern, path string
+		want          bool
+	}{
+		{"/orders/{id}", "/orders/o-1", true},
+		{"/orders/{id}", "/orders/o-1/sub", false},
+		{"/orders/{id}", "/orders", false},
+		{"/files/{p...}", "/files/a/b/c", true},
+		{"/files/{p...}", "/files", false},
+		{"/exact", "/exact", true},
+		{"/exact", "/other", false},
+		{"/orders/{$}", "/orders", true},
+		{"/orders/{$}", "/orders/", true},
+	}
+	for _, tc := range cases {
+		if got := patternMatches(tc.pattern, tc.path); got != tc.want {
+			t.Errorf("patternMatches(%q, %q) = %v, want %v", tc.pattern, tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestTestAppModuleLifecycle(t *testing.T) {
+	t.Parallel()
+	mod := &lifecycleModule{}
+	NewApp(t, mod)
+	if !mod.started {
+		t.Fatal("OnStart not called by testkit")
+	}
+	if err := mod.OnStop(context.Background()); err != nil {
+		t.Fatalf("OnStop: %v", err)
+	}
+	if !mod.stopped {
+		t.Fatal("OnStop not wired")
+	}
+}
+
+func TestFakeClockDeterminism(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	fc := NewFakeClock(t0)
+	if !fc.Now().Equal(t0) {
+		t.Fatalf("Now: %v", fc.Now())
+	}
+	fc.Advance(90 * time.Minute)
+	if got := fc.Now(); !got.Equal(t0.Add(90 * time.Minute)) {
+		t.Fatalf("Advance: %v", got)
+	}
+	fc.Set(t0)
+	if !fc.Now().Equal(t0) {
+		t.Fatalf("Set: %v", fc.Now())
+	}
+}
+
+func TestTestAppEnvelopeMode(t *testing.T) {
+	t.Parallel()
+	ta := NewAppWithOptions(t, core.WithModules(orderModule{}), core.WithResponseEnvelope(true))
+
+	ta.Get("/orders/e-1").Do().
+		AssertStatus(http.StatusOK).
+		AssertJSONPath("data.id", "e-1")
+
+	var got orderResp
+	ta.Get("/orders/e-2").Do().Decode(&got)
+	if got.ID != "e-2" {
+		t.Fatalf("Decode envelope unwrap: %+v", got)
+	}
+}
+
+func TestTestAppParallelRequests(t *testing.T) {
+	t.Parallel()
+	ta := NewApp(t, orderModule{})
+
+	var wg sync.WaitGroup
+	ids := []string{"a", "b", "c", "d", "e", "f", "g", "h"}
+	for _, id := range ids {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			ta.Get("/orders/" + id).Do().AssertStatus(http.StatusOK).AssertJSONPath("id", id)
+		}(id)
+	}
+	wg.Wait()
+}
+
+func TestTestAppNotFoundAnd405(t *testing.T) {
+	t.Parallel()
+	ta := NewApp(t, orderModule{})
+
+	ta.Get("/nope").Do().AssertStatus(http.StatusNotFound)
+	ta.Delete("/auth/ping").Do().AssertStatus(http.StatusMethodNotAllowed)
+}
+
+func TestSplitSegmentsTrailingSlash(t *testing.T) {
+	t.Parallel()
+	if got := splitSegments("/orders/"); strings.Join(got, "|") != "orders" {
+		t.Fatalf("splitSegments trailing slash: %#v", got)
+	}
+	if got := splitSegments("/"); got != nil {
+		t.Fatalf("root: %#v", got)
+	}
+}

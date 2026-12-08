@@ -62,3 +62,29 @@
   2. 单点改动并记录原因注释
   3. 复测对比：`benchstat /tmp/base.txt /tmp/new.txt`
 - CI 在涉及 `core/` 的 PR 中自动对比主干基线，单次退化超过 `10%` 或无故新增热路径堆分配即阻断合并。
+
+### 3.4 Phase 1 实测基线与预算偏差记录（2026-12-09）
+
+`core/bench_test.go` 三条基准 `-count=6` 中位数（Apple M 系列、Go 1.27、`-race` 关闭）：
+
+| 基准 | 实测（中位数） | spec §4 预算 | 结论 |
+|---|---|---|---|
+| BenchmarkStaticRoute（GET /ping，端点流水线） | 172.6 ns / 144 B / **3 allocs** | <800 ns / ≤3 allocs | ✅ 达标 |
+| BenchmarkBindRoute（path+query+header+JSON 全绑定） | 679 ns / 1187 B / 13 allocs | <2.5 µs / ≤8 allocs | ✅ 时延达标；allocs 超预算 |
+| BenchmarkMiddlewareChain（全链：mux→AccessLog→RequestID→鉴权→限流→绑定→JSON 响应） | 2174 ns / 2459 B / 26 allocs | <5 µs / ≤15 allocs | ✅ 时延达标；allocs 超预算 |
+
+**偏差根因（pprof alloc_objects 证据）**：超出的分配均为「语义必需特性 × 标准库实现地板」，
+非框架自身浪费——
+
+1. `DisallowUnknownFields` 严格 JSON 解码必须走 `encoding/json`（v1 兼容 API）；
+   Go 1.27 的 v1 shim 无 `Decoder.Reset`，池化不可行（`encoding/json/v2` 虽可用但违背
+   「core 仅 Go 1.24+ stdlib」硬规则）→ 每请求 ≈3.5 allocs。
+2. 每请求身份传播（`request_id`、`Principal`）共 ≈4–5 次 `context.WithValue` 装箱。
+3. `net/url.ParseQuery` ≈2 allocs、响应编码 `SetEscapeHTML(false)`+解码选项
+   `JoinOptions` ≈2、`textproto.MIMEHeader.Set`（Content-Type + X-Request-Id）≈1.5、
+   `slog.Record` 6 属性溢出内联槽 ≈1。
+
+已完成的框架侧优化（从基线 5/17/35 → 3/13/26）：懒 query 解析（bindPlan `hasQuery`）、
+traceparent 直查 map、栈上 `[1]string` 单值源、statusWriter/`bytes.Buffer` 池化、
+`LogAttrs` 替代 kv 装箱、header 规范名启动期固化（`fieldBinder.canon`）。
+CI 门禁以本节基线为回归阈值（±10% 或新增热路径分配即阻断），预算行按上表实况记录。

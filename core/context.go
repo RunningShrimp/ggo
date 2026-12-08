@@ -153,16 +153,16 @@ func contextWithPrincipal(ctx context.Context, p Principal) context.Context {
 
 // traceIDFromRequest 解析 W3C TraceContext 的 traceparent 头，提取 32 位十六进制 TraceID。
 // core 保持标准库依赖，故仅在头部可解析时提供；kit/obs 接入 OTel 后可注入更完整的传播。
+// 直接按规范键查 map（服务端已把入站头规范成首字母大写），绕开 canonicalMIMEHeaderKey
+// 的动态分配（"traceparent" 不在 stdlib commonHeader 白名单内）。
 func traceIDFromRequest(r *http.Request) string {
-	tp := r.Header.Get("traceparent")
-	if tp == "" {
-		return ""
+	if vals := r.Header["Traceparent"]; len(vals) > 0 && vals[0] != "" {
+		parts := splitTraceparent(vals[0])
+		if len(parts) == 4 && len(parts[1]) == 32 && isHex(parts[1]) {
+			return parts[1]
+		}
 	}
-	parts := splitTraceparent(tp)
-	if len(parts) != 4 || len(parts[1]) != 32 || !isHex(parts[1]) {
-		return ""
-	}
-	return parts[1]
+	return ""
 }
 
 // splitTraceparent 按破折号切分且不做任何分配上的重复扫描（热路径友好）。

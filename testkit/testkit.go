@@ -1,0 +1,257 @@
+// Package testkit 提供 gGo 框架的零端口内存级端到端测试底座
+// （docs/harness-and-boundaries.md §2、docs/design/03 §1）。
+//
+// 直接包装 core.App.Handler()，无需监听真实端口即可完成
+// HTTP → 鉴权 → 绑定校验 → 业务逻辑 → 错误映射的完整链路测试，
+// 支持数百用例 t.Parallel() 毫秒级并行与 -race 竞态检测。
+//
+// 边界约束：testkit 仅依赖 core/ 与标准库，绝不反向进入 core 运行时路径。
+package testkit
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ggo-framework/ggo/core"
+)
+
+// 测试身份头规范：TestAuthVerifier 依据这些请求头构造 Principal，
+// 无需生成与验证真实 RSA/JWT 密钥（docs/design/03 §1.1）。
+const (
+	TestSubjectHeader = "X-GGo-Test-Subject" // 必填：主体 ID
+	TestPermsHeader   = "X-GGo-Test-Perms"   // 逗号分隔权限列表
+	TestRolesHeader   = "X-GGo-Test-Roles"   // 逗号分隔角色列表
+	TestTenantHeader  = "X-GGo-Test-Tenant"  // 租户 ID
+)
+
+// TestAuthVerifier 依据测试头构造 core.Principal；
+// 缺少 X-GGo-Test-Subject 时返回 401 结构化错误。
+type TestAuthVerifier struct{}
+
+// Verify 实现 core.AuthVerifier。
+func (TestAuthVerifier) Verify(_ context.Context, r *http.Request) (core.Principal, error) {
+	subject := r.Header.Get(TestSubjectHeader)
+	if subject == "" {
+		return core.Principal{}, core.NewError(core.KindUnauthenticated, "",
+			"testkit: missing "+TestSubjectHeader+" header")
+	}
+	p := core.Principal{
+		Subject: subject,
+		Tenant:  r.Header.Get(TestTenantHeader),
+	}
+	if roles := r.Header.Get(TestRolesHeader); roles != "" {
+		for _, role := range strings.Split(roles, ",") {
+			p.Roles = append(p.Roles, strings.TrimSpace(role))
+		}
+	}
+	if perms := r.Header.Get(TestPermsHeader); perms != "" {
+		p.Perms = make(map[string]struct{})
+		for _, perm := range strings.Split(perms, ",") {
+			if perm = strings.TrimSpace(perm); perm != "" {
+				p.Perms[perm] = struct{}{}
+			}
+		}
+	}
+	return p, nil
+}
+
+// memoryLogHandler 捕获应用结构化日志到环形缓冲：
+// 测试通过时静默；失败时经 t.Log 回放全部日志与错误根因。
+type memoryLogHandler struct {
+	mu  sync.Mutex
+	buf []string
+	max int
+}
+
+func newMemoryLogHandler(max int) *memoryLogHandler { return &memoryLogHandler{max: max} }
+
+func (h *memoryLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *memoryLogHandler) Handle(_ context.Context, r slog.Record) error {
+	var b strings.Builder
+	b.WriteString(r.Time.Format("15:04:05.000"))
+	b.WriteByte(' ')
+	b.WriteString(r.Level.String())
+	b.WriteByte(' ')
+	b.WriteString(r.Message)
+	r.Attrs(func(a slog.Attr) bool {
+		b.WriteString(" " + a.Key + "=" + a.Value.String())
+		return true
+	})
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.buf = append(h.buf, b.String())
+	if len(h.buf) > h.max {
+		h.buf = h.buf[len(h.buf)-h.max:]
+	}
+	return nil
+}
+
+func (h *memoryLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *memoryLogHandler) WithGroup(string) slog.Handler      { return h }
+
+func (h *memoryLogHandler) snapshot() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]string, len(h.buf))
+	copy(out, h.buf)
+	return out
+}
+
+// TestApp 包装内存中的 core.App，提供流式请求构造与契约断言。
+type TestApp struct {
+	t    testing.TB
+	App  *core.App
+	logs *memoryLogHandler
+}
+
+// NewApp 以默认测试配置构建 TestApp：注入 TestAuthVerifier 与日志捕获器，
+// 启动全部模块 OnStart，并在 t.Cleanup 中逆序执行 OnStop。
+func NewApp(t testing.TB, mods ...core.Module) *TestApp {
+	return NewAppWithOptions(t, core.WithModules(mods...))
+}
+
+// NewAppWithOptions 允许追加 core.Option；base 选项在前，
+// 调用方提供的 WithLogger / WithAuthVerifier 会覆盖 testkit 默认值。
+func NewAppWithOptions(t testing.TB, opts ...core.Option) *TestApp {
+	logs := newMemoryLogHandler(256)
+	base := []core.Option{
+		core.WithLogger(slog.New(logs)),
+		core.WithAuthVerifier(TestAuthVerifier{}),
+	}
+	app, err := core.NewApp(append(base, opts...)...)
+	if err != nil {
+		t.Fatalf("testkit: NewApp: %v", err)
+	}
+	ta := &TestApp{t: t, App: app, logs: logs}
+	startCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := app.StartModules(startCtx); err != nil {
+		t.Fatalf("testkit: StartModules: %v", err)
+	}
+	t.Cleanup(func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stopCancel()
+		if err := app.StopModules(stopCtx); err != nil {
+			t.Errorf("testkit: StopModules: %v", err)
+		}
+		if t.Failed() {
+			ta.replayLogs()
+		}
+	})
+	return ta
+}
+
+// replayLogs 测试失败时回放捕获的结构化日志，缩短排查链路。
+func (a *TestApp) replayLogs() {
+	a.t.Log("testkit: captured structured logs:\n  " + strings.Join(a.logs.snapshot(), "\n  "))
+}
+
+// Logs 返回当前捕获日志的快照副本，供测试显式断言日志内容。
+func (a *TestApp) Logs() []string { return a.logs.snapshot() }
+
+// Get 发起 GET 请求。
+func (a *TestApp) Get(path string) *RequestBuilder { return newRequest(a, http.MethodGet, path) }
+
+// Post 发起 POST 请求。
+func (a *TestApp) Post(path string) *RequestBuilder { return newRequest(a, http.MethodPost, path) }
+
+// Put 发起 PUT 请求。
+func (a *TestApp) Put(path string) *RequestBuilder { return newRequest(a, http.MethodPut, path) }
+
+// Patch 发起 PATCH 请求。
+func (a *TestApp) Patch(path string) *RequestBuilder { return newRequest(a, http.MethodPatch, path) }
+
+// Delete 发起 DELETE 请求。
+func (a *TestApp) Delete(path string) *RequestBuilder {
+	return newRequest(a, http.MethodDelete, path)
+}
+
+// RequestBuilder 流式构造单条测试请求。
+type RequestBuilder struct {
+	a      *TestApp
+	method string
+	path   string
+	header http.Header
+	body   []byte
+}
+
+func newRequest(a *TestApp, method, path string) *RequestBuilder {
+	return &RequestBuilder{
+		a:      a,
+		method: method,
+		path:   path,
+		header: make(http.Header),
+	}
+}
+
+// AsUser 模拟已认证主体（无需伪造 JWT 字符串）。
+func (r *RequestBuilder) AsUser(userID string, perms ...string) *RequestBuilder {
+	r.header.Set(TestSubjectHeader, userID)
+	if len(perms) > 0 {
+		r.header.Set(TestPermsHeader, strings.Join(perms, ","))
+	}
+	return r
+}
+
+// Anonymous 清除身份头，模拟未认证请求。
+func (r *RequestBuilder) Anonymous() *RequestBuilder {
+	r.header.Del(TestSubjectHeader)
+	r.header.Del(TestPermsHeader)
+	r.header.Del(TestRolesHeader)
+	r.header.Del(TestTenantHeader)
+	return r
+}
+
+// Header 追加请求头。
+func (r *RequestBuilder) Header(k, v string) *RequestBuilder {
+	r.header.Set(k, v)
+	return r
+}
+
+// JSON 序列化请求体并设置 Content-Type。
+func (r *RequestBuilder) JSON(body any) *RequestBuilder {
+	b, err := json.Marshal(body)
+	if err != nil {
+		r.a.t.Fatalf("testkit: JSON marshal: %v", err)
+	}
+	r.body = b
+	r.header.Set("Content-Type", "application/json")
+	return r
+}
+
+// Raw 设置原始请求体（非 JSON 负载）。
+func (r *RequestBuilder) Raw(body []byte) *RequestBuilder {
+	r.body = body
+	return r
+}
+
+// Do 执行请求：直接调用 app.Handler().ServeHTTP 绕过 TCP 与端口分配。
+func (r *RequestBuilder) Do() *ResponseAssertion {
+	req := httptest.NewRequest(r.method, r.path, strings.NewReader(string(r.body)))
+	req.Header = r.header.Clone()
+	rec := httptest.NewRecorder()
+	r.a.App.Handler().ServeHTTP(rec, req)
+	return &ResponseAssertion{
+		a:      r.a.t,
+		app:    r.a.App,
+		method: r.method,
+		path:   r.path,
+		status: rec.Code,
+		body:   rec.Body.Bytes(),
+		header: rec.Header().Clone(),
+	}
+}
+
+// String 实现 fmt.Stringer 便于失败信息定位。
+func (r *RequestBuilder) String() string {
+	return fmt.Sprintf("%s %s", r.method, r.path)
+}

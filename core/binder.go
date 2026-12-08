@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/textproto"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -28,6 +30,7 @@ type bindPlan struct {
 	steps []fieldBinder
 	vals  []valueValidator
 
+	hasQuery bool // 存在 query 绑定字段：bind 期才解析查询串（热路径零成本跳过）
 	hasCustomVal    bool // *Req 实现 Validate() error
 	hasCustomValCtx bool // *Req 实现 ValidateWithContext(context.Context) error
 }
@@ -35,6 +38,7 @@ type bindPlan struct {
 // fieldBinder 描述单字段绑定：读 source 原始值 → required → assign 写入字段偏移。
 type fieldBinder struct {
 	name       string // path/query/header 参数名
+	canon      string // header 规范名（启动期固化，serve 期直接 map 查找）
 	jsonField  string
 	source     bindSource
 	defaultVal string
@@ -98,6 +102,12 @@ func compileBindPlan(reqType reflect.Type, pattern string) (*bindPlan, error) {
 		return nil, err
 	}
 	plan.hasJSONBody = reqHasJSONField(reqType)
+	for _, s := range plan.steps {
+		if s.source == srcQuery {
+			plan.hasQuery = true
+			break
+		}
+	}
 	pt := reflect.PointerTo(reqType)
 	if m, ok := pt.MethodByName("Validate"); ok && isValidSig(m.Type, false) {
 		plan.hasCustomVal = true
@@ -144,6 +154,11 @@ func walkFields(t reflect.Type, pattern string, pathParams map[string]bool, step
 			return fmt.Errorf("field %s.%s: %w", t, f.Name, err)
 		}
 		fb.source, fb.name, fb.defaultVal, fb.hasDefault = src, name, defaultVal, hasDefault
+		if src == srcHeader {
+			// 启动期固化规范头名，serve 期直接查 map，绕开
+			// Header.Values 每请求的 canonicalMIMEHeaderKey 分配。
+			fb.canon = textproto.CanonicalMIMEHeaderKey(name)
+		}
 		if src == srcPath && !pathParams[name] {
 			return fmt.Errorf("field %s.%s: path parameter %q not present in pattern %q", t, f.Name, name, pattern)
 		}
@@ -325,6 +340,7 @@ func parseFloatAssigner[T float32 | float64](ft reflect.Type) func(unsafe.Pointe
 
 // decodeJSON 从请求体解码 JSON 到 req，DisallowUnknownFields 默认开启。
 // 空体合法（交给 required 校验裁决）；MaxBytesError 原样上抛触发 413。
+// 注：Go 1.27 encoding/json（v2 内核）的 v1 Decoder 不再提供 Reset，无法池化复用。
 func decodeJSON(r *http.Request, req any) error {
 	if r.Body == nil {
 		return nil
@@ -349,7 +365,10 @@ func (p *bindPlan) bind(r *http.Request, ptr unsafe.Pointer) []FieldViolation {
 		return nil
 	}
 	var out []FieldViolation
-	q := r.URL.Query()
+	var q url.Values
+	if p.hasQuery {
+		q = r.URL.Query()
+	}
 	for _, s := range p.steps {
 		// 违规字段名优先用绑定参数名（path:id → "id"），与 API 文档中的参数一致。
 		field := s.jsonField
@@ -360,19 +379,26 @@ func (p *bindPlan) bind(r *http.Request, ptr unsafe.Pointer) []FieldViolation {
 		var present bool
 		switch s.source {
 		case srcPath:
+			// 栈上单值切片，避免每次请求的 []string 堆分配。
+			var one [1]string
 			if v := r.PathValue(s.name); v != "" {
-				raws, present = []string{v}, true
+				one[0] = v
+				raws, present = one[:], true
 			}
 		case srcQuery:
 			if vs, ok := q[s.name]; ok && len(vs) > 0 {
 				raws, present = vs, true
 			}
 		case srcHeader:
-			if vs := r.Header.Values(s.name); len(vs) > 0 {
+			if vs := r.Header[s.canon]; len(vs) > 0 {
 				raws, present = vs, true
 			}
 		case srcDefault:
-			raws, present = []string{s.defaultVal}, s.hasDefault
+			var one [1]string
+			if s.hasDefault {
+				one[0] = s.defaultVal
+				raws, present = one[:], true
+			}
 		case srcJSON:
 			continue
 		}
