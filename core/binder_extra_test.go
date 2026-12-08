@@ -86,15 +86,15 @@ func TestBindMatrixParseFailures(t *testing.T) {
 // ---- 校验规则矩阵 ----
 
 type rulesReq struct {
-	Opt    string `bind:"query:opt" validate:"oneof=red|green"`
-	Token  string `bind:"query:token" validate:"uuid"`
-	Mail   string `bind:"query:mail" validate:"email"`
-	Home   string `bind:"query:home" validate:"url"`
-	Since  string `bind:"query:since" validate:"datetime"`
-	S      string `bind:"query:s" validate:"min=2,max=4"`
-	Arr    []string `bind:"query:arr" validate:"max=2"`
-	Num    int    `bind:"query:num" validate:"gte=10,lte=20"`
-	Exact  int    `bind:"query:exact" validate:"lt=5"`
+	Opt   string   `bind:"query:opt" validate:"oneof=red|green"`
+	Token string   `bind:"query:token" validate:"uuid"`
+	Mail  string   `bind:"query:mail" validate:"email"`
+	Home  string   `bind:"query:home" validate:"url"`
+	Since string   `bind:"query:since" validate:"datetime"`
+	S     string   `bind:"query:s" validate:"min=2,max=4"`
+	Arr   []string `bind:"query:arr" validate:"max=2"`
+	Num   int      `bind:"query:num" validate:"gte=10,lte=20"`
+	Exact int      `bind:"query:exact" validate:"lt=5"`
 }
 
 func TestValidationRulesMatrix(t *testing.T) {
@@ -268,9 +268,9 @@ func TestCompileBindPlanErrors(t *testing.T) {
 		X []int `bind:"query:n"`
 	}
 	cases := []struct {
-		probe  any
+		probe   any
 		pattern string
-		substr string
+		substr  string
 	}{
 		{badPathName{}, "/x/{a}", "empty path name"},
 		{badQueryName{}, "/x", "empty query name"},

@@ -301,7 +301,7 @@ type fnModule struct {
 	fn   func(r *Router)
 }
 
-func (m fnModule) Name() string  { return m.name }
+func (m fnModule) Name() string     { return m.name }
 func (m fnModule) Routes(r *Router) { m.fn(r) }
 
 // ---- 鉴权 ----

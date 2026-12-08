@@ -91,7 +91,7 @@ func TestTraceIDFromTraceparent(t *testing.T) {
 		{valid, "4bf92f3577b34da6a3ce929d0e0e4736"},
 		{"00-short-00f067aa0ba902b7-01", ""},
 		{"00-ZZZ92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", ""}, // 非十六进制
-		{"a-b-c-d-e-f", ""}, // 超过 4 段
+		{"a-b-c-d-e-f", ""},                                             // 超过 4 段
 		{"one", ""},
 	}
 	for _, tc := range cases {

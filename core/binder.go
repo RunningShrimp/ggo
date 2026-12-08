@@ -18,8 +18,8 @@ import (
 // bindPlan 是启动期一次性编译的绑定/校验计划（docs/design/01 §3）：
 // 启动期用 reflect 解析 struct tag 并物化 assign 闭包，热路径零反射。
 type bindPlan struct {
-	respEmpty bool // Resp 为 Empty：默认 204
-	reqEmpty  bool // Req 为 Empty：跳过绑定与校验
+	respEmpty   bool // Resp 为 Empty：默认 204
+	reqEmpty    bool // Req 为 Empty：跳过绑定与校验
 	hasJSONBody bool
 
 	reqType    string
@@ -30,7 +30,7 @@ type bindPlan struct {
 	steps []fieldBinder
 	vals  []valueValidator
 
-	hasQuery bool // 存在 query 绑定字段：bind 期才解析查询串（热路径零成本跳过）
+	hasQuery        bool // 存在 query 绑定字段：bind 期才解析查询串（热路径零成本跳过）
 	hasCustomVal    bool // *Req 实现 Validate() error
 	hasCustomValCtx bool // *Req 实现 ValidateWithContext(context.Context) error
 }
@@ -50,7 +50,7 @@ type fieldBinder struct {
 	// assign 把解析后的原始字符串写入字段偏移；启动期固化的类型闭包。
 	assign func(ptr unsafe.Pointer, raw string) error
 	// multi 处理重复参数（[]string）；仅 query/header 支持。
-	multi func(ptr unsafe.Pointer, raw []string) error
+	multi  func(ptr unsafe.Pointer, raw []string) error
 	offset uintptr
 }
 

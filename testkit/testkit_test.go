@@ -75,8 +75,8 @@ type lifecycleModule struct {
 	stopped bool
 }
 
-func (*lifecycleModule) Name() string          { return "lifecycle" }
-func (*lifecycleModule) Routes(*core.Router)   {}
+func (*lifecycleModule) Name() string                    { return "lifecycle" }
+func (*lifecycleModule) Routes(*core.Router)             {}
 func (m *lifecycleModule) OnStart(context.Context) error { m.started = true; return nil }
 func (m *lifecycleModule) OnStop(context.Context) error  { m.stopped = true; return nil }
 
@@ -259,7 +259,7 @@ func TestTestAppParallelRequests(t *testing.T) {
 		wg.Add(1)
 		go func(id string) {
 			defer wg.Done()
-			ta.Get("/orders/" + id).Do().AssertStatus(http.StatusOK).AssertJSONPath("id", id)
+			ta.Get("/orders/"+id).Do().AssertStatus(http.StatusOK).AssertJSONPath("id", id)
 		}(id)
 	}
 	wg.Wait()

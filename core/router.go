@@ -68,7 +68,7 @@ type endpoint struct {
 	plan   *bindPlan // 泛型端点的预编译计划；Raw 端点为 nil
 	raw    http.Handler
 	handle handleFunc
-	mws    []Middleware    // 组中间件（在 dispatch 外层执行）
+	mws    []Middleware // 组中间件（在 dispatch 外层执行）
 	serve  http.Handler // 注册期预构建的最终处理器：dispatch + 组中间件链
 }
 

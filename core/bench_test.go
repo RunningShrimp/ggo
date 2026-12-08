@@ -1,12 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"bytes"
 	"testing"
 )
 

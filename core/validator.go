@@ -12,13 +12,13 @@ import (
 
 // validateRules 是 validate tag 的解析产物。
 type validateRules struct {
-	required bool
-	min      *float64 // 数字下限；字符串/切片为长度下限
-	max      *float64
+	required         bool
+	min              *float64 // 数字下限；字符串/切片为长度下限
+	max              *float64
 	gt, gte, lt, lte *float64
-	oneOf   []string
-	format  string // uuid | email | url | datetime
-	dive    bool
+	oneOf            []string
+	format           string // uuid | email | url | datetime
+	dive             bool
 }
 
 // parseValidateRules 解析 "required,min=1,max=10,oneof=a|b,uuid,dive"。

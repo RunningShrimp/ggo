@@ -200,8 +200,8 @@ func openAPIDocument(eps []*endpoint, title, version, addr string) map[string]an
 	doc := map[string]any{
 		"openapi": "3.1.0",
 		"info": map[string]any{
-			"title":   title,
-			"version": version,
+			"title":       title,
+			"version":     version,
 			"description": fmt.Sprintf("gGo service %s — generated from route registrations.", addr),
 		},
 		"paths": paths,

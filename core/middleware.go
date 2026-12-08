@@ -104,9 +104,9 @@ func AccessLogMiddleware(log *slog.Logger) Middleware {
 // statusWriter 捕获状态码与字节数（供日志与半截响应检测）。
 type statusWriter struct {
 	http.ResponseWriter
-	status     int
-	written    int
-	committed  bool
+	status    int
+	written   int
+	committed bool
 }
 
 func (w *statusWriter) WriteHeader(code int) {

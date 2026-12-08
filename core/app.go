@@ -584,7 +584,7 @@ func (a *App) StartModules(ctx context.Context) error {
 			var rollback []error
 			for i := len(a.startedMds) - 1; i >= 0; i-- {
 				if sp, ok := a.startedMds[i].(Stopper); ok {
-					if serr := sp.OnStop(context.Background()); serr != nil {
+					if serr := sp.OnStop(context.WithoutCancel(ctx)); serr != nil {
 						rollback = append(rollback, fmt.Errorf("rollback %s: %w", a.startedMds[i].Name(), serr))
 					}
 				}
@@ -629,7 +629,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	ln, err := net.Listen("tcp", a.addr)
 	if err != nil {
-		if serr := a.StopModules(context.Background()); serr != nil {
+		if serr := a.StopModules(context.WithoutCancel(ctx)); serr != nil {
 			return errors.Join(err, serr)
 		}
 		return fmt.Errorf("core: listen on %s: %w", a.addr, err)
@@ -657,7 +657,7 @@ func (a *App) Run(ctx context.Context) error {
 	select {
 	case err := <-serveErr:
 		a.ready.Store(false)
-		if serr := a.StopModules(context.Background()); serr != nil {
+		if serr := a.StopModules(context.WithoutCancel(ctx)); serr != nil {
 			return errors.Join(err, serr)
 		}
 		if err != nil {
@@ -674,7 +674,7 @@ func (a *App) Run(ctx context.Context) error {
 		time.Sleep(a.drainDelay)
 	}
 	shutdownBudget := a.shutdownTimeout * 60 / 100
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownBudget)
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownBudget)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		a.logger.Warn("graceful shutdown incomplete", "error", err)
@@ -684,7 +684,7 @@ func (a *App) Run(ctx context.Context) error {
 	if stopBudget <= 0 {
 		stopBudget = time.Second
 	}
-	stopCtx, cancelStop := context.WithTimeout(context.Background(), stopBudget)
+	stopCtx, cancelStop := context.WithTimeout(context.WithoutCancel(ctx), stopBudget)
 	defer cancelStop()
 	stopErrs := a.StopModules(stopCtx)
 	a.logger.Info("shutdown complete")

@@ -41,7 +41,9 @@ func TestMethodNotAllowedWithAllow(t *testing.T) {
 	app, router := testApp(t)
 	Get(router, "/e/{id}", func(c *Context, req *struct {
 		ID int64 `bind:"path:id"`
-	}) (*Empty, error) { return &Empty{}, nil })
+	}) (*Empty, error) {
+		return &Empty{}, nil
+	})
 	Post(router, "/e/{id}", func(c *Context, req *Empty) (*Empty, error) { return &Empty{}, nil })
 	rec := doReq(t, app, http.MethodDelete, "/e/1", nil, nil)
 	if rec.Code != http.StatusMethodNotAllowed {
@@ -96,7 +98,9 @@ func TestEndpointMetadataOptions(t *testing.T) {
 	Put(router, "/m/{id}",
 		func(c *Context, req *struct {
 			ID int64 `bind:"path:id"`
-		}) (*Empty, error) { return &Empty{}, nil },
+		}) (*Empty, error) {
+			return &Empty{}, nil
+		},
 		Summary("update"),
 		Description("the endpoint"),
 		Deprecated("use /m2"),
@@ -137,7 +141,9 @@ func TestOpenAPIDocumentPathParams(t *testing.T) {
 	Get(router, "/o/{id}",
 		func(c *Context, req *struct {
 			ID int64 `bind:"path:id"`
-		}) (*Empty, error) { return &Empty{}, nil })
+		}) (*Empty, error) {
+			return &Empty{}, nil
+		})
 	rec := doReq(t, app, http.MethodGet, "/docs/openapi.json", nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("openapi status = %d", rec.Code)
