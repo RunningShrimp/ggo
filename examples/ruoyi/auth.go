@@ -76,8 +76,11 @@ func errorMapper(err error) *core.Error {
 		return core.NewError(core.KindUnauthenticated, "", err.Error())
 	case errors.Is(err, errUserNotFound), errors.Is(err, errRoleNotFound),
 		errors.Is(err, errConfigNotFound), errors.Is(err, errDictNotFound),
-		errors.Is(err, errDeptNotFound), errors.Is(err, errMenuNotFound):
+		errors.Is(err, errDeptNotFound), errors.Is(err, errMenuNotFound),
+		errors.Is(err, errNoticeNotFound), errors.Is(err, errDictDataNotFound):
 		return core.NewError(core.KindNotFound, "", err.Error())
+	case errors.Is(err, errPostAssigned):
+		return core.NewError(core.KindInvalidArgument, "", err.Error())
 	case errors.Is(err, errAdminProtected):
 		return core.NewError(core.KindForbidden, "", err.Error())
 	case errors.Is(err, sql.ErrNoRows):

@@ -128,18 +128,18 @@ func TestUserCRUD(t *testing.T) {
 	}
 }
 
-// TestDeptTree 部门列表按 ancestors 组树。
+// TestDeptTree 部门列表返回扁平结构（官方前端自行组树）。
 func TestDeptTree(t *testing.T) {
 	ta := newRuoYiApp(t)
 	token := login(t, ta, "admin", "admin123")
-	var list TableR[DeptR]
+	var list []DeptR
 	ta.Get("/system/dept/list").Header("Authorization", "Bearer "+token).Do().
 		AssertStatus(200).Decode(&list)
-	if list.Code != 200 || len(list.Rows) == 0 {
+	if len(list) == 0 {
 		t.Fatalf("dept list: %+v", list)
 	}
-	if list.Rows[0].DeptID != 100 || len(list.Rows[0].Children) == 0 {
-		t.Fatalf("dept tree root/children: %+v", list.Rows)
+	if list[0].DeptID != 100 {
+		t.Fatalf("dept list root: %+v", list)
 	}
 }
 
@@ -147,11 +147,16 @@ func TestDeptTree(t *testing.T) {
 func TestDictData(t *testing.T) {
 	ta := newRuoYiApp(t)
 	token := login(t, ta, "admin", "admin123")
-	var list TableR[DictDataR]
+	var list []DictDataR // testkit.Decode 自动解包 {code,msg,data} 的 data
 	ta.Get("/system/dict/data/type/sys_user_sex").Header("Authorization", "Bearer "+token).Do().
 		AssertStatus(200).Decode(&list)
-	if len(list.Rows) == 0 {
-		t.Fatalf("dict data rows empty: %+v", list)
+	if len(list) == 0 {
+		t.Fatalf("dict data rows empty")
+	}
+	for _, d := range list {
+		if d.DictType != "sys_user_sex" {
+			t.Fatalf("dict data not filtered by type: got %s", d.DictType)
+		}
 	}
 }
 

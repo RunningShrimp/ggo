@@ -23,4 +23,9 @@ evals/results/
 .gocache/
 .gomodcache/
 examples/ruoyi/ruoyi
-ruoyi
+/ruoyi
+
+# RuoYi example runtime DB artifacts
+ruoyi.db
+ruoyi.db-shm
+ruoyi.db-wal

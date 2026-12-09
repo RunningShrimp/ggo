@@ -152,6 +152,44 @@ CREATE TABLE IF NOT EXISTS sys_oper_log (
 );
 CREATE INDEX IF NOT EXISTS idx_oper_time ON sys_oper_log(oper_time);
 
+CREATE TABLE IF NOT EXISTS sys_post (
+  post_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_code   TEXT NOT NULL,
+  post_name   TEXT NOT NULL,
+  post_sort   INTEGER NOT NULL DEFAULT 0,
+  status      TEXT NOT NULL DEFAULT '0',
+  remark      TEXT NOT NULL DEFAULT '',
+  create_by   TEXT NOT NULL DEFAULT '',
+  create_time INTEGER NOT NULL DEFAULT 0,
+  update_by   TEXT NOT NULL DEFAULT '',
+  update_time INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS sys_user_post (
+  user_id INTEGER NOT NULL,
+  post_id INTEGER NOT NULL,
+  PRIMARY KEY (user_id, post_id)
+);
+
+CREATE TABLE IF NOT EXISTS sys_role_dept (
+  role_id INTEGER NOT NULL,
+  dept_id INTEGER NOT NULL,
+  PRIMARY KEY (role_id, dept_id)
+);
+
+CREATE TABLE IF NOT EXISTS sys_notice (
+  notice_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+  notice_title  TEXT NOT NULL DEFAULT '',
+  notice_type   TEXT NOT NULL DEFAULT '1',
+  notice_content TEXT NOT NULL DEFAULT '',
+  status        TEXT NOT NULL DEFAULT '0',
+  create_by     TEXT NOT NULL DEFAULT '',
+  create_time   INTEGER NOT NULL DEFAULT 0,
+  update_by     TEXT NOT NULL DEFAULT '',
+  update_time   INTEGER NOT NULL DEFAULT 0,
+  remark        TEXT NOT NULL DEFAULT ''
+);
+
 -- ---- 种子数据（对齐 RuoYi 默认库）----
 INSERT OR IGNORE INTO sys_dept (dept_id, parent_id, ancestors, dept_name, order_num, leader, status, create_time) VALUES
  (100, 0, '0', '若依科技', 0, '若依', '0', 1733700000),
@@ -171,6 +209,17 @@ INSERT OR IGNORE INTO sys_role (role_id, role_name, role_key, role_sort, data_sc
 
 INSERT OR IGNORE INTO sys_user_role (user_id, role_id) VALUES (1,1), (2,2);
 
+INSERT OR IGNORE INTO sys_post (post_id, post_code, post_name, post_sort, status, remark, create_time) VALUES
+ (1, 'ceo',  '董事长',  1, '0', '', 1733700000),
+ (2, 'se',   '项目经理', 2, '0', '', 1733700000),
+ (3, 'hr',   '人力资源', 3, '0', '', 1733700000),
+ (4, 'user', '普通员工', 4, '0', '', 1733700000);
+
+INSERT OR IGNORE INTO sys_user_post (user_id, post_id) VALUES (1,1);
+
+INSERT OR IGNORE INTO sys_notice (notice_id, notice_title, notice_type, notice_content, status, create_by, create_time) VALUES
+ (1, '温馨提醒：gGo 若依后端已接入官方前端', '1', '<p>登录、用户/角色/菜单/部门/岗位/字典/参数等接口已打通。</p>', '0', 'admin', 1733700000);
+
 INSERT OR IGNORE INTO sys_menu (menu_id, menu_name, parent_id, order_num, path, component, menu_type, perms, icon, status, create_time) VALUES
  (1, '系统管理', 0, 1, 'system', '', 'M', '', 'system',  '0', 1733700000),
  (100, '用户管理', 1, 1, 'user',  'system/user/index',  'C', 'system:user:list',    'user',   '0', 1733700000),
@@ -186,6 +235,7 @@ INSERT OR IGNORE INTO sys_menu (menu_id, menu_name, parent_id, order_num, path, 
  (1002, '用户新增', 100, 2, '', '', 'F', 'system:user:add',     '#', '0', 1733700000),
  (1003, '用户修改', 100, 3, '', '', 'F', 'system:user:edit',    '#', '0', 1733700000),
  (1004, '用户删除', 100, 4, '', '', 'F', 'system:user:remove',  '#', '0', 1733700000),
+ (1007, '重置密码', 100, 7, '', '', 'F', 'system:user:resetPwd','#', '0', 1733700000),
  -- 角色/菜单/部门/字典/参数/操作日志按钮（其余模块的 F 子按钮）
  (1101, '角色查询', 101, 1, '', '', 'F', 'system:role:query',   '#', '0', 1733700000),
  (1102, '角色新增', 101, 2, '', '', 'F', 'system:role:add',     '#', '0', 1733700000),
@@ -207,9 +257,13 @@ INSERT OR IGNORE INTO sys_menu (menu_id, menu_name, parent_id, order_num, path, 
  (1142, '参数新增', 106, 2, '', '', 'F', 'system:config:add',   '#', '0', 1733700000),
  (1143, '参数修改', 106, 3, '', '', 'F', 'system:config:edit',  '#', '0', 1733700000),
  (1144, '参数删除', 106, 4, '', '', 'F', 'system:config:remove','#', '0', 1733700000),
+ (1041, '岗位查询', 104, 1, '', '', 'F', 'system:post:query',   '#', '0', 1733700000),
+ (1042, '岗位新增', 104, 2, '', '', 'F', 'system:post:add',     '#', '0', 1733700000),
+ (1043, '岗位修改', 104, 3, '', '', 'F', 'system:post:edit',    '#', '0', 1733700000),
+ (1044, '岗位删除', 104, 4, '', '', 'F', 'system:post:remove',  '#', '0', 1733700000),
  (1151, '日志删除', 107, 1, '', '', 'F', 'monitor:operlog:remove','#', '0', 1733700000);
 
-INSERT OR IGNORE INTO sys_role_menu (role_id, menu_id) VALUES (1,1),(1,100),(1,101),(1,102),(1,103),(1,104),(1,105),(1,106),(1,107),(1,1001),(1,1002),(1,1003),(1,1004),(1,1101),(1,1102),(1,1103),(1,1104),(1,1111),(1,1112),(1,1113),(1,1114),(1,1121),(1,1122),(1,1123),(1,1124),(1,1131),(1,1132),(1,1133),(1,1134),(1,1141),(1,1142),(1,1143),(1,1144),(1,1151);
+INSERT OR IGNORE INTO sys_role_menu (role_id, menu_id) VALUES (1,1),(1,100),(1,101),(1,102),(1,103),(1,104),(1,105),(1,106),(1,107),(1,1001),(1,1002),(1,1003),(1,1004),(1,1007),(1,1101),(1,1102),(1,1103),(1,1104),(1,1111),(1,1112),(1,1113),(1,1114),(1,1121),(1,1122),(1,1123),(1,1124),(1,1131),(1,1132),(1,1133),(1,1134),(1,1141),(1,1142),(1,1143),(1,1144),(1,1041),(1,1042),(1,1043),(1,1044),(1,1151);
 
 INSERT OR IGNORE INTO sys_dict_type (dict_id, dict_name, dict_type, status, create_time, remark) VALUES
  (1, '用户性别', 'sys_user_sex', '0', 1733700000, '用户性别列表'),
