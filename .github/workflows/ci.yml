@@ -1,24 +1,25 @@
 name: ci
 
+# 全量质量门禁：格式 → 静态检查 → race 测试 → 自吃狗粮（audit 全量扫描）。
+# 基准对比见 bench.yml（Phase 4 DoD，count=6 + benchstat）。
 on:
   push:
     branches: [main]
   pull_request:
 
-permissions:
-  contents: read
-
 jobs:
-  test:
+  gate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.24.x'
-      - name: Vet
-        run: go vet ./...
-      - name: Race tests
-        run: go test -race -cover ./...
-      - name: Benchmarks (smoke, no gate)
-        run: go test -bench=. -benchmem -count=1 ./core/...
+          go-version: "1.27"
+      - name: gofmt
+        run: test -z "$(gofmt -l . | grep -v -e testdata -e '.gomodcache')" || { gofmt -l .; exit 1; }
+      - name: go vet
+        run: go vet ./core/... ./kit/... ./testkit/... ./analyzer/... ./cmd/... ./examples/...
+      - name: go test -race
+        run: go test -race -count=1 ./...
+      - name: dogfood (ggo check --mode=audit)
+        run: go run ./cmd/ggo check --mode=audit --format=json
