@@ -1,0 +1,92 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/ggo-framework/ggo/core"
+)
+
+// moduleFunc 是函数式 core.Module 适配器。
+type moduleFunc struct {
+	name   string
+	routes func(*core.Router)
+}
+
+func (m moduleFunc) Name() string          { return m.name }
+func (m moduleFunc) Routes(r *core.Router) { m.routes(r) }
+
+// dbHealthModule 把 data.DBBundle 的健康探针挂为模块（readyz 自动发现 HealthChecker）。
+type dbHealthModule struct {
+	name string
+	hc   core.HealthChecker
+}
+
+func (m dbHealthModule) Name() string                     { return m.name }
+func (m dbHealthModule) Routes(_ *core.Router)            {}
+func (m dbHealthModule) Health(ctx context.Context) error { return m.hc.Health(ctx) }
+
+func main() {
+	var (
+		addr   = flag.String("addr", ":8080", "监听地址")
+		dsn    = flag.String("db", "ruoyi.db", "SQLite 数据库文件")
+		secret = flag.String("jwt-secret", os.Getenv("RUOYI_JWT_SECRET"), "HS256 签名密钥（>=16 字节；缺省内置演示密钥）")
+	)
+	flag.Parse()
+	if len(*secret) < 16 {
+		*secret = "ruoyi-demo-secret-change-me!"
+	}
+
+	bundle, err := openDB(*dsn)
+	if err != nil {
+		slog.Error("ruoyi: init db", "err", err)
+		os.Exit(1)
+	}
+	queue, err := newOperLogQueue(bundle.DB)
+	if err != nil {
+		slog.Error("ruoyi: init operlog queue", "err", err)
+		os.Exit(1)
+	}
+	store, err := NewStore(bundle.DB, queue)
+	if err != nil {
+		slog.Error("ruoyi: init store", "err", err)
+		os.Exit(1)
+	}
+	authSvc, err := NewAuthService(bundle.DB, []byte(*secret), "ruoyi-ggo", "ruoyi-web", 30*time.Minute)
+	if err != nil {
+		slog.Error("ruoyi: init auth", "err", err)
+		os.Exit(1)
+	}
+	verifier, err := authSvc.newJWTVerifier()
+	if err != nil {
+		slog.Error("ruoyi: init jwt verifier", "err", err)
+		os.Exit(1)
+	}
+
+	app, err := core.NewApp(
+		core.WithAddr(*addr),
+		core.WithServiceInfo("gGo-RuoYi", "1.0.0"),
+		core.WithResponseEnvelope(false),
+		core.WithAuthVerifier(verifier),
+		core.WithStrictAuth(false),
+		core.WithErrorMapper(errorMapper),
+		core.WithModules(
+			store.module(authSvc),
+			dbHealthModule{name: "sqlite", hc: bundle.Health},
+			queue.worker,
+		),
+		core.WithMiddleware(operLogMiddleware(queue)),
+	)
+	if err != nil {
+		slog.Error("ruoyi: build app", "err", err)
+		os.Exit(1)
+	}
+	slog.Info("ruoyi: listening", "addr", *addr)
+	if err := app.Run(context.Background()); err != nil {
+		slog.Error("ruoyi: run", "err", err)
+		os.Exit(1)
+	}
+}

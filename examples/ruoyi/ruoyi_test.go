@@ -1,0 +1,162 @@
+package main
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/ggo-framework/ggo/core"
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+// newRuoYiApp 组装一个内存外的临时 SQLite 全链路 TestApp（登录→JWT→鉴权→CRUD→健康）。
+func newRuoYiApp(t *testing.T) *testkit.TestApp {
+	t.Helper()
+	bundle, err := openDB(filepath.Join(t.TempDir(), "ruoyi.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = bundle.Stop.OnStop(context.Background()) })
+	queue, err := newOperLogQueue(bundle.DB)
+	if err != nil {
+		t.Fatalf("operlog queue: %v", err)
+	}
+	store, err := NewStore(bundle.DB, queue)
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	authSvc, err := NewAuthService(bundle.DB, []byte("ruoyi-test-secret-32-bytes!!"), "ruoyi-ggo", "ruoyi-web", 30*time.Minute)
+	if err != nil {
+		t.Fatalf("auth: %v", err)
+	}
+	verifier, err := authSvc.newJWTVerifier()
+	if err != nil {
+		t.Fatalf("verifier: %v", err)
+	}
+	return testkit.NewAppWithOptions(t,
+		core.WithResponseEnvelope(false),
+		core.WithAuthVerifier(verifier),
+		core.WithStrictAuth(false),
+		core.WithErrorMapper(errorMapper),
+		core.WithModules(store.module(authSvc), dbHealthModule{name: "sqlite", hc: bundle.Health}, queue.worker),
+	)
+}
+
+// login 走真实 /login 端点换一枚 HS256 JWT。
+func login(t *testing.T, ta *testkit.TestApp, user, pass string) string {
+	t.Helper()
+	var resp LoginResp
+	ta.Post("/login").JSON(map[string]string{"username": user, "password": pass}).
+		Do().AssertStatus(200).Decode(&resp)
+	if resp.Code != 200 || resp.Token == "" {
+		t.Fatalf("login %s: code=%d token empty", user, resp.Code)
+	}
+	return resp.Token
+}
+
+func bearer(token string) map[string]string {
+	return map[string]string{"Authorization": "Bearer " + token}
+}
+
+// TestLoginAndGetInfo 登录签发 → JWT 校验 → getInfo 回显权限。
+func TestLoginAndGetInfo(t *testing.T) {
+	ta := newRuoYiApp(t)
+	token := login(t, ta, "admin", "admin123")
+
+	var info struct {
+		Code int `json:"code"`
+		User struct {
+			UserName string `json:"userName"`
+		} `json:"user"`
+		Roles []string `json:"roles"`
+		Perms []string `json:"permissions"`
+	}
+	ta.Get("/getInfo").Header("Authorization", "Bearer "+token).Do().
+		AssertStatus(200).Decode(&info)
+	if info.Code != 200 || info.User.UserName != "admin" {
+		t.Fatalf("getInfo: %+v", info)
+	}
+	if len(info.Perms) == 0 {
+		t.Fatalf("admin perms empty: %+v", info.User)
+	}
+
+	// 无 token → 401（gGo 结构化错误直出）
+	ta.Get("/system/user/list").Do().AssertStatus(401)
+}
+
+// TestBadLoginRejected 密码错误 → 401 + 若依 code!=200 语义经 ErrorMapper 映射。
+func TestBadLoginRejected(t *testing.T) {
+	ta := newRuoYiApp(t)
+	ta.Post("/login").JSON(map[string]string{"username": "admin", "password": "wrong-pass"}).
+		Do().AssertStatus(401)
+}
+
+// TestUserCRUD 管理员增删查 + admin 账号保护。
+func TestUserCRUD(t *testing.T) {
+	ta := newRuoYiApp(t)
+	token := login(t, ta, "admin", "admin123")
+	h := bearer(token)
+
+	// 新增
+	ta.Post("/system/user").Header("Authorization", "Bearer "+token).JSON(map[string]any{
+		"userName": "testuser", "nickName": "测试用户", "password": "Test@123456",
+		"deptId": 100, "roleIds": []int64{2}, "status": "0",
+	}).Do().AssertStatus(200)
+
+	// 列表按用户名过滤
+	var list TableR[SysUser]
+	ta.Get("/system/user/list?pageNum=1&pageSize=10&userName=testuser").Header("Authorization", "Bearer "+token).Do().
+		AssertStatus(200).AssertJSONPath("rows.0.userName", "testuser").Decode(&list)
+
+	// admin 账号删除保护
+	var del R
+	ta.Delete("/system/user/1").Header("Authorization", "Bearer "+token).Do().
+		AssertStatus(403).Decode(&del)
+	if del.Code == 200 {
+		t.Fatalf("admin delete must be protected: %+v", del)
+	}
+
+	// 正常删除（删除新建的 testuser，其 ID=3）→ 再查为空
+	ta.Delete("/system/user/3").Header("Authorization", "Bearer "+token).Do().AssertStatus(200)
+	_ = h
+	var after TableR[SysUser]
+	ta.Get("/system/user/list?pageNum=1&pageSize=10&userName=testuser").Header("Authorization", "Bearer "+token).Do().
+		AssertStatus(200).Decode(&after)
+	if after.Total != 0 {
+		t.Fatalf("deleted user still listed: %+v", after)
+	}
+}
+
+// TestDeptTree 部门列表按 ancestors 组树。
+func TestDeptTree(t *testing.T) {
+	ta := newRuoYiApp(t)
+	token := login(t, ta, "admin", "admin123")
+	var list TableR[DeptR]
+	ta.Get("/system/dept/list").Header("Authorization", "Bearer "+token).Do().
+		AssertStatus(200).Decode(&list)
+	if list.Code != 200 || len(list.Rows) == 0 {
+		t.Fatalf("dept list: %+v", list)
+	}
+	if list.Rows[0].DeptID != 100 || len(list.Rows[0].Children) == 0 {
+		t.Fatalf("dept tree root/children: %+v", list.Rows)
+	}
+}
+
+// TestDictData 字典类型 → 字典数据联动。
+func TestDictData(t *testing.T) {
+	ta := newRuoYiApp(t)
+	token := login(t, ta, "admin", "admin123")
+	var list TableR[DictDataR]
+	ta.Get("/system/dict/data/type/sys_user_sex").Header("Authorization", "Bearer "+token).Do().
+		AssertStatus(200).Decode(&list)
+	if len(list.Rows) == 0 {
+		t.Fatalf("dict data rows empty: %+v", list)
+	}
+}
+
+// TestReadyz 健康探针聚合 SQLite HealthChecker。
+func TestReadyz(t *testing.T) {
+	ta := newRuoYiApp(t)
+	ta.Get("/readyz").Do().AssertStatus(200)
+}

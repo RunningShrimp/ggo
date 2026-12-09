@@ -569,6 +569,10 @@ func (a *App) Addr() string { return a.addr }
 // Ready 报告当前是否接受流量。
 func (a *App) Ready() bool { return a.ready.Load() }
 
+// SetReady 手动切换就绪闸门。Run() 在监听建立后自动置 ready 并在停机时下线；
+// 该方法供测试工具（testkit）与自定义生命周期编排使用，不与 Run() 并发。
+func (a *App) SetReady(v bool) { a.ready.Store(v) }
+
 // StartModules 按序执行模块 OnStart；失败时逆序回滚已启动模块。
 func (a *App) StartModules(ctx context.Context) error {
 	a.modsMu.Lock()

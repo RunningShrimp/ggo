@@ -390,3 +390,44 @@ func TestBindTagWithOptionsAndDefaults(t *testing.T) {
 		}
 	})
 }
+
+// ---- 匿名嵌入结构体的绑定与校验 ----
+// 回归：walkFields 曾用 f.IsExported() 跳过小写类型名的匿名嵌入字段
+// （嵌入字段名=类型名 pageReq，未导出），导致 pageNum/pageSize 永远为零值。
+
+type embeddedPage struct {
+	PageNum  int64 `bind:"query:pageNum,default=1" validate:"min=1"`
+	PageSize int64 `bind:"query:pageSize,default=10" validate:"min=1,max=100"`
+}
+
+type embeddedPageReq struct {
+	embeddedPage
+	Keyword string `bind:"query:keyword"`
+}
+
+type pagingResp struct {
+	Page int64 `json:"page"`
+	Size int64 `json:"size"`
+}
+
+func TestBindEmbeddedAnonymousStruct(t *testing.T) {
+	a, r := testApp(t)
+	Get(r, "/e", func(c *Context, q *embeddedPageReq) (*pagingResp, error) {
+		return &pagingResp{Page: q.PageNum, Size: q.PageSize}, nil
+	}, Public())
+	h := a.Handler()
+
+	// 显式 query 参数 → 嵌入字段被绑定。
+	rec := doReq(t, h, http.MethodGet, "/e?pageNum=3&pageSize=25", nil, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"page":3`) ||
+		!strings.Contains(rec.Body.String(), `"size":25`) {
+		t.Fatalf("explicit paging: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 缺省 → default=1 / default=10 回填，且 min=1 校验不误报。
+	rec = doReq(t, h, http.MethodGet, "/e", nil, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"page":1`) ||
+		!strings.Contains(rec.Body.String(), `"size":10`) {
+		t.Fatalf("default paging: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}

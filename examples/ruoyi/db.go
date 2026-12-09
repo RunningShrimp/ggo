@@ -1,0 +1,50 @@
+// Package main 是 gGo 框架的若依（RuoYi-Vue）企业级复刻：
+// 系统管理后端（用户/角色/菜单/部门/字典/参数/操作日志 + JWT 登录鉴权）。
+//
+// 证明点：gGo core+kit 覆盖 RuoYi 后端的核心能力——模块化路由、结构化鉴权、
+// 参数绑定校验、分页列表、事务写、异步操作日志、优雅停机、健康探针。
+package main
+
+import (
+	"context"
+	"database/sql"
+	_ "embed"
+	"fmt"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/ggo-framework/ggo/kit/data"
+)
+
+//go:embed schema.sql
+var schemaSQL string
+
+// openDB 打开有界 SQLite 连接池并执行种子 schema（幂等：IF NOT EXISTS/INSERT OR IGNORE）。
+func openDB(path string) (*data.DBBundle, error) {
+	bundle, err := data.NewDB(data.DBConfig{
+		Driver:          "sqlite",
+		DSN:             path,
+		MaxOpenConns:    8,
+		MaxIdleConns:    4,
+		ConnMaxLifetime: 30 * 60 * 1e9, // 30m
+		ConnMaxIdleTime: 5 * 60 * 1e9,  // 5m
+	})
+	if err != nil {
+		return nil, fmt.Errorf("ruoyi: open db: %w", err)
+	}
+	if _, err := bundle.DB.ExecContext(context.Background(), schemaSQL); err != nil {
+		return nil, fmt.Errorf("ruoyi: apply schema: %w", err)
+	}
+	return bundle, nil
+}
+
+// nowSeconds 统一秒级时间戳（RuoYi 表时间列）。
+func nowSeconds() int64 { return time.Now().Unix() }
+
+// queryInt64 单值查询辅助。
+func queryInt64(db *sql.DB, q string, args ...any) (int64, error) {
+	var v int64
+	err := db.QueryRow(q, args...).Scan(&v)
+	return v, err
+}

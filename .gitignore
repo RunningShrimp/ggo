@@ -22,3 +22,5 @@ bench-baseline.txt
 evals/results/
 .gocache/
 .gomodcache/
+examples/ruoyi/ruoyi
+ruoyi

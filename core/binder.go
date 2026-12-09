@@ -135,7 +135,9 @@ func walkFields(t reflect.Type, pattern string, pathParams map[string]bool, step
 	timeT := reflect.TypeOf(time.Time{})
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
-		if !f.IsExported() {
+		// 匿名嵌入字段（类型名可为小写，f.IsExported()==false）必须继续下探——
+		// 其导出字段才是真正的绑定目标；非匿名的未导出字段跳过。
+		if !f.IsExported() && !f.Anonymous {
 			continue
 		}
 		if f.Type.Kind() == reflect.Struct && f.Type != emptyT && f.Type != timeT {
@@ -162,11 +164,16 @@ func walkFields(t reflect.Type, pattern string, pathParams map[string]bool, step
 		if src == srcPath && !pathParams[name] {
 			return fmt.Errorf("field %s.%s: path parameter %q not present in pattern %q", t, f.Name, name, pattern)
 		}
-		assign, multi, err := makeAssigner(f.Type)
-		if err != nil {
-			return fmt.Errorf("field %s.%s: %w", t, f.Name, err)
+		if src != srcJSON {
+			// JSON 体字段由 encoding/json 整体解码，bind 计划不需要逐字段
+			// 写入闭包；仅 path/query/header/default 需要字符串→标量 assigner。
+			// 因此 JSON 体内允许任意可 JSON 反序列化的类型（[]int64、嵌套对象等）。
+			assign, multi, err := makeAssigner(f.Type)
+			if err != nil {
+				return fmt.Errorf("field %s.%s: %w", t, f.Name, err)
+			}
+			fb.assign, fb.multi = assign, multi
 		}
-		fb.assign, fb.multi = assign, multi
 		rules := parseValidateRules(f.Tag.Get("validate"))
 		fb.required = rules.required
 		if rules.required && src != srcJSON {
@@ -512,7 +519,9 @@ func reqHasJSONField(t reflect.Type) bool {
 	timeT := reflect.TypeOf(time.Time{})
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
-		if !f.IsExported() {
+		// 匿名嵌入字段（类型名可为小写，f.IsExported()==false）必须继续下探——
+		// 其导出字段才是真正的绑定目标；非匿名的未导出字段跳过。
+		if !f.IsExported() && !f.Anonymous {
 			continue
 		}
 		if f.Type.Kind() == reflect.Struct && f.Type != emptyT && f.Type != timeT {

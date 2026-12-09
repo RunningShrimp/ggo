@@ -137,6 +137,8 @@ func NewAppWithOptions(t testing.TB, opts ...core.Option) *TestApp {
 	if err := app.StartModules(startCtx); err != nil {
 		t.Fatalf("testkit: StartModules: %v", err)
 	}
+	// testkit 不走 Run()（无监听），手动打开就绪闸门，使 /readyz 反映模块健康。
+	app.SetReady(true)
 	t.Cleanup(func() {
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stopCancel()
