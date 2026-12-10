@@ -136,17 +136,32 @@ type AuthService struct {
 	issuer   string
 	audience string
 	ttl      time.Duration
+	loginLog LoginLogEnqueuer // 可选：登录成功/失败异步落 sys_logininfor（nil 则不记录）
+}
+
+// AuthOption 是 NewAuthService 的可选依赖注入项。
+type AuthOption func(*AuthService)
+
+// WithLoginLog 注入登录日志队列（登录成功/失败都会异步写一条 sys_logininfor）。
+func WithLoginLog(q LoginLogEnqueuer) AuthOption {
+	return func(s *AuthService) { s.loginLog = q }
 }
 
 // NewAuthService 构造期校验签名材料（>=16 字节，对齐 kit/auth HS256 门槛）。
-func NewAuthService(db *sql.DB, secret []byte, issuer, audience string, ttl time.Duration) (*AuthService, error) {
+func NewAuthService(db *sql.DB, secret []byte, issuer, audience string, ttl time.Duration, opts ...AuthOption) (*AuthService, error) {
 	if len(secret) < 16 {
 		return nil, fmt.Errorf("ruoyi: jwt secret must be >= 16 bytes")
 	}
 	if ttl <= 0 {
 		ttl = 30 * time.Minute
 	}
-	return &AuthService{db: db, secret: secret, issuer: issuer, audience: audience, ttl: ttl}, nil
+	s := &AuthService{db: db, secret: secret, issuer: issuer, audience: audience, ttl: ttl}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s, nil
 }
 
 // LoadUser 查用户与角色（登录用，按登录名）。
@@ -255,7 +270,40 @@ func (s *AuthService) loadPerms(ctx context.Context, userID int64) ([]string, er
 }
 
 // login 端点：校验 bcrypt 密码，签发 HS256 JWT，落登录轨迹。
+// 成功/失败都会异步写一条 sys_logininfor（注入 WithLoginLog 时），写入失败不影响本端点。
 func (s *AuthService) login(c *core.Context, req *LoginReq) (*LoginResp, error) {
+	resp, err := s.doLogin(c, req)
+	s.recordLoginLog(c, req.UserName, err)
+	return resp, err
+}
+
+// recordLoginLog 把一次登录尝试折叠为一条登录日志投递给异步队列。
+func (s *AuthService) recordLoginLog(c *core.Context, name string, err error) {
+	if s.loginLog == nil {
+		return
+	}
+	ip := remoteIP(c.Request())
+	browser, os := uaInfo(c.Request().UserAgent())
+	status, msg := "0", "登录成功"
+	if err != nil {
+		status, msg = "1", strings.TrimPrefix(err.Error(), "ruoyi: ")
+	}
+	// 队列任务活得比请求久：解绑 request 取消信号（保留 trace 等值），否则响应返回后 ctx
+	// 已取消、Enqueue 会静默丢任务。
+	s.loginLog.EnqueueLoginLog(context.WithoutCancel(c.Context()), LoginLogR{
+		UserName:      name,
+		IPAddr:        ip,
+		LoginLocation: loginLocation(ip),
+		Browser:       browser,
+		OS:            os,
+		Status:        status,
+		Msg:           msg,
+		LoginTime:     nowSeconds(),
+	})
+}
+
+// doLogin 原登录主链路（凭据校验 → 签发 → 落用户登录痕迹）。
+func (s *AuthService) doLogin(c *core.Context, req *LoginReq) (*LoginResp, error) {
 	u, roleKeys, _, perms, err := s.LoadUser(c.Context(), req.UserName)
 	if err != nil {
 		return nil, err

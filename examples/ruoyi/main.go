@@ -50,12 +50,18 @@ func main() {
 		slog.Error("ruoyi: init operlog queue", "err", err)
 		os.Exit(1)
 	}
+	loginLogQ, err := newLoginLogQueue(bundle.DB)
+	if err != nil {
+		slog.Error("ruoyi: init loginlog queue", "err", err)
+		os.Exit(1)
+	}
 	store, err := NewStore(bundle.DB, queue)
 	if err != nil {
 		slog.Error("ruoyi: init store", "err", err)
 		os.Exit(1)
 	}
-	authSvc, err := NewAuthService(bundle.DB, []byte(*secret), "ruoyi-ggo", "ruoyi-web", 30*time.Minute)
+	authSvc, err := NewAuthService(bundle.DB, []byte(*secret), "ruoyi-ggo", "ruoyi-web", 30*time.Minute,
+		WithLoginLog(loginLogQ))
 	if err != nil {
 		slog.Error("ruoyi: init auth", "err", err)
 		os.Exit(1)
@@ -77,6 +83,7 @@ func main() {
 			store.module(authSvc),
 			dbHealthModule{name: "sqlite", hc: bundle.Health},
 			queue.worker,
+			loginLogQ.worker,
 		),
 		core.WithMiddleware(operLogMiddleware(queue)),
 	)

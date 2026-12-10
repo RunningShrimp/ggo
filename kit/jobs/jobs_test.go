@@ -174,3 +174,30 @@ func TestDetachContextSurvivesParentCancel(t *testing.T) {
 		t.Fatal("detached ctx must not observe parent cancel")
 	}
 }
+
+// raceStopWorker 循环执行「启动（ctx 存活）→ 入队 → 停机排空」，在 -race 下
+// 验证 loop 的接收路径与 OnStop 的 close 无数据竞争。历史缺陷：loop 直接读
+// w.ch 字段、OnStop 持写锁 close(w.ch)，二者无同步；测试环境 worker 循环
+// 因 ctx 提前取消而静默死亡时该竞争不可见。
+func TestWorkerStopWithLiveLoopsNoRace(t *testing.T) {
+	for round := 0; round < 50; round++ {
+		w, err := jobs.NewWorker(jobs.WorkerConfig{Concurrency: 2, QueueSize: 64})
+		if err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		if err := w.Register("noop", func(context.Context, jobs.Job) error { return nil }); err != nil {
+			t.Fatalf("round %d register: %v", round, err)
+		}
+		if err := w.OnStart(context.Background()); err != nil { // ctx 存活：循环保持接收
+			t.Fatalf("round %d start: %v", round, err)
+		}
+		for i := 0; i < 4; i++ {
+			if err := w.Enqueue(context.Background(), jobs.Job{Type: "noop"}); err != nil {
+				t.Fatalf("round %d enqueue: %v", round, err)
+			}
+		}
+		if err := w.OnStop(context.Background()); err != nil {
+			t.Fatalf("round %d stop: %v", round, err)
+		}
+	}
+}

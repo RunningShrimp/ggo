@@ -22,11 +22,16 @@ func newRuoYiApp(t *testing.T) *testkit.TestApp {
 	if err != nil {
 		t.Fatalf("operlog queue: %v", err)
 	}
+	loginLogQ, err := newLoginLogQueue(bundle.DB)
+	if err != nil {
+		t.Fatalf("loginlog queue: %v", err)
+	}
 	store, err := NewStore(bundle.DB, queue)
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
-	authSvc, err := NewAuthService(bundle.DB, []byte("ruoyi-test-secret-32-bytes!!"), "ruoyi-ggo", "ruoyi-web", 30*time.Minute)
+	authSvc, err := NewAuthService(bundle.DB, []byte("ruoyi-test-secret-32-bytes!!"), "ruoyi-ggo", "ruoyi-web", 30*time.Minute,
+		WithLoginLog(loginLogQ))
 	if err != nil {
 		t.Fatalf("auth: %v", err)
 	}
@@ -39,7 +44,7 @@ func newRuoYiApp(t *testing.T) *testkit.TestApp {
 		core.WithAuthVerifier(verifier),
 		core.WithStrictAuth(false),
 		core.WithErrorMapper(errorMapper),
-		core.WithModules(store.module(authSvc), dbHealthModule{name: "sqlite", hc: bundle.Health}, queue.worker),
+		core.WithModules(store.module(authSvc), dbHealthModule{name: "sqlite", hc: bundle.Health}, queue.worker, loginLogQ.worker),
 	)
 }
 

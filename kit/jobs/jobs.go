@@ -63,13 +63,12 @@ type WorkerConfig struct {
 type Worker struct {
 	NameValue string
 
-	cfg      WorkerConfig
-	ch       chan Job
-	h        map[string]Handler
-	mu       sync.RWMutex
-	closed   atomic.Bool
-	wg       sync.WaitGroup
-	inflight sync.WaitGroup
+	cfg    WorkerConfig
+	ch     chan Job
+	h      map[string]Handler
+	mu     sync.RWMutex
+	closed atomic.Bool
+	wg     sync.WaitGroup // loop 协程：归零 ⟺ 在途任务全部执行完且缓冲排空
 }
 
 // NewWorker 构造期校验并发与队列长度。
@@ -145,10 +144,19 @@ func (w *Worker) OnStart(ctx context.Context) error {
 func (w *Worker) loop(ctx context.Context) {
 	defer w.wg.Done()
 	for {
+		// 在读锁内快照 channel：与 OnStop 的 close（写锁）互斥，消除字段读写竞争。
+		// 快照后对已关闭 channel 的接收是安全的（先排空缓冲再得到 !ok）。
+		w.mu.RLock()
+		if w.closed.Load() {
+			w.mu.RUnlock()
+			return
+		}
+		ch := w.ch
+		w.mu.RUnlock()
 		select {
 		case <-ctx.Done():
 			return
-		case job, ok := <-w.ch:
+		case job, ok := <-ch:
 			if !ok {
 				return
 			}
@@ -168,8 +176,6 @@ func (w *Worker) run(ctx context.Context, job Job) {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	w.inflight.Add(1)
-	defer w.inflight.Done()
 	jctx, cancel := DetachContext(ctx, timeout)
 	defer cancel()
 	if err := h(jctx, job); err != nil && job.attempt < job.MaxRetries {
@@ -196,7 +202,9 @@ func (w *Worker) OnStop(ctx context.Context) error {
 
 	done := make(chan struct{})
 	go func() {
-		w.inflight.Wait()
+		// 只等 loop 协程退出：loop 在关闭后的 channel 上先排空缓冲才收到 !ok，
+		// 因此 wg 归零即「在途任务执行完 + 缓冲清空」。不用独立的 inflight
+		// WaitGroup——它在排空窗口会被 Add-after-Wait 滥用（-race 报数据竞争）。
 		w.wg.Wait()
 		close(done)
 	}()

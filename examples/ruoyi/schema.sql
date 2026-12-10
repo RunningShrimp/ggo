@@ -152,6 +152,24 @@ CREATE TABLE IF NOT EXISTS sys_oper_log (
 );
 CREATE INDEX IF NOT EXISTS idx_oper_time ON sys_oper_log(oper_time);
 
+-- 登录日志（对齐 RuoYi sys_logininfor；status '0'=成功 '1'=失败，走 sys_common_status 字典）
+CREATE TABLE IF NOT EXISTS sys_logininfor (
+  info_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_name     TEXT NOT NULL DEFAULT '',
+  ipaddr        TEXT NOT NULL DEFAULT '',
+  login_location TEXT NOT NULL DEFAULT '',
+  browser       TEXT NOT NULL DEFAULT '',
+  os            TEXT NOT NULL DEFAULT '',
+  status        TEXT NOT NULL DEFAULT '0',
+  msg           TEXT NOT NULL DEFAULT '',
+  login_time    INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_logininfor_time ON sys_logininfor(login_time);
+INSERT OR IGNORE INTO sys_logininfor (info_id, user_name, ipaddr, login_location, browser, os, status, msg, login_time) VALUES
+ (1, 'admin', '127.0.0.1', '内网IP', 'Chrome 12', 'macOS', '0', '登录成功', 1733700000),
+ (2, 'ry',    '127.0.0.1', '内网IP', 'Chrome 12', 'macOS', '0', '登录成功', 1733700001),
+ (3, 'admin', '192.168.1.50', '内网IP', 'Firefox', 'Windows 10', '1', '密码错误', 1733700002);
+
 CREATE TABLE IF NOT EXISTS sys_post (
   post_id     INTEGER PRIMARY KEY AUTOINCREMENT,
   post_code   TEXT NOT NULL,
@@ -261,9 +279,13 @@ INSERT OR IGNORE INTO sys_menu (menu_id, menu_name, parent_id, order_num, path, 
  (1042, '岗位新增', 104, 2, '', '', 'F', 'system:post:add',     '#', '0', 1733700000),
  (1043, '岗位修改', 104, 3, '', '', 'F', 'system:post:edit',    '#', '0', 1733700000),
  (1044, '岗位删除', 104, 4, '', '', 'F', 'system:post:remove',  '#', '0', 1733700000),
- (1151, '日志删除', 107, 1, '', '', 'F', 'monitor:operlog:remove','#', '0', 1733700000);
+ (1151, '日志删除', 107, 1, '', '', 'F', 'monitor:operlog:remove','#', '0', 1733700000),
+ (108,  '登录日志', 1, 9, 'logininfor','monitor/logininfor/index','C','monitor:logininfor:list','log', '0', 1733700000),
+ (1161, '登录查询', 108, 1, '', '', 'F', 'monitor:logininfor:query', '#', '0', 1733700000),
+ (1162, '登录删除', 108, 2, '', '', 'F', 'monitor:logininfor:remove', '#', '0', 1733700000),
+ (1165, '解锁账户', 108, 5, '', '', 'F', 'monitor:logininfor:unlock', '#', '0', 1733700000);
 
-INSERT OR IGNORE INTO sys_role_menu (role_id, menu_id) VALUES (1,1),(1,100),(1,101),(1,102),(1,103),(1,104),(1,105),(1,106),(1,107),(1,1001),(1,1002),(1,1003),(1,1004),(1,1007),(1,1101),(1,1102),(1,1103),(1,1104),(1,1111),(1,1112),(1,1113),(1,1114),(1,1121),(1,1122),(1,1123),(1,1124),(1,1131),(1,1132),(1,1133),(1,1134),(1,1141),(1,1142),(1,1143),(1,1144),(1,1041),(1,1042),(1,1043),(1,1044),(1,1151);
+INSERT OR IGNORE INTO sys_role_menu (role_id, menu_id) VALUES (1,1),(1,100),(1,101),(1,102),(1,103),(1,104),(1,105),(1,106),(1,107),(1,108),(1,1001),(1,1002),(1,1003),(1,1004),(1,1007),(1,1101),(1,1102),(1,1103),(1,1104),(1,1111),(1,1112),(1,1113),(1,1114),(1,1121),(1,1122),(1,1123),(1,1124),(1,1131),(1,1132),(1,1133),(1,1134),(1,1141),(1,1142),(1,1143),(1,1144),(1,1041),(1,1042),(1,1043),(1,1044),(1,1151),(1,1161),(1,1162),(1,1165);
 
 INSERT OR IGNORE INTO sys_dict_type (dict_id, dict_name, dict_type, status, create_time, remark) VALUES
  (1, '用户性别', 'sys_user_sex', '0', 1733700000, '用户性别列表'),
@@ -277,7 +299,9 @@ INSERT OR IGNORE INTO sys_dict_data (dict_code, dict_sort, dict_label, dict_valu
  (4, 1, '显示', '0', 'sys_show_hide','primary', 'Y', '0', 1733700000),
  (5, 2, '隐藏', '1', 'sys_show_hide','danger',  'N', '0', 1733700000),
  (6, 1, '正常', '0', 'sys_normal_disable','primary','Y','0', 1733700000),
- (7, 2, '停用', '1', 'sys_normal_disable','danger','N','0', 1733700000);
+ (7, 2, '停用', '1', 'sys_normal_disable','danger','N','0', 1733700000),
+ (8, 1, '成功', '0', 'sys_common_status','success','Y','0', 1733700000),
+ (9, 2, '失败', '1', 'sys_common_status','danger', 'N','0', 1733700000);
 
 INSERT OR IGNORE INTO sys_config (config_id, config_name, config_key, config_value, config_type, create_time, remark) VALUES
  (1, '主框架页-默认主题样式', 'sys.index.skinName',      'skin-blue',   'Y', 1733700000, '蓝色 skin-blue'),

@@ -132,19 +132,26 @@ func NewAppWithOptions(t testing.TB, opts ...core.Option) *TestApp {
 		t.Fatalf("testkit: NewApp: %v", err)
 	}
 	ta := &TestApp{t: t, App: app, logs: logs}
-	startCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	// 模块启动 ctx 必须活到 Cleanup：对齐 core.App.Run 的 app-lifetime 语义。
+	// 曾经的实现用 5s WithTimeout + defer cancel，NewAppWithOptions 一返回就把 ctx
+	// 取消——任何长期持有该 ctx 的模块（如 kit/jobs.Worker 的工作循环）会在测试
+	// 里静默死亡：队列可入队、无人消费、OnStop 还报成功。
+	startCtx, startCancel := context.WithCancel(context.Background())
 	if err := app.StartModules(startCtx); err != nil {
+		startCancel()
 		t.Fatalf("testkit: StartModules: %v", err)
 	}
 	// testkit 不走 Run()（无监听），手动打开就绪闸门，使 /readyz 反映模块健康。
 	app.SetReady(true)
 	t.Cleanup(func() {
+		// 先 StopModules（Worker OnStop 关队列并排空在途任务），后取消启动 ctx，
+		// 保证缓冲中的任务仍被消费（ctx 先取消会让循环提前退出、丢掉未消费任务）。
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stopCancel()
 		if err := app.StopModules(stopCtx); err != nil {
 			t.Errorf("testkit: StopModules: %v", err)
 		}
+		startCancel()
 		if t.Failed() {
 			ta.replayLogs()
 		}

@@ -1178,6 +1178,12 @@ func (s *Store) module(auth *AuthService) core.Module {
 		core.Delete(r, "/monitor/operlog/clean", s.cleanOperLogs, core.RequirePerm("monitor:operlog:remove"))
 		core.Delete(r, "/monitor/operlog/{operIds}", s.delOperLogs, core.RequirePerm("monitor:operlog:remove"))
 
+		// 登录日志（解锁为独立 perm；unlock 前端走 GET /monitor/logininfor/unlock/{userName}）
+		core.Get(r, "/monitor/logininfor/list", s.listLogininfors, core.RequirePerm("monitor:logininfor:list"))
+		core.Delete(r, "/monitor/logininfor/clean", s.cleanLogininfors, core.RequirePerm("monitor:logininfor:remove"))
+		core.Get(r, "/monitor/logininfor/unlock/{userName}", s.unlockLogininfor, core.RequirePerm("monitor:logininfor:unlock"))
+		core.Delete(r, "/monitor/logininfor/{infoIds}", s.delLogininfors, core.RequirePerm("monitor:logininfor:remove"))
+
 		// ---- 官方前端（ruoyi-ui v3.9.2）必需的补充端点 ----
 		core.Get(r, "/captchaImage", auth.captchaImage, core.Public())
 		core.Get(r, "/getRouters", auth.getRouters, core.RequireAuth())

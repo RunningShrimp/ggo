@@ -282,3 +282,53 @@ func TestSplitSegmentsTrailingSlash(t *testing.T) {
 		t.Fatalf("root: %#v", got)
 	}
 }
+
+// ctxCaptureModule 捕获 OnStart 收到的 ctx（回归：模块启动 ctx 必须活过构造返回）。
+type ctxCaptureModule struct {
+	mu   sync.Mutex
+	ctx  context.Context
+	got  bool
+	done bool // Cleanup 后置位，验证 OnStop 仍被调用
+}
+
+func (*ctxCaptureModule) Name() string        { return "ctx-capture" }
+func (*ctxCaptureModule) Routes(*core.Router) {}
+func (m *ctxCaptureModule) OnStart(ctx context.Context) error {
+	m.mu.Lock()
+	m.ctx, m.got = ctx, true
+	m.mu.Unlock()
+	return nil
+}
+func (m *ctxCaptureModule) OnStop(context.Context) error {
+	m.mu.Lock()
+	m.done = true
+	m.mu.Unlock()
+	return nil
+}
+func (m *ctxCaptureModule) snapshot() (context.Context, bool, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ctx, m.got, m.done
+}
+
+// TestModuleStartContextStaysAlive 回归：NewAppWithOptions 返回后，传给模块
+// OnStart 的 ctx 必须仍然存活（对齐 core.App.Run 的 app-lifetime 语义）。
+// 历史缺陷：startCtx 用 5s WithTimeout + defer cancel，构造函数返回即取消，
+// 长期持有该 ctx 的模块（kit/jobs.Worker 工作循环）在测试里静默死亡——
+// 入队成功、无人消费、OnStop 还报成功，症状极具迷惑性。
+func TestModuleStartContextStaysAlive(t *testing.T) {
+	t.Parallel()
+	mod := &ctxCaptureModule{}
+	_ = NewApp(t, mod)
+
+	ctx, got, _ := mod.snapshot()
+	if !got || ctx == nil {
+		t.Fatal("OnStart not called by testkit")
+	}
+	select {
+	case <-ctx.Done():
+		t.Fatalf("module start ctx canceled right after NewAppWithOptions: %v", ctx.Err())
+	default:
+		// 期望路径：ctx 仍存活
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -22,6 +23,11 @@ var schemaSQL string
 
 // openDB 打开有界 SQLite 连接池并执行种子 schema（幂等：IF NOT EXISTS/INSERT OR IGNORE）。
 func openDB(path string) (*data.DBBundle, error) {
+	// 连接池>1 + 异步日志 worker 并发写：SQLite 默认回滚日志下读会撞 SQLITE_BUSY。
+	// WAL 让读写不互斥，busy_timeout 让写-写冲突等待重试而非立刻失败。
+	if !strings.Contains(path, "?") {
+		path = "file:" + path + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)"
+	}
 	bundle, err := data.NewDB(data.DBConfig{
 		Driver:          "sqlite",
 		DSN:             path,
