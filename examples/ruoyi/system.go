@@ -264,7 +264,7 @@ type UserAddReq struct {
 func (s *Store) addUser(c *core.Context, req *UserAddReq) (*R, error) {
 	var exists int64
 	if err := s.db.QueryRowContext(c.Context(),
-		`SELECT COUNT(1) FROM sys_user WHERE user_name = ? AND del_flag = '0'`, req.UserName).Scan(&exists); err != nil {
+		`SELECT COUNT(1) FROM sys_user WHERE user_name = ?`, req.UserName).Scan(&exists); err != nil {
 		return nil, fmt.Errorf("ruoyi: check username: %w", err)
 	}
 	if exists > 0 {
@@ -464,7 +464,7 @@ type RoleBody struct {
 
 func (s *Store) addRole(c *core.Context, req *RoleBody) (*R, error) {
 	var exists int64
-	if err := s.db.QueryRowContext(c.Context(), `SELECT COUNT(1) FROM sys_role WHERE role_key = ? AND del_flag = '0'`, req.RoleKey).Scan(&exists); err != nil {
+	if err := s.db.QueryRowContext(c.Context(), `SELECT COUNT(1) FROM sys_role WHERE role_key = ?`, req.RoleKey).Scan(&exists); err != nil {
 		return nil, fmt.Errorf("ruoyi: check role key: %w", err)
 	}
 	if exists > 0 {
