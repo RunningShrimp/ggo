@@ -32,8 +32,11 @@
 - Framework harness gate (available from Phase 2): `ggo check --mode=diff --format=json`
 
 ## RuoYi Enterprise Demo (`examples/ruoyi`)
-- Eight-subsystem RuoYi backend replication (auth/user/role/menu/dept/post/dict/param/logs), SQLite-backed; response contract is RuoYi shape `{code,msg,rows,total}` where `code=200` means business success (HTTP is almost always 200).
-- Start/stop demo: `bash scripts/ruoyi-dev.sh` (backend :8080 `/readyz`, frontend :1024, pidfile-managed). Long-running processes must use nohup+pidfile — AI-session-spawned foreground servers get reaped when the session ends.
+- Eight-subsystem RuoYi backend replication (auth/user/role/menu/dept/post/dict/param/logs), SQLite-backed.
+- Run example: `cd examples/ruoyi && go run . -addr :8080` (`/readyz` probe) — or `bash scripts/ruoyi-dev.sh` for one-command start/stop with pidfile + port-occupancy handling. Long-running processes must use nohup+pidfile — AI-session-spawned foreground servers get reaped when the session ends.
+- Response contract (intentional deviation from upstream RuoYi): real HTTP status codes carry error classes (401/403/404/409/422); success body is `{code,msg[,rows,total,data]}` with `code=200`. Upstream RuoYi instead returns HTTP 200 + `code:500` for errors.
+- Test environment: SQLite via modernc driver, WAL mode, `_pragma` DSN (see `examples/ruoyi/db.go` `openDB`, incl. busy_timeout notes).
+- Before starting, check port occupancy: `lsof -iTCP:8080 -sTCP:LISTEN` — a stale IPv4 listener makes a new process silently bind IPv6-only while requests still hit the old binary.
 - Dev environment trap: when default Go caches are unwritable, use `export GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" GOSUMDB=off`.
 - E2E reference tests: `examples/ruoyi/ruoyi_test.go`, `examples/ruoyi/frontend_test.go`; probe via `curl http://127.0.0.1:1024/dev-api/...` proxy.
 - AI-friendliness evidence: `docs/ai-friendly-deep-test.md` (deep test report).
