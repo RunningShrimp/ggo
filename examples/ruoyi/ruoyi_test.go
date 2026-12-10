@@ -170,3 +170,37 @@ func TestReadyz(t *testing.T) {
 	ta := newRuoYiApp(t)
 	ta.Get("/readyz").Do().AssertStatus(200)
 }
+
+// TestCommonRoleReadOnly 普通角色（ry/role 2）可查询各子系统列表，写操作 403。
+// 回归：schema.sql 曾漏配 role 2 的 sys_role_menu 授权，ry 登录后所有 RequirePerm 路由一律 403。
+func TestCommonRoleReadOnly(t *testing.T) {
+	ta := newRuoYiApp(t)
+	token := login(t, ta, "ry", "admin123")
+
+	for _, path := range []string{
+		"/system/user/list", "/system/role/list", "/system/dept/list",
+		"/system/post/list", "/system/dict/type/list", "/system/config/list",
+	} {
+		ta.Get(path).Header("Authorization", "Bearer "+token).Do().AssertStatus(200)
+	}
+
+	// 只读角色执行写操作 → 403（core RequirePerm 策略拦截）
+	ta.Post("/system/user").Header("Authorization", "Bearer "+token).
+		JSON(map[string]any{"userName": "x", "nickName": "x", "password": "Test@123456"}).
+		Do().AssertStatus(403)
+	ta.Delete("/system/post/4").Header("Authorization", "Bearer "+token).Do().AssertStatus(403)
+}
+
+// TestDuplicateUserNameConflict 重复 userName 新增 → 409 而非裸 500。
+// 回归：唯一键预检查曾带 del_flag='0' 过滤，软删账号仍占 UNIQUE 键，重名新增撞唯一约束直返 500。
+func TestDuplicateUserNameConflict(t *testing.T) {
+	ta := newRuoYiApp(t)
+	token := login(t, ta, "admin", "admin123")
+
+	body := map[string]any{"userName": "dupuser", "nickName": "重复", "password": "Test@123456"}
+	ta.Post("/system/user").Header("Authorization", "Bearer "+token).JSON(body).Do().AssertStatus(200)
+	// 软删后再建同名 → 预检查必须仍能命中（UNIQUE 约束覆盖全部行）
+	ta.Delete("/system/user/100,101").Header("Authorization", "Bearer "+token).Do()
+	resp := ta.Post("/system/user").Header("Authorization", "Bearer "+token).JSON(body).Do()
+	resp.AssertStatus(409)
+}
