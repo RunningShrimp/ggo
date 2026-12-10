@@ -31,6 +31,13 @@
 - Benchmarks (when touching `core/` hot paths): `go test -bench=. -benchmem -count=6 ./core/...`
 - Framework harness gate (available from Phase 2): `ggo check --mode=diff --format=json`
 
+## RuoYi Enterprise Demo (`examples/ruoyi`)
+- Eight-subsystem RuoYi backend replication (auth/user/role/menu/dept/post/dict/param/logs), SQLite-backed; response contract is RuoYi shape `{code,msg,rows,total}` where `code=200` means business success (HTTP is almost always 200).
+- Start/stop demo: `bash scripts/ruoyi-dev.sh` (backend :8080 `/readyz`, frontend :1024, pidfile-managed). Long-running processes must use nohup+pidfile — AI-session-spawned foreground servers get reaped when the session ends.
+- Dev environment trap: when default Go caches are unwritable, use `export GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" GOSUMDB=off`.
+- E2E reference tests: `examples/ruoyi/ruoyi_test.go`, `examples/ruoyi/frontend_test.go`; probe via `curl http://127.0.0.1:1024/dev-api/...` proxy.
+- AI-friendliness evidence: `docs/ai-friendly-deep-test.md` (deep test report).
+
 ## Applicable Skills
 - Go Core: `golang-design-patterns`, `golang-project-layout`, `golang-error-handling`, `golang-concurrency`, `golang-performance`, `golang-observability`, `golang-security`, `golang-context`, `golang-safety`, `golang-database`, `golang-cli`, `golang-testing`.
 - Harness & MCP: `eval-harness`, `go-mcp-server-generator`.
