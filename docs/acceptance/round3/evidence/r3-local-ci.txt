@@ -1,0 +1,54 @@
+local-ci 2026-12-14T14:48:30Z
+head 5846e49
+worktree clean
+go version go1.27.5 darwin/arm64
+Darwin 27.2.0 arm64
+
+=== gofmt ===
+
+=== build ===
+
+=== vet ===
+
+=== test -race ===
+ok  	github.com/RunningShrimp/ggo/analyzer	21.414s
+ok  	github.com/RunningShrimp/ggo/cmd/ggo	22.222s
+ok  	github.com/RunningShrimp/ggo/cmd/ggo/mcp	8.306s
+ok  	github.com/RunningShrimp/ggo/core	1.724s
+ok  	github.com/RunningShrimp/ggo/examples/apimigration	1.535s
+ok  	github.com/RunningShrimp/ggo/examples/migration	1.522s
+?   	github.com/RunningShrimp/ggo/examples/migration/legacy	[no test files]
+ok  	github.com/RunningShrimp/ggo/examples/order	1.652s
+ok  	github.com/RunningShrimp/ggo/examples/orderkit	1.904s
+ok  	github.com/RunningShrimp/ggo/examples/ruoyi	31.099s
+ok  	github.com/RunningShrimp/ggo/kit/auth	1.887s
+ok  	github.com/RunningShrimp/ggo/kit/config	1.419s
+ok  	github.com/RunningShrimp/ggo/kit/data	1.420s
+?   	github.com/RunningShrimp/ggo/kit/data/sqltx	[no test files]
+ok  	github.com/RunningShrimp/ggo/kit/jobs	1.477s
+ok  	github.com/RunningShrimp/ggo/kit/obs	3.372s
+ok  	github.com/RunningShrimp/ggo/kit/resilience	1.498s
+ok  	github.com/RunningShrimp/ggo/scripts/loadgen	1.790s
+ok  	github.com/RunningShrimp/ggo/testkit	1.378s
+
+=== audit ===
+{
+  "tool": "ggo-analyzer",
+  "mode": "audit",
+  "passed": true,
+  "violations": [],
+  "total": 0
+}
+
+=== dep: core stdlib only ===
+
+=== dep: kit core+stdlib ===
+
+=== dep: harness not in core ===
+
+=== supply chain ===
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/tmp.f8Nae15WPr/ggo: go1.27.5
+	path	github.com/RunningShrimp/ggo/cmd/ggo
+No vulnerabilities found.
+
+LOCAL-CI PASS
