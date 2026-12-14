@@ -19,11 +19,44 @@
 | 干净环境安装 | **FAIL** | `verify_release.sh v0.1.0` → `RESULT: FAIL (missing=1)`：`github.com/ggo-framework/ggo@v0.1.0` 不可下载（仓库在 RunningShrimp 名下） |
 | 滚动升级 / 新旧版本共存 | **UNKNOWN** | 无真实双版本部署；迁移测试只到单元级 |
 | 备份恢复与业务对账（RTO≤30min，RPO=0） | **UNKNOWN** | 无备份脚本、无恢复演练、无对账账本 |
-| 监控告警与值班（≤5min 送达） | **UNKNOWN** | 仓库无告警规则/值班手册/演练记录 |
+| 监控告警与值班（≤5min 送达） | **部分 PASS（本地）** | 入口指标、告警规则、值班手册、三轮送达演练脚本已就绪（见下节）；真实送达与值班确认 **UNKNOWN**——告警栈构件因带宽未落地 |
 | 版本回退（≤10min） | **UNKNOWN** | 无回退演练 |
 | 灰度与流量切换 | **UNKNOWN** | 无真实流量、无放量窗口 |
 | 追踪关联 10/10 | **PASS（试点内）** | X-04 运维组：traceparent→X-Trace-Id 10/10、order_events.trace_id 10/10、quote tracelog 10/10 |
 | 生产连续稳定 30 天 | **UNKNOWN** | 无生产运行 |
+
+## B5 告警与值班（2026-12-14，本地）
+
+### 已落地
+
+| 件 | 内容 | 验证 |
+|---|---|---|
+| 入口指标 | `ggo_http_requests_total`（method/route/status_class）、`ggo_http_request_duration_seconds`、`ggo_http_inflight_requests`、`ggo_build_info{service,version}` | `TestExposureEntryMetrics` |
+| 管理面 | 独立 `:9091`，只放探针与 `/metrics`，不入 Service | `TestExposure`、`TestExposureAdminSide` |
+| 告警规则 | `deploy/orderkit/alerts.yml`：5xx 占比 >0.5%（2m）、p99 >1s（5m）、抓取失败（`up==0`，1m）、指标消失（`absent()`，1m） | YAML 解析通过；阈值取自方案止损线 |
+| 值班手册 | `deploy/orderkit/runbook.md`：接警人、停流权限、处置步骤、已知缺口 | 与规则一一对应 |
+| 演练入口 | `scripts/drill_b5_alerts.sh`：真 Prometheus + Alertmanager → 本地 webhook，杀实例制造遥测中断，三轮计时，>300s 或漏报即非零退出 | `bash -n` 通过；未运行（缺构件） |
+
+### 未完成：真实送达与确认（UNKNOWN）
+
+三轮送达、值班人 ≤10 分钟确认、强制采样 10 笔关联、租户隔离告警均**没有**原始数据。原因不是脚本，是构件获取：
+
+| 来源 | 实测 | 结果 |
+|---|---|---|
+| docker.io `prom/prometheus:v2.55.1` | 前台 900s + 后台 10min | 镜像未落地（仅少量 blob） |
+| quay.io `prometheus/prometheus` | 后台约 10min | 未完成，VM 空间增速约 1MB/35s（≈30KB/s） |
+| GitHub release 二进制 | 30s 采样 620KB | ≈20KB/s，270MB 需数小时 |
+| docker.m.daocloud.io / docker.1ms.run | 各 90s | 超时，未落地 |
+
+按方案「扫描失败或库不可用记 UNKNOWN」，这里同样不产出送达结论：没有真实告警栈就没有送达证据，不能用脚本输出替代。
+
+构件可用后一条命令即可产出证据：
+
+```bash
+bash scripts/drill_b5_alerts.sh --rounds 3 --out docs/acceptance/round3/evidence/r3-b5-alerts.txt
+```
+
+即便跑通，也只解决「送达 ≤5min 三轮无漏报」与「遥测中断告警」；**值班人确认**（≤10min）与**逐笔 10/10 关联**仍需真人参与，不得由脚本推断。
 
 ## GitHub 发布面
 

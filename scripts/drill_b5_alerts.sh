@@ -17,8 +17,9 @@ while [ $# -gt 0 ]; do
 done
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-PROM_IMG=docker.io/prom/prometheus:v2.55.1
-AM_IMG=docker.io/prom/alertmanager:v0.27.0
+# 镜像可用环境变量覆盖（quay.io 与 docker.io 同名不同源，拉取速度可能差很多）。
+PROM_IMG=${PROM_IMG:-docker.io/prom/prometheus:v2.55.1}
+AM_IMG=${AM_IMG:-docker.io/prom/alertmanager:v0.27.0}
 BIZ_PORT=18080
 ADMIN_PORT=9091
 AM_PORT=19093

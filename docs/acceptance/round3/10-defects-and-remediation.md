@@ -156,6 +156,20 @@ git status --short                 # M evals/calibration.json
 
 ---
 
+## D-R3-09（P2，**已修复**）生产装配与暴露面测试不一致，orderkit 业务端口实际暴露 /docs
+
+- **位置**：`examples/orderkit/main.go`（`main` → `app.Run`）与 `examples/orderkit/exposure_test.go`。
+- **实际**：测试自行把 `app.Handler()` 包进 `exposureWhitelist` 再断言 404；而 `main` 直接 `app.Run(ctx)`，装配里没有这层白名单。即"测试证明的暴露面"与"实际运行的暴露面"不是同一份装配：生产进程在业务端口会响应 `/docs`、`/docs/openapi.json`。
+- **期望**：白名单属于装配本身，测试驱动同一装配；业务端口只暴露 `/v1/` 与探针。
+- **最小复现**：B1 前跑 `ORDERKIT_JWT_HMAC_SECRET=... ./orderkit` 后 `curl /docs` → 200；测试仍全绿。
+- **根因**：`buildOrderkit` 未注册外层中间件，测试把待验证行为写在了自己身上。
+- **修复**：白名单改由 `core.WithMiddleware(exposureWhitelist, metrics, limiter)` 进装配；测试不再自行包裹。同时补 `obs.HTTPMetricsMiddleware`（`ggo_http_requests_total` / duration / inflight）、`ggo_build_info` 版本 gauge 与独立管理面 `:9091`——B5 要求入口计数与版本信号，此前 `main` 一个都没有。
+- **回归**：`TestExposure`（四路 404）、`TestExposureDemoHeaderRejected`（演示头 401）、`TestExposureEntryMetrics`（入口计数与版本，且无 `UNMATCHED` 路由）。
+- **附带修复**：`kit/obs` 的 inflight 用 `Set(1)` 后再 `Add(-1)`，并发下恒为 0；改为 `Add(1)`。
+- **关联**：B1 暴露面、B5 告警信号；提交 `424376a`。
+
+---
+
 ## AU-1（已裁决）分配预算阈值
 
 - 本轮 brief 第八节原值：<=3 / <=8 / <=15。

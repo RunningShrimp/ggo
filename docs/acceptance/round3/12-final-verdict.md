@@ -28,7 +28,7 @@
 | B2 容量与长稳 | **UNKNOWN** | 无业务容量 P、无发压端、无 60min/1.5P/2P/72h 数据 |
 | B3 真实依赖与故障 | **部分 PASS** | 分布式五组 15/15 已过；但 18/18 事务跑在 SQLite，真实驱动未验 |
 | B4 回退与灾备 | **UNKNOWN** | 无回滚、备份恢复、RTO/RPO 演练 |
-| B5 值班可操作性 | **UNKNOWN** | 无告警规则、值班手册、送达演练 |
+| B5 值班可操作性 | **部分** | 已有入口指标、`deploy/orderkit/alerts.yml` 四条规则、`runbook.md` 与三轮送达演练脚本；送达/确认/逐笔关联无原始数据（告警栈构件下载约 20–30KB/s 未落地），保持 UNKNOWN |
 
 B1 有 FAIL、B2/B4/B5 有 UNKNOWN，按方案「任一适用项 FAIL 即拒绝推进」→ B 不得判 PASS。
 
@@ -132,4 +132,6 @@ B 全绿（B2/B4/B5 三轮原始数据）→ 灰度 1%/10%/50% 逐档样本与�
 - D-R3-02：已关闭。模块路径改为 `github.com/RunningShrimp/ggo`，v0.2.0 已发布；`verify_release.sh v0.2.0` PASS，空目录 `go get` + `core` 导入编译通过。
 - D-R3-03：按用户裁决关闭。远端 run 不再要求，本地 CI（`scripts/ci_local.sh`）通过即解除阻塞；GitHub Actions 解除计费锁后仅作补充。
 - B3 真实驱动：pgx v5.7.6 + PostgreSQL 17.12 六类事务 ×3 = 18/18 PASS（`07` 与 `evidence/b3-store-contract.*`）。
-- 仍为 UNKNOWN：B2 容量/长稳、B4 滚动升级与灾备全量、B5 告警值班、C/D。
+- B1：本地部分 PASS（暴露面分离、演示头不进装配、ASVS L2 条款表、部署清单），并修复 D-R3-09（生产装配未套用白名单）。
+- B5：指标/规则/手册/演练脚本就绪（部分 PASS）；真实送达与值班确认 UNKNOWN。
+- 仍为 UNKNOWN：B2 容量/长稳、B4 滚动升级与灾备全量、B5 送达与确认、C/D。
