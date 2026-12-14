@@ -1,0 +1,50 @@
+# orderkit 告警规则（Prometheus rule_files）。指标由 kit/obs 渲染，抓取点在管理面 :9091。
+# 阈值取自 docs/acceptance/round3 与 docs/production-acceptance.md：失败率 >0.5%、p99 >1s 即触发止损口径。
+groups:
+  - name: orderkit
+    rules:
+      - alert: OrderkitErrorRateHigh
+        expr: |
+          sum(rate(ggo_http_requests_total{status_class="5xx"}[5m]))
+            /
+          sum(rate(ggo_http_requests_total[5m])) > 0.005
+        for: 2m
+        labels:
+          severity: page
+          service: orderkit
+        annotations:
+          summary: "orderkit 5xx 占比超过 0.5%"
+          runbook: "deploy/orderkit/runbook.md#错误率与延迟"
+
+      - alert: OrderkitLatencyP99High
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(ggo_http_request_duration_seconds_bucket[5m])) by (le)
+          ) > 1
+        for: 5m
+        labels:
+          severity: page
+          service: orderkit
+        annotations:
+          summary: "orderkit p99 超过 1s"
+          runbook: "deploy/orderkit/runbook.md#错误率与延迟"
+
+      - alert: OrderkitDown
+        expr: up{job="orderkit-admin"} == 0
+        for: 1m
+        labels:
+          severity: page
+          service: orderkit
+        annotations:
+          summary: "orderkit 管理面抓取失败（实例不可用或遥测中断）"
+          runbook: "deploy/orderkit/runbook.md#遥测中断"
+
+      - alert: OrderkitTelemetryStale
+        expr: absent(ggo_http_requests_total{job="orderkit-admin"})
+        for: 1m
+        labels:
+          severity: page
+          service: orderkit
+        annotations:
+          summary: "orderkit 指标消失（进程在但未上报）"
+          runbook: "deploy/orderkit/runbook.md#遥测中断"

@@ -205,7 +205,7 @@ func HTTPMetricsMiddleware(cfg HTTPMetricsConfig) (func(http.Handler) http.Handl
 				}
 			}
 			start := time.Now()
-			inflight.Set(1, route)
+			inflight.Add(1, route)
 			sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 			next.ServeHTTP(sw, r)
 			elapsed := time.Since(start).Seconds()

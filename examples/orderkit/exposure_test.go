@@ -1,6 +1,7 @@
 // TestExposure 证明业务入口与诊断面隔离（docs/roadmap-2027.md 第四节 Spring 行）：
-// 业务入口经样例外层白名单组合，docs/openapi.json、metrics、pprof 均 404；
+// 白名单在 buildOrderkit 装配内，docs/openapi.json、metrics、pprof 在业务端口均 404；
 // 管理端独立回环端口，健康探针 200，pprof 默认关（404），未配 Registry 时 metrics 404。
+// 入口指标（B5）由同一装配记录：ggo_http_requests_total 与 ggo_build_info。
 package main
 
 import (
@@ -17,7 +18,7 @@ import (
 )
 
 // exposureFixtures 装配与 main 相同的全链路；返回业务白名单入口与管理端基址。
-func exposureFixtures(t *testing.T) (business *httptest.Server, adminBase string) {
+func exposureFixtures(t *testing.T) (business *httptest.Server, adminBase string, registry *obs.Registry) {
 	t.Helper()
 	cfg := AppConfig{}
 	cfg.Listen = "127.0.0.1:0" // 不真监听；测试入口由 httptest 承担
@@ -27,15 +28,15 @@ func exposureFixtures(t *testing.T) (business *httptest.Server, adminBase string
 	cfg.JWT.HMACSecret = "test-secret-at-least-16-bytes"
 	cfg.Jobs.Concurrency = 2
 	cfg.Jobs.QueueSize = 64
-	app, logger, err := buildOrderkit(&cfg)
+	app, logger, registry, err := buildOrderkit(&cfg)
 	if err != nil {
 		t.Fatalf("buildOrderkit: %v", err)
 	}
-	if app == nil || logger == nil {
-		t.Fatal("buildOrderkit returned nil app or logger")
+	if app == nil || logger == nil || registry == nil {
+		t.Fatal("buildOrderkit returned nil app, logger or registry")
 	}
 
-	business = httptest.NewServer(exposureWhitelist(app.Handler()))
+	business = httptest.NewServer(app.Handler())
 	t.Cleanup(business.Close)
 
 	// 管理端：独立回环随机端口；不配 Registry、不显式开 pprof（默认关）。
@@ -58,7 +59,7 @@ func exposureFixtures(t *testing.T) (business *httptest.Server, adminBase string
 	})
 	adminBase = "http://" + l.Addr().String()
 	waitForAdmin(t, adminBase)
-	return business, adminBase
+	return business, adminBase, registry
 }
 
 func waitForAdmin(t *testing.T, base string) {
@@ -90,7 +91,7 @@ func getExposure(t *testing.T, url string) (int, string) {
 }
 
 func TestExposure(t *testing.T) {
-	business, _ := exposureFixtures(t)
+	business, _, _ := exposureFixtures(t)
 
 	// 业务入口不得读取诊断面：四条路径全 404。
 	for _, p := range []string{"/docs", "/docs/openapi.json", "/metrics", "/debug/pprof/"} {
@@ -129,7 +130,7 @@ func TestExposure(t *testing.T) {
 }
 
 func TestExposureAdminSide(t *testing.T) {
-	_, adminBase := exposureFixtures(t)
+	_, adminBase, _ := exposureFixtures(t)
 
 	code, body := getExposure(t, adminBase+"/healthz")
 	if code != http.StatusOK || body != "ok" {
@@ -188,7 +189,7 @@ func TestExposureAdminMetricsAndPprof(t *testing.T) {
 // TestExposureDemoHeaderRejected 证明示例的演示头认证没有进入生产装配：
 // 只带 X-Demo-User/X-Demo-Perms、不带 JWT 的写请求必须 401。
 func TestExposureDemoHeaderRejected(t *testing.T) {
-	business, _ := exposureFixtures(t)
+	business, _, _ := exposureFixtures(t)
 	req, err := http.NewRequest(http.MethodPost, business.URL+"/v1/orders", strings.NewReader(`{"sku":"sku-1","quantity":1}`))
 	if err != nil {
 		t.Fatalf("new request: %v", err)
@@ -204,5 +205,34 @@ func TestExposureDemoHeaderRejected(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("demo header accepted: got %d want 401", resp.StatusCode)
+	}
+}
+
+// TestExposureEntryMetrics 证明生产装配记录入口计数与版本：B5 的告警信号来自这里。
+func TestExposureEntryMetrics(t *testing.T) {
+	business, _, registry := exposureFixtures(t)
+	if code, _ := getExposure(t, business.URL+"/v1/orders"); code != http.StatusOK {
+		t.Fatalf("GET /v1/orders: got %d want 200", code)
+	}
+	resp, err := http.Post(business.URL+"/v1/orders", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /v1/orders: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+
+	out := registry.RenderMetrics()
+	for _, want := range []string{
+		`ggo_http_requests_total{method="GET",route="/v1/orders",status_class="2xx"} 1`,
+		`ggo_http_requests_total{method="POST",route="/v1/orders",status_class="4xx"} 1`,
+		`ggo_build_info{service="orderkit",version="1.0.0"} 1`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("metrics missing %q: %s", want, out)
+		}
+	}
+	// 白名单挡住的路由不进入指标：标签只允许低基数模板。
+	if strings.Contains(out, `route="UNMATCHED"`) {
+		t.Fatalf("unexpected UNMATCHED route in metrics: %s", out)
 	}
 }

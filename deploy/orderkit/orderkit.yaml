@@ -14,6 +14,10 @@ spec:
     metadata:
       labels:
         app: orderkit
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9091"
+        prometheus.io/path: "/metrics"
     spec:
       securityContext:
         runAsNonRoot: true
@@ -25,11 +29,15 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            - name: admin
+              containerPort: 9091 # 仅 Pod 内可达，不入 Service；Prometheus 抓这里
           env:
             - name: ORDERKIT_LISTEN
               value: ":8080"
             - name: ORDERKIT_ENV
               value: "prod"
+            - name: ORDERKIT_ADMIN_ADDR
+              value: "0.0.0.0:9091" # 回环只够单机；集群内抓取需要 Pod IP
             - name: ORDERKIT_JWT_ISSUER
               value: "https://issuer.example.com"
             - name: ORDERKIT_JWT_AUDIENCE
