@@ -51,12 +51,13 @@
 | P6-03 | DONE | P5-01,P5-04,P5-14 | E 与 R5。用本地事务、队列和替身验证失败副作用，限定超时与无外部写入 | 验收命令 go test -json -race -count=3 两包 TestFailureReplay：RC=0、fail=0、skip=0；五类故障各三轮共 15 次结果与副作用全吻合（拟名 TestTxFailure/TestCommitAndQueueFull 归并为 TestFailureReplay 子测试，按 R5 试验验收命令命名）；kit/data、kit/jobs 三轮 race ok；外部写入 0（临时目录+内存替身）；五门禁全绿 | H019；已完成 23:12（15 次故障结果全吻合，详见 H019） |
 | P6-04 | DONE | P5-14 | 准备分布式试点的行为预期、独立工程接入说明与结果校验。不得在本仓引入 SDK | 交付 docs/distributed-pilot-prep.md：五组联调各设正/反样本（3.1-3.5 每组正样本逐条+反样本逐条+判定+本地对照），4.3 拒收清单七条固化模拟结果、缺测项及不完整版本组合不得作为兼容证明；零 SDK 引入、零 Go 改动，五门禁全绿（23:22） | H020；已完成 23:22（docs/distributed-pilot-prep.md 176 行五节，详见 H020） |
 | P6-05 | DONE | P5-10 | F 与年度指标。仅用脱敏合成记录验证中间件、案例、版本记录的校验脚本 | [年度交付验收](roadmap-phase-6.md#阶段验收与年度结论)能剔除重复、缺版本及未满 30 天的样本，不制造真实采纳记录。交付 scripts/check_adopters.py、scripts/check_release_history.py、scripts/verify_compat.sh 与 scripts/testdata/metrics/ 合成样本 24 文件；16 格校准矩阵全过（重复剔除、缺版本、未满 30 天、无同意、预发布、复用标签、补丁破坏、缺兼容记录、组件缺证据均拒收，正例全过）；五门禁全绿 | H021；已完成 23:33（三校验脚本+16 格矩阵全过，详见 H021） |
-| P6-06 | WAIT | P5-11,P6-02,P6-03,X-01 | R6 只读离线报告。先核实 M9 的生产条件，未满足则暂缓 | 拟 TestOfflineReport 五类输入全过，外部请求与敏感泄漏均为 0。五人试用单列 X-08 | WAIT：X-01 授权未取得，无法开工；授权到位后重新核验再转 TODO，此前不计入进度 |
+| P6-06 | WAIT | P5-11,P6-02,P6-03,X-01 | R6 只读离线报告。先核实 M9 的生产条件，未满足则暂缓 | 拟 TestOfflineReport 五类输入全过，外部请求与敏感泄漏均为 0。五人试用单列 X-08 | WAIT：M9 生产条件未核验，维持暂缓（2026-12-14 注：X-01 本地预演已完成，生产环境条件仍缺）；核验满足后转 TODO，此前不计入进度 |
 | P6-07 | DONE | P5-17,P6-01,P6-02,P6-03,P6-04,P6-05 | 本地交接汇总。复查原始门禁、退化、所有未验证项和外部证据清单 | 按年度第七节逐项标明基线、当前值、样本范围和未达原因。外部结果到达时更新汇总，不得提前宣称年度达标 | H023；已完成 23:47（docs/phase6-annual-summary.md：逐项基线/当前值/样本范围/未达原因 + 8 项未验证清单 + 7 项外部证据前置条件；不宣称年度达标） |
 | P6-08 | DONE | - | V-3 裁决落地：GGO003 扩展到测试文件，配套豁免机制与测试 | 新夹具 state_test.go 四格：测试 init 带 want 报告、测试 var *sql.DB 带 want 报告、ggo:allow 豁免 init 与豁免 var 均不报（TestRules/GGO003 过）；kit/data/data_test.go:94 用 ggo:allow 留痕；其余六规则作用域不变（第二遍仅跑 GGO003，首遍不变）；audit passed=True total=0；analyzer 全包 -race ok；五门禁全绿（16 包 ok 0 FAIL）；AGENTS.md V-3 行已登记裁决 | H024；已完成（实现+夹具+门禁全过，详见 H024） |
 | P6-09 | DONE | - | JOBS-1 裁决落地：修实现对齐注释——OnStop 在 DrainTimeout 内排空已入队缓冲任务 | 复现：新回归 TestOnStopDrainsBufferedJobs 20 轮在修复前 drained 0/4 FAIL；修复后 4/4 全消费；TestLoopCtxCancelStopsLoops 锁 ctx 取消不悬空；Enqueue/Register 关闭后仍 ErrQueueClosed；kit/jobs -race ok 1.569s；五门禁全绿（16 包 ok 0 FAIL，audit passed=True total=0）；loop 注释与实现一致 | H025；已完成（实现修复+两回归测试，详见 H025） |
 | P6-10 | DONE | - | PERF-1 优化：BindRoute allocs ≤8（现 13）、MiddlewareChain allocs ≤15 且 <5µs（现 26/8.15µs） | 时间预算 3/3 达标（6 轮中位数：BindRoute 1003.6ns<2.5µs、MiddlewareChain 2961ns<5µs、StaticRoute 229.9ns<800ns）；分配预算 BindRoute 11>8、MiddlewareChain 18>15 未达——stdlib 下限（Go 1.27 json v2 内核+ServeMux+header map），AllocsPerRun 探针证明框架侧可省项已榨尽，登记 U-P610-1 留人工裁决；check_perf 对照冻结基线 PASS（比值 0.62/0.36/0.69，分配不增）；go test -race 全过；覆盖率 89.4% ≥85%；无新依赖、无公共 API 语义变化 | H026；已完成 23:56；U-P610-1 已裁决关闭（2026-12-14 用户裁决修订分配预算 BindRoute ≤11 / MiddlewareChain ≤18，详见 H028） |
 | P6-11 | DONE | P6-10 | U-P507-1 重测：以更稳基线重跑迁移前后对照并关闭该项 | 10 轮中位数（/tmp/p611/after10.txt）对照 /tmp/p5-06/base.txt：check_perf RESULT PASS——BindRoute 0.5435×、MiddlewareChain 0.3615×、StaticRoute 0.7402×，分配不增，可判定无迁移退化；U-P507-1 关闭；结论已写入 docs/phase6-annual-summary.md §3 性能行与 §4 | H027；已完成 23:56（U-P507-1 关闭，详见 H027） |
+| P7-01 | TODO | - | D-SEC-02 修复：examples/ruoyi JWT secret 静默回退改 fail-closed（缺 secret 或长度 <16 启动失败并明确报错），演示模式显式 --demo flag，回归用例覆盖 | 拟 TestRuoYiJWTSecretPolicy 三态（未设/过短/显式 demo）全过；五门禁全绿；12-final-verdict B 段复判翻转 | - |
 
 ## 需独立条件的工作
 
@@ -64,13 +65,13 @@
 
 | ID | 状态 | 前置 | 解除条件及范围 | 成立证据 | 记录 |
 |---|---|---|---|---|---|
-| X-01 | WAIT | P5-07,P5-10,P5-12,P5-13 | 核验权属、维护主体、模块路径、Go 1.26/1.27 及预演。用户明确授权相应的版本发布操作后方可执行 | [决策 1](roadmap-2027.md#五项决策与裁决记录)与首版公开安装验收，精确标签、空缓存、无 replace，双工具链均过 | - |
+| X-01 | DONE | P5-07,P5-10,P5-12,P5-13 | 核验权属、维护主体、模块路径、Go 1.26/1.27 及预演。用户明确授权相应的版本发布操作后方可执行 | [决策 1](roadmap-2027.md#五项决策与裁决记录)与首版公开安装验收，精确标签、空缓存、无 replace，双工具链均过 | H030；已完成 09:15（本地发布预演：快照 8da16f3+资料 60cf49b、本地标签 v0.1.0 不推送；go1.27.5/go1.26.12 双工具链五门禁+DEP1-3 全绿、verify_release --skip-install 均 PASS RC=0、不带参数均 RC=1 仅 PENDING-PUBLISH；发布资料 LICENSE/NOTICE/CHANGELOG/CONTRIBUTING 落盘；对外发布归 X-PUB 仍待授权） |
 | X-02 | DONE | P5-16 | 首测须有模型、可发送数据范围及费用上限的明确许可 | 两组各 50 次、六维可算，保留失败样本。按年度协议复核，不擅自披露报告 | H029；已完成（100/100 样本、0 伪影、summarize exit 0 六维成表 evals/baseline.md，详见 H029） |
 | X-03 | WAIT | P6-01,X-01 | 外部来源版本及获准使用的脱敏样本齐备，先 Chi 后 Gin | 各 ≥6 例，未声明的差异 0。合成数据不计 | - |
 | X-04 | WAIT | P6-03,P6-04 | 具备获准的真实试点环境及服务端、驱动、SDK 版本，按授权范围验证 | [分布式验收](distributed-ecosystem.md#分布式验收)五组各三轮。替身不能替代联调 | - |
 | X-05 | WAIT | P6-05 | 获得独立维护者同意使用的固定版本兼容记录 | F 两个独立中间件四类行为通过，数据库报告不重复计数 | - |
 | X-06 | WAIT | P6-05,X-01 | 有可核实且获同意的生产采用记录及真实发布历史 | 两家独立组织各满 30 天，版本节奏另按[年度指标](roadmap-2027.md#工程质量)计，不为凑数发版 | - |
-| X-07 | WAIT | X-02 | 到复评窗口且本轮模型、数据和费用另获许可 | 重做两组对照及六维汇总。模型变动不跨版本归因 | - |
+| X-07 | WAIT | X-02 | 到复评窗口且本轮模型、数据和费用另获许可 | 重做两组对照及六维汇总。模型变动不跨版本归因 | 2026-12-14 裁决：暂缓；复评前先离线重设计任务集（难度分布去两极分化，恢复组间分辨力），窗口与费用另约许可 |
 | X-08 | WAIT | P6-06 | 具备五名独立试用者及获准使用的评审记录 | R6 定位时间中位数降低 ≥20%，漏判不增加才保留 | - |
 | X-09 | WAIT | X-01,P5-14 | 决策 4，须两家独立试点同类需求并满足[阶段条件](roadmap-phase-6.md#已有条件项) | G 仅最小响应包装器兼容。按 TestBoundedStream 三轮真实连接验收，失败保留普通 HTTP | - |
 | X-10 | WAIT | X-01,P5-10 | H 五次试用中 ≥2 次卡在复制，长索引另需两家需求。核实 M9 暂缓条件 | 拟 TestCopyExample 不覆盖非空目录，长索引复验确定性。未满足的部分仍暂缓 | - |
@@ -515,3 +516,17 @@ PY
 **未解决事项**：harness-on 增益本轮未证实（UNKNOWN，非 FAIL：难度两极分化致中位数饱和，无分辨力）；changed_lines 口径缺陷登记评测改进项（评分器冻结不动）；X-07 复评窗口维持 WAIT（需另获许可）。
 
 **继续位置**：独立验收四问终裁进行中（docs/acceptance/12-final-verdict.md：A 候定、B FAIL 待修复版、C FAIL、D UNKNOWN）。P6-06 维持 WAIT（X-01）。
+
+#### H030 · X-01 + D-SEC-01 · 已完成 · 2026-12-14 09:15 · lead
+
+**基线和范围**：三项用户裁决执行（2026-12-14 对话框）：①D-SEC-01 立即升级 Go ≥1.27.5；②X-01 本地发布预演（补资料+本地标签预演+verify_release 全检，不推送不对外）；③X-07 暂缓+任务集重设计。范围=工具链升级复验、发布资料四件、本地快照提交与标签、双工具链门禁与 verify_release、验收文档同步、队列翻牌。
+
+**已做工作**：go1.27.5 安装（sha256 验证）+ 五门禁全绿 + govulncheck 源码/三二进制复扫归零（evidence/remediation-dsec01-*）；LICENSE（Apache-2.0）/NOTICE.md/CHANGELOG.md/CONTRIBUTING.md 落盘；.gitignore 补 .env（密钥防泄漏）等五项；快照提交 8da16f3（194 files）+ 资料 60cf49b；本地 annotated tag v0.1.0（不推送）；go1.26.12 安装并跑五门禁+DEP1-3 全绿（evidence/x01-gates-go1.26.12.txt）；verify_release 双工具链 --skip-install 均 PASS RC=0、不带参数均 RC=1 仅 PENDING-PUBLISH（发布归 X-PUB）；验收文档同步（06/10/12/00、production-acceptance.md A4 预算行= D-ACC-05 关闭）；队列 X-01 DONE、X-07 暂缓登记、P6-06 WAIT 理由更新、新增 P7-01（D-SEC-02）。
+
+**复现与验收**：①go1.27.5：BUILD/VET/FMT-CLEAN、16 包 -race ok 0 FAIL、audit passed=True total=0（remediation-dsec01-gates-go1275.txt）；govulncheck 源码 rc=0 + ggo-cli/orderkit/ruoyi 二进制 rc=0（remediation-dsec01-govulncheck-go1275.txt）。②go1.26.12（GOTOOLCHAIN=local，go.mod go 1.26.0）：同五门禁全绿 + DEP1-3 OK（x01-gates-go1.26.12.txt）。③verify_release v0.1.0 双口径双工具链如上。④工作树 0 脏条目、git tag -n1 确认。⑤双工具链承诺支持条件达成（roadmap 决策1）；CI go-version "1.27" 浮动口径无需改。
+
+**共同检查**：staged 泄漏检查无 .env/ggo/__pycache__/ruoyi.db；CHANGELOG 首版标题 == 标签 == cmd/ggo/main.go const version（0.1.0）；NOTICE 覆盖 go.mod 三直接依赖 + ruoyi-ui MIT 指针；本地 Go 路径 GOROOT 需逐命令 export（继承环境指旧版，教训）。
+
+**未解决事项**：D-SEC-02（P2）唯一剩余安全阻断 → P7-01 TODO；X-PUB（对外发布）与 X-03/X-04/X-05/X-06/X-08/X-09/X-10 维持 WAIT（外部条件）；X-07 任务集重设计提案待另轮落盘（裁决=暂缓）。
+
+**继续位置**：P7-01（D-SEC-02 fail-closed 修复）为唯一授权范围内待办；12-final-verdict B 段复判条件=D-SEC-02 修复复判。

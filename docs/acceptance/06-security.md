@@ -21,6 +21,8 @@
 
 判定：**FAIL（工具链层面，非代码缺陷）**。当前 go1.27.3；全部 7 项在 go1.27.4/1.27.5 修复。处置依据沿用 docs/acceptance-baseline.md「扫描处置依据」：不能断言线上存在七个可利用漏洞，也不能凭版本号关闭告警——作为**生产准入前置条件**登记：升级工具链 ≥1.27.5 后整树复扫归零 + 对交付二进制 `govulncheck -mode=binary` 复验（制品扫描待干净窗口构建后补录）。缺陷登记：D-SEC-01（P2，见 10）。
 
+复验收口（2026-12-14，用户裁决「立即升级」）：工具链 go1.27.5 落地后整树复扫归零——源码 `govulncheck ./...` rc=0「No vulnerabilities found」；交付二进制 ggo-cli/orderkit/ruoyi `-mode=binary` 全部 rc=0（go version -m=go1.27.5）。升级后五门禁全绿。证据：evidence/remediation-dsec01-gates-go1275.txt、evidence/remediation-dsec01-govulncheck-go1275.txt。D-SEC-01 关闭（10 报告同步）；D-SEC-02 为唯一剩余安全项。
+
 ## 5.2 认证 / 权限 / 租户隔离（新鲜复验）
 
 | 检查 | 命令/位置 | 结果 |
@@ -59,7 +61,7 @@
 
 ## 遗留待办（本阶段收尾状态）
 
-1. 交付二进制 govulncheck -mode=binary → 已完成（00:44）：/tmp/acc-bin-orderkit 扫描 rc=3，与源码扫描同批 7 项 stdlib 告警（其中 2 项 imported-not-called）；evidence/stage5-govulncheck-binary.txt。结论不变：D-SEC-01，升级 >=1.27.5 后复验归零。
+1. 交付二进制 govulncheck -mode=binary → 已完成（00:44）：/tmp/acc-bin-orderkit 扫描 rc=3，与源码扫描同批 7 项 stdlib 告警（其中 2 项 imported-not-called）；evidence/stage5-govulncheck-binary.txt。结论不变：D-SEC-01，升级 >=1.27.5 后复验归零。→ 已复验归零并关闭（2026-12-14，见 5.1 复验收口段）。
 2. 演示身份逐装配点复核 → 已完成（见 5.4，D-SEC-02 登记）。
 3. 凭据生命周期清单化 → 已完成（见 5.6）。
 

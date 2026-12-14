@@ -2,11 +2,12 @@
 
 分级口径：P0 阻断 / P1 严重 / P2 一般 / P3 优化。全部条目可直接交给开发 Agent。
 
-## D-SEC-01（P2）Go 工具链标准库已知漏洞（7 项）
+## D-SEC-01（P2 → 已关闭 2026-12-14）Go 工具链标准库已知漏洞（7 项）
 - 等级依据：非代码缺陷、本地不可利用性未证实，但 MaxBytesReader header race（GO-2026-6859）与框架 MaxBody 中间件直接相关 → 生产准入阻断项（不允许带 7 项告警签认生产）。
 - 位置：go1.27.3 工具链；影响面 core/middleware.go（MaxBody）、kit/obs/admin.go（反代）、core/binder.go（multipart/json）等。
 - 实际：govulncheck ./... rc=3（7 项 touched）；二进制扫描 rc=3（7 项，其中 2 项 imported-not-called）。期望：源码+二进制扫描归零。最小复现：`govulncheck ./...`。证据：evidence/stage5-govulncheck*.txt。
 - 根因：工具链版本落后于修复版（非仓库代码）。修复建议：工具链升级 ≥1.27.5（CI 镜像同步）后全量复扫 + 交付二进制扫描。回归：扫描输出 0 告警。关联：D-SEC-01 / X-09 无（工具链属环境），生产准入 G-gate 前置。
+- **处置与关闭（2026-12-14 用户裁决「立即升级」）**：go1.27.5 安装（sha256 校验通过）后整树五门禁全绿（evidence/remediation-dsec01-gates-go1275.txt）；govulncheck 源码 rc=0 + 三交付二进制 rc=0（evidence/remediation-dsec01-govulncheck-go1275.txt）→ 回归条件「扫描 0 告警」达成，关闭。CI `go-version: "1.27"` 浮动口径已覆盖修复版。
 
 ## D-SEC-02（P2）examples/ruoyi JWT secret 静默回退演示密钥
 - 位置：examples/ruoyi/main.go:36-41。实际：env RUOYI_JWT_SECRET 未设或长度 <16 时静默使用硬编码 `ruoyi-demo-secret-change-me!` 继续启动。期望：生产口径 fail-closed（缺 secret/长度不足 → 启动失败并明确报错；演示模式需显式 flag）。
@@ -31,4 +32,4 @@
 - examples/ruoyi 部分子系统无后端实现（tool/gen、monitor/druid 等，主链路不受影响，演示口径）。
 - jobs OnStop「存量任务继续消费」历史注释与早退实现的矛盾已在 P6-09 修复并加回归；无残留。
 
-统计：**P0=0；P1=0；P2=2（D-SEC-01/02）；P3=3（D-ACC-03/04/05）+ 缺口登记 5 条。**
+统计（2026-12-14 终版）：**P0=0；P1=0；P2=1（D-SEC-02；D-SEC-01 已修复关闭）；P3=3（D-ACC-03/04/05）+ 缺口登记 5 条。**（收口时点口径 P2=2 见 git 历史）

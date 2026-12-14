@@ -1,0 +1,52 @@
+# X-01 dual toolchain gates — go1.26.12 darwin/arm64, GOTOOLCHAIN=local, 2026-12-14 09:11:35
+## go.mod directive:
+go 1.26.0
+## 1 build
+BUILD-OK
+## 2 vet
+VET-OK
+## 3 gofmt
+FMT-CLEAN
+## 4 test -race
+ok  	github.com/ggo-framework/ggo/analyzer	15.085s
+ok  	github.com/ggo-framework/ggo/cmd/ggo	16.592s
+ok  	github.com/ggo-framework/ggo/cmd/ggo/mcp	7.254s
+ok  	github.com/ggo-framework/ggo/core	1.500s
+ok  	github.com/ggo-framework/ggo/examples/apimigration	1.383s
+ok  	github.com/ggo-framework/ggo/examples/migration	1.381s
+ok  	github.com/ggo-framework/ggo/examples/order	1.544s
+ok  	github.com/ggo-framework/ggo/examples/orderkit	1.448s
+ok  	github.com/ggo-framework/ggo/examples/ruoyi	22.014s
+ok  	github.com/ggo-framework/ggo/kit/auth	1.459s
+ok  	github.com/ggo-framework/ggo/kit/config	1.358s
+ok  	github.com/ggo-framework/ggo/kit/data	1.332s
+ok  	github.com/ggo-framework/ggo/kit/jobs	1.464s
+ok  	github.com/ggo-framework/ggo/kit/obs	3.361s
+ok  	github.com/ggo-framework/ggo/kit/resilience	1.469s
+ok  	github.com/ggo-framework/ggo/testkit	1.337s
+TEST-RC=0
+## 5 audit
+audit passed= True total= 0
+## dep checks (go1.26.12)
+DEP1-OK
+DEP2-OK
+DEP3-OK
+## verify_release --skip-install (go1.26.12, expect RC=0)
+[OK] toolchain go1.26.12 >= 1.26.0
+[NOTE] Go 1.26 and 1.27 dual-toolchain runs with GOTOOLCHAIN=local are verified separately in X-01; this machine has go1.26.12 only
+[OK] tag v0.1.0 exists
+[OK] LICENSE at tag is Apache-2.0
+[OK] CONTRIBUTING.md at tag non-empty
+[OK] CHANGELOG.md first version 0.1.0 matches tag
+[OK] third-party notice covers golang.org/x/crypto
+[OK] third-party notice covers golang.org/x/tools
+[OK] third-party notice covers modernc.org/sqlite
+[OK] CLI version 0.1.0 matches tag
+[NOTE] clean module download skipped (--skip-install)
+RESULT: PASS (missing=0 mismatch=0)
+RC_SKIP=0
+## verify_release full (expect RC=1 PENDING-PUBLISH)
+[OK] CLI version 0.1.0 matches tag
+[PENDING-PUBLISH] module github.com/ggo-framework/ggo@v0.1.0 not downloadable (tag not published; actual publish is X-01)
+RESULT: FAIL (missing=1 mismatch=0)
+RC_FULL=1

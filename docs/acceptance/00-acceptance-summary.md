@@ -14,13 +14,13 @@
 | 03-architecture-and-quality.md | 阶段 2 架构与工程 | DONE（基准与制品 SHA 候 05 干净窗口） |
 | 04-business-correctness.md | 阶段 3 业务对抗 | DONE（三轮 96/0/0 + 变异探测） |
 | 05-performance-and-stability.md | 阶段 4 性能稳定 | §3 DONE（04:04 干净窗口 6/6 PASS：175.3/597.8/1928.5 ns，allocs 3/11/18）；§4 压测/长稳 UNKNOWN |
-| 06-security.md | 阶段 5 安全 | DONE（D-SEC-01/02 登记；工具链升级后复扫为复测项） |
+| 06-security.md | 阶段 5 安全 | DONE（D-SEC-01 已于 2026-12-14 升级复扫归零关闭；D-SEC-02 登记 → P7-01） |
 | 07-distributed-and-ecosystem.md | 阶段 6 生态与分布式 | DONE（本地口径；真实环境 UNKNOWN） |
 | 08-ai-friendly.md | 阶段 7 AI 原生 | DONE（08:38 六维回填：100/100 样本 0 伪影、summarize exit 0；harness 增益未分辨=UNKNOWN 评测设计限制） |
 | 09-production-readiness.md | 阶段 8 生产运维 | DONE（环境缺失项全部如实 UNKNOWN） |
-| 10-defects-and-remediation.md | 缺陷与整改 | DONE（P0/P1=0、P2=2、P3=3） |
+| 10-defects-and-remediation.md | 缺陷与整改 | DONE（P0/P1=0、P2=1（D-SEC-01 已关闭）、P3=3） |
 | 11-retest-plan.md | 复测方案 | DONE |
-| 12-final-verdict.md | 最终裁决 | **FINAL（08:45）：A=PASS、B=FAIL（D-SEC-01）、C=FAIL、D=UNKNOWN → 当前 No-Go，解除条件见文内** |
+| 12-final-verdict.md | 最终裁决 | **FINAL（08:45）：A=PASS、B=FAIL（D-SEC-01）、C=FAIL、D=UNKNOWN → 当前 No-Go，解除条件见文内**；修订（09:15，三项裁决执行）：D-SEC-01 解除、B 阻断项变更为 D-SEC-02、X-01 本地发布预演完成（v0.1.0 双工具链 PASS） |
 
 ## 进度索引（供后续会话恢复）
 
@@ -33,4 +33,4 @@
 
 ## 最终裁决四问（定稿 2026-12-14 08:45，详见 12）
 
-A 开发完成=**PASS** / B 生产试点资格=**FAIL**（D-SEC-01 工具链漏洞，升级 ≥1.27.5 复扫归零后复判）/ C 全量生产=**FAIL** / D 已验证企业级稳定生产=**UNKNOWN**（720h 观察缺失）——当前 **No-Go**；任何关键项 FAIL 或 UNKNOWN 不得越级通过。
+A 开发完成=**PASS** / B 生产试点资格=**FAIL**（D-SEC-01 已于 2026-12-14 升级复扫归零解除；现行阻断=D-SEC-02）/ C 全量生产=**FAIL** / D 已验证企业级稳定生产=**UNKNOWN**（720h 观察缺失）——当前 **No-Go**；任何关键项 FAIL 或 UNKNOWN 不得越级通过。
