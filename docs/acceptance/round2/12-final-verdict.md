@@ -46,7 +46,9 @@
 
 ## 回填清单（正式定稿前必须完成）
 
-- [ ] 用户确认四问结论（或提出异议逐条复核）；
-- [ ] 队列登记 R2 收口行（DONE+H034）与 docs/agent-index.md 索引更新；
-- [ ] 记忆收口（memory_log + 事件检查点 + handoff 账本）；
+- [x] 用户确认四问结论（或提出异议逐条复核）；
+- [x] 队列登记 R2 收口行（DONE+H034）与 docs/agent-index.md 索引更新；
+- [x] 记忆收口（memory_log + 事件检查点 + handoff 账本）；
 - [ ] D-ACC-03（P3）保持登记，随下次 scripts/ 触碰顺带修复。
+
+> 回填记录（2026-12-14 17:24，用户对话框裁决）：四问终裁**已确认**（A=PASS、B=PASS、C=No-Go、D=No-Go）；同时授权 X-04/X-05 真实环境窗口与 X-PUB 发布（gh 通道，目标仓库另按裁决）。索引已更新 docs/agent-index.md（受托验收段新增 R2 入口）。

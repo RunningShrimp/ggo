@@ -2,7 +2,7 @@
 
 **从仓库根目录的 [AGENTS.md](../AGENTS.md) 开始，再打开[任务队列与交接记录](agent-queue.md)。** 本文负责导航和接续，队列是任务状态的唯一记录。根据实际队列选项，已完成的工作不要从头重做。
 
-**受托验收时**，先读[企业生产验收方案](production-acceptance.md)，复制[验收单](acceptance-record.md)，对照[首轮实测](acceptance-baseline.md)复跑当前候选。P5-17 交接功能、契约与工程证据，P6-07 分开列示预生产、灰度和持续运行结果。只读验收发现缺口时记录复验条件，不擅自改变实现或启动生产操作。
+**受托验收时**，先读[企业生产验收方案](production-acceptance.md)，复制[验收单](acceptance-record.md)，对照[首轮实测](acceptance-baseline.md)复跑当前候选。P5-17 交接功能、契约与工程证据，P6-07 分开列示预生产、灰度和持续运行结果。只读验收发现缺口时记录复验条件，不擅自改变实现或启动生产操作。已有两轮独立验收：[首轮](acceptance-baseline.md)与[第二轮 R2](acceptance/round2/00-acceptance-summary.md)（候选 a499a89，2026-12-14，四问 A/B PASS、C/D No-Go，用户已确认终裁）；新一轮验收另起目录，不与历史轮次拼接证据。
 
 ## 给新会话的启动指令
 
