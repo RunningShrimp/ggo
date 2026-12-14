@@ -9,10 +9,11 @@
 - 根因：工具链版本落后于修复版（非仓库代码）。修复建议：工具链升级 ≥1.27.5（CI 镜像同步）后全量复扫 + 交付二进制扫描。回归：扫描输出 0 告警。关联：D-SEC-01 / X-09 无（工具链属环境），生产准入 G-gate 前置。
 - **处置与关闭（2026-12-14 用户裁决「立即升级」）**：go1.27.5 安装（sha256 校验通过）后整树五门禁全绿（evidence/remediation-dsec01-gates-go1275.txt）；govulncheck 源码 rc=0 + 三交付二进制 rc=0（evidence/remediation-dsec01-govulncheck-go1275.txt）→ 回归条件「扫描 0 告警」达成，关闭。CI `go-version: "1.27"` 浮动口径已覆盖修复版。
 
-## D-SEC-02（P2）examples/ruoyi JWT secret 静默回退演示密钥
+## D-SEC-02（P2 → 已关闭 2026-12-14）examples/ruoyi JWT secret 静默回退演示密钥
 - 位置：examples/ruoyi/main.go:36-41。实际：env RUOYI_JWT_SECRET 未设或长度 <16 时静默使用硬编码 `ruoyi-demo-secret-change-me!` 继续启动。期望：生产口径 fail-closed（缺 secret/长度不足 → 启动失败并明确报错；演示模式需显式 flag）。
 - 复现：`cd examples/ruoyi && go run . -addr :8080`（不带 env）→ 服务以公开密钥启动。等级依据：示例应用、非 kit 缺陷，但该示例被用作企业级实证入口。
 - 修复建议：构造期校验（len<16 → error），显式 `--demo` 才允许演示密钥。回归：无 env 启动失败用例 + 带 env 启动成功用例。关联：AGENTS.md RuoYi 手册更新。
+- 处置（2026-12-14 P7-01，队列 H031）：examples/ruoyi/secret.go 新增 `resolveJWTSecret` fail-closed 准入——显式密钥 <16 字节一律报错（即使演示模式）；未提供密钥仅显式 `--demo` 才回退内置演示密钥，否则拒绝启动并指明 `--jwt-secret`/`RUOYI_JWT_SECRET`。main.go 加 `--demo` flag；scripts/ruoyi-dev.sh 与 AGENTS.md 运行手册同步。回归 `TestRuoYiJWTSecretPolicy` 四子用例全过；行为冒烟三态（无密钥 rc=1 / 短密钥 rc=1 / `--demo` readyz ok）。终树五门禁全绿（/tmp/p701b-tests.txt、/tmp/p701b-audit.json）。
 
 ## D-ACC-03（P3）年度指标校验正例夹具时效性
 - 位置：scripts/testdata/metrics/{adopters.json,releases.json}（合成日期 2027 年）。实际：以现实日期运行正例被「未来复核日期/窗口外」规则拒绝（rc=1），必须显式 `--as-of 2027-12-15` 才复现 P6-05 的 16 格结论。期望：夹具 README 或脚本 --help 注明 as-of 口径，或夹具改相对日期生成。
@@ -32,4 +33,4 @@
 - examples/ruoyi 部分子系统无后端实现（tool/gen、monitor/druid 等，主链路不受影响，演示口径）。
 - jobs OnStop「存量任务继续消费」历史注释与早退实现的矛盾已在 P6-09 修复并加回归；无残留。
 
-统计（2026-12-14 终版）：**P0=0；P1=0；P2=1（D-SEC-02；D-SEC-01 已修复关闭）；P3=3（D-ACC-03/04/05）+ 缺口登记 5 条。**（收口时点口径 P2=2 见 git 历史）
+统计（2026-12-14 终版）：**P0=0；P1=0；P2=0（D-SEC-01/D-SEC-02 均已修复关闭）；P3=3（D-ACC-03/04/05）+ 缺口登记 5 条。**（历史口径 P2=2、P2=1 见 git 历史） 

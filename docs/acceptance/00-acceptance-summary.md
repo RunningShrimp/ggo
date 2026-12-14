@@ -18,14 +18,14 @@
 | 07-distributed-and-ecosystem.md | 阶段 6 生态与分布式 | DONE（本地口径；真实环境 UNKNOWN） |
 | 08-ai-friendly.md | 阶段 7 AI 原生 | DONE（08:38 六维回填：100/100 样本 0 伪影、summarize exit 0；harness 增益未分辨=UNKNOWN 评测设计限制） |
 | 09-production-readiness.md | 阶段 8 生产运维 | DONE（环境缺失项全部如实 UNKNOWN） |
-| 10-defects-and-remediation.md | 缺陷与整改 | DONE（P0/P1=0、P2=1（D-SEC-01 已关闭）、P3=3） |
+| 10-defects-and-remediation.md | 缺陷与整改 | DONE（P0/P1=0、P2=0（D-SEC-01/D-SEC-02 均已关闭）、P3=3） |
 | 11-retest-plan.md | 复测方案 | DONE |
-| 12-final-verdict.md | 最终裁决 | **FINAL（08:45）：A=PASS、B=FAIL（D-SEC-01）、C=FAIL、D=UNKNOWN → 当前 No-Go，解除条件见文内**；修订（09:15，三项裁决执行）：D-SEC-01 解除、B 阻断项变更为 D-SEC-02、X-01 本地发布预演完成（v0.1.0 双工具链 PASS） |
+| 12-final-verdict.md | 最终裁决 | **FINAL（08:45）：A=PASS、B=FAIL（D-SEC-01）、C=FAIL、D=UNKNOWN → 当前 No-Go，解除条件见文内**；修订（09:15，三项裁决执行）：D-SEC-01 解除、B 阻断项变更为 D-SEC-02、X-01 本地发布预演完成（v0.1.0 双工具链 PASS）；修订（09:50，P7-01）：D-SEC-02 关闭、B 复判翻转 PASS（A=PASS / B=PASS / C=FAIL / D=UNKNOWN） |
 
 ## 进度索引（供后续会话恢复）
 
 - **已验收（00:56 快照）**：阶段 0 基线冻结；阶段 1 追溯矩阵（02）；阶段 2 架构八原则+五门禁+依赖边界+覆盖率（03，测量类候窗口）；阶段 3 业务对抗三轮 96/0/0+独立变异探测（04）；阶段 5 安全=源码+二进制 govulncheck、装配点、脱敏、凭据生命周期（06）；阶段 6 本地口径+指标脚本矩阵 13/13（07）；阶段 7 离线项=CLI/MCP stdio 现场探针+评分器拒收+校准 10/10（08 §1）；阶段 8 本地口径（09）；缺陷清单（10）；复测计划（11）；05 骨架（基准链审查 PASS+复测计划，数字候窗口）。证据 14 件在 evidence/。
-- **未验收**：无——13 份报告全部 DONE（05 §4 压测/长稳与真实环境类项在报告内如实 UNKNOWN，属结论非未完成）；12 终裁已定稿（A=PASS / B=FAIL / C=FAIL / D=UNKNOWN，No-Go）。
+- **未验收**：无——13 份报告全部 DONE（05 §4 压测/长稳与真实环境类项在报告内如实 UNKNOWN，属结论非未完成）；12 终裁已定稿并经 P7-01 复判（A=PASS / B=PASS / C=FAIL / D=UNKNOWN；总体仍 No-Go，解除条件=灰度切流+720h 生产观察）。
 - **阻塞/窗口**：①基准与多轮 -race 推迟到 X-02 批跑（4 并发在途）结束后执行，防测量污染；②真实分布式/生产/长稳 = 无环境 → UNKNOWN；③外部可安装 = 0 标签 → 无候选制品，UNKNOWN；④AI 六维正式数据 = X-02 批跑产出后录入 08（本验收不新增付费调用）。
 - **当前候选版本**：6c0bd96 + 工作树（每轮开工重算 manifest 聚合值，漂移则分版本记证据）。
 - **下一条可执行命令**：`go build ./... && go vet ./... && gofmt -l . | grep -v -e testdata -e .gomodcache; go run ./cmd/ggo check --mode=audit --format=json`（轻量门禁，不与批跑争用敏感测量）。

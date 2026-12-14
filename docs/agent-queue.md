@@ -57,7 +57,7 @@
 | P6-09 | DONE | - | JOBS-1 裁决落地：修实现对齐注释——OnStop 在 DrainTimeout 内排空已入队缓冲任务 | 复现：新回归 TestOnStopDrainsBufferedJobs 20 轮在修复前 drained 0/4 FAIL；修复后 4/4 全消费；TestLoopCtxCancelStopsLoops 锁 ctx 取消不悬空；Enqueue/Register 关闭后仍 ErrQueueClosed；kit/jobs -race ok 1.569s；五门禁全绿（16 包 ok 0 FAIL，audit passed=True total=0）；loop 注释与实现一致 | H025；已完成（实现修复+两回归测试，详见 H025） |
 | P6-10 | DONE | - | PERF-1 优化：BindRoute allocs ≤8（现 13）、MiddlewareChain allocs ≤15 且 <5µs（现 26/8.15µs） | 时间预算 3/3 达标（6 轮中位数：BindRoute 1003.6ns<2.5µs、MiddlewareChain 2961ns<5µs、StaticRoute 229.9ns<800ns）；分配预算 BindRoute 11>8、MiddlewareChain 18>15 未达——stdlib 下限（Go 1.27 json v2 内核+ServeMux+header map），AllocsPerRun 探针证明框架侧可省项已榨尽，登记 U-P610-1 留人工裁决；check_perf 对照冻结基线 PASS（比值 0.62/0.36/0.69，分配不增）；go test -race 全过；覆盖率 89.4% ≥85%；无新依赖、无公共 API 语义变化 | H026；已完成 23:56；U-P610-1 已裁决关闭（2026-12-14 用户裁决修订分配预算 BindRoute ≤11 / MiddlewareChain ≤18，详见 H028） |
 | P6-11 | DONE | P6-10 | U-P507-1 重测：以更稳基线重跑迁移前后对照并关闭该项 | 10 轮中位数（/tmp/p611/after10.txt）对照 /tmp/p5-06/base.txt：check_perf RESULT PASS——BindRoute 0.5435×、MiddlewareChain 0.3615×、StaticRoute 0.7402×，分配不增，可判定无迁移退化；U-P507-1 关闭；结论已写入 docs/phase6-annual-summary.md §3 性能行与 §4 | H027；已完成 23:56（U-P507-1 关闭，详见 H027） |
-| P7-01 | TODO | - | D-SEC-02 修复：examples/ruoyi JWT secret 静默回退改 fail-closed（缺 secret 或长度 <16 启动失败并明确报错），演示模式显式 --demo flag，回归用例覆盖 | 拟 TestRuoYiJWTSecretPolicy 三态（未设/过短/显式 demo）全过；五门禁全绿；12-final-verdict B 段复判翻转 | - |
+| P7-01 | DONE | - | D-SEC-02 修复：examples/ruoyi JWT secret 静默回退改 fail-closed（缺 secret 或长度 <16 启动失败并明确报错），演示模式显式 --demo flag，回归用例覆盖 | TestRuoYiJWTSecretPolicy 四子用例全过 + 行为冒烟三态（无密钥 rc=1/短密钥 rc=1/--demo readyz ok）；终树五门禁全绿（16 包 -race 0 FAIL、audit total=0）；12-final-verdict B 段复判翻转为 PASS（缺陷终版 P2=0） | H031；已完成 09:52 |
 
 ## 需独立条件的工作
 
@@ -530,3 +530,17 @@ PY
 **未解决事项**：D-SEC-02（P2）唯一剩余安全阻断 → P7-01 TODO；X-PUB（对外发布）与 X-03/X-04/X-05/X-06/X-08/X-09/X-10 维持 WAIT（外部条件）；X-07 任务集重设计提案待另轮落盘（裁决=暂缓）。
 
 **继续位置**：P7-01（D-SEC-02 fail-closed 修复）为唯一授权范围内待办；12-final-verdict B 段复判条件=D-SEC-02 修复复判。
+
+#### H031 · P7-01 · 已完成 · 2026-12-14 09:52 · lead
+
+**基线和范围**：D-SEC-02 修复（本表 P7-01 行，源自独立验收 06/10 报告）。范围=examples/ruoyi JWT 密钥准入 fail-closed、显式 --demo 演示开关、回归用例、运行手册/脚本同步、验收文档复判翻转（12 B 段）。
+
+**已做工作**：新增 examples/ruoyi/secret.go（demoJWTSecret 常量 + resolveJWTSecret：显式密钥 <16 字节一律报错（含演示模式）；未提供密钥仅 demo=true 回退内置演示密钥，否则报错指明 --jwt-secret/RUOYI_JWT_SECRET/--demo）；main.go 加 --demo flag 并接入 resolver（违规 slog.Error + os.Exit(1)）；scripts/ruoyi-dev.sh 启动行加 --demo；AGENTS.md RuoYi 运行手册 Run 行改 `go run . --demo -addr :8080` 并注明 fail-closed 口径；验收文档同步：10-defects D-SEC-02 已关闭+统计 P2=0、06-security 5.4/凭据表/复核行关闭留痕、12-final-verdict B 段复判翻转为 PASS、00-summary 三行同步。
+
+**复现与验收**：红测先行（secret_test.go 先行 RED_EXIT=1 undefined）→ `go test ./examples/ruoyi -run TestRuoYiJWTSecretPolicy` 四子用例全过（显式长密钥透传/显式短密钥拒绝×demo 两态/缺密钥拒启且错误含 --jwt-secret 与 --demo/显式 demo 用内置密钥）；行为冒烟：无密钥 rc=1 报错明确、`-jwt-secret short` rc=1（got 5 bytes, need >= 16）、`--demo -addr :8080` readyz ok 后即停（无端口残留）；终树五门禁全绿（BUILD/VET-OK、FMT-CLEAN、16 包 -race ok 0 FAIL /tmp/p701b-tests.txt、audit passed=True total=0 /tmp/p701b-audit.json；gofmt 一次注释格式修正后复跑）。
+
+**共同检查**：无新依赖（仅 stdlib fmt）；E2E 测试自建 NewAuthService（ruoyi_test.go:33 测试密钥）不受影响；12-final-verdict B 段 PASS 后总体仍 No-Go（C=灰度未做、D=720h 观察未做，属外部条件）；缺陷统计终版 P0=0/P1=0/P2=0/P3=3。
+
+**未解决事项**：X-PUB（对外发布）与 X-03/X-04/X-05/X-06/X-08/X-09/X-10 维持 WAIT（外部条件）；P6-06 WAIT（M9 生产条件未核验）；X-07 复评待任务集重设计后另排。
+
+**继续位置**：授权范围内队列任务全部 DONE；等待外部授权或新一轮裁决。

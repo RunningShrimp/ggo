@@ -13,9 +13,8 @@
 
 ## B · 是否具备生产试点资格
 
-- 状态：**FAIL（当前不满足，修复路径明确）**。原阻断项 D-SEC-01（P2）已修复关闭（2026-12-14：go1.27.5 升级，govulncheck 源码+三二进制复扫归零，证据 evidence/remediation-dsec01-govulncheck-go1275.txt）；现行唯一阻断项 **D-SEC-02（P2）**：examples/ruoyi JWT secret 静默回退演示密钥。
-- 修复路径：工具链升级 ≥1.27.5（CI 镜像同步）→ 源码+二进制复扫归零 → 本项复判。另需 D-SEC-02（ruoyi JWT 静默回退演示密钥）修复后方可作为企业级实证入口。
-- 其余试点要件现状：本地业务对抗 PASS（04）；架构与门禁 PASS（03）；性能 6/6 PASS（05 §3，04:04 干净窗口）；AI 六维已完成（08 §3：pass@1 0.57 总体，harness 增益未分辨=评测设计限制，非框架缺陷证据）；生产运维本地口径 PASS、真实环境项 UNKNOWN（09）；外部可安装 UNKNOWN（0 标签）。
+- 状态：**PASS（2026-12-14 P7-01 复判翻转；原两项安全阻断均已修复关闭）**。D-SEC-01（P2）：go1.27.5 升级，govulncheck 源码+三二进制复扫归零（evidence/remediation-dsec01-govulncheck-go1275.txt）。D-SEC-02（P2）：examples/ruoyi JWT secret 已改 fail-closed——缺密钥/长度不足拒绝启动、演示密钥须显式 `--demo`（examples/ruoyi/secret.go `resolveJWTSecret`）；回归 `TestRuoYiJWTSecretPolicy` 全过 + 行为冒烟三态验证；终树五门禁全绿（/tmp/p701b-tests.txt、/tmp/p701b-audit.json）。缺陷登记终版 P0=0 / P1=0 / P2=0 / P3=3（10 报告）。
+- 其余试点要件现状：本地业务对抗 PASS（04）；架构与门禁 PASS（03）；性能 6/6 PASS（05 §3，04:04 干净窗口）；AI 六维已完成（08 §3：pass@1 0.57 总体，harness 增益未分辨=评测设计限制，非框架缺陷证据）；生产运维本地口径 PASS、真实环境项 UNKNOWN（09）；外部可安装 UNKNOWN（0 标签）。两类 UNKNOWN 属 C/D 段约束（全量生产与观察期），不阻断试点资格判定。
 
 ## C · 是否允许进入全量生产
 

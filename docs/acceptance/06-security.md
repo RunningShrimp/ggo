@@ -44,7 +44,7 @@
 
 - 请求体上限 MaxBody 中间件默认启用链（core/middleware.go；MaxBytesReader 与 GO-2026-6859 关联已登记 5.1）。
 - 限流/熔断/超时（kit/resilience）与队列上限（kit/jobs ErrQueueFull 非阻塞）随阶段 3/全量套件复验。
-- 演示身份逐装配点复核（已完成，00:41）：① examples/orderkit → kit/auth JWT（orderkit-jwt），无演示身份；② examples/order → 教学 demoVerifier（X-Demo-* 头），contract_parity_test 断言凭证真实性（401 无头/200 带头），属预期教学形态；③ examples/ruoyi → **D-SEC-02（P2）**：main.go:36-41 jwt-secret flag 缺省读 env RUOYI_JWT_SECRET，env 未设或长度 <16 时静默回退硬编码演示密钥继续启动——生产口径应 fail-closed 拒绝启动（示例级风险，非 kit 缺陷；修复任务见 10：验收条件=缺 secret 或长度不足时启动失败并给出明确错误）。testkit 身份仅测试装配。
+- 演示身份逐装配点复核（已完成，00:41）：① examples/orderkit → kit/auth JWT（orderkit-jwt），无演示身份；② examples/order → 教学 demoVerifier（X-Demo-* 头），contract_parity_test 断言凭证真实性（401 无头/200 带头），属预期教学形态；③ examples/ruoyi → **D-SEC-02（P2）→ 已修复关闭（2026-12-14 P7-01）**：原缺陷为 jwt-secret 缺省静默回退硬编码演示密钥；现 `resolveJWTSecret`（examples/ruoyi/secret.go）fail-closed——缺密钥/长度 <16 拒绝启动，演示密钥须显式 `--demo`；回归 `TestRuoYiJWTSecretPolicy` 全过 + 行为冒烟三态验证（无密钥 rc=1 / 短密钥 rc=1 / `--demo` readyz ok）。testkit 身份仅测试装配。
 
 ## 5.5 业务审计记录
 
@@ -57,12 +57,12 @@
 | JWT | exp/nbf 校验（TestJWTVerifierRejects 系列，含过期与签名错误） | kit/auth 全包 ok（随全量 -race 套件） |
 | JWKS | 轮换：RefreshInterval 后台刷新 + singleflight；构造期 fail-fast（TestJWKSVerifier*） | 同上 |
 | APIKey | 明文>=16B / 64-hex digest 构造校验；前缀不匹配即 401 | TestAPIKeyVerifier*（含 3 个负例构造） |
-| ruoyi JWT secret | flag/env 注入；缺省静默回退演示密钥 = D-SEC-02 | 5.4 节 |
+| ruoyi JWT secret | flag/env 注入；缺省 fail-closed 拒启，演示密钥须显式 --demo（D-SEC-02 已关闭 2026-12-14） | 5.4 节 |
 
 ## 遗留待办（本阶段收尾状态）
 
 1. 交付二进制 govulncheck -mode=binary → 已完成（00:44）：/tmp/acc-bin-orderkit 扫描 rc=3，与源码扫描同批 7 项 stdlib 告警（其中 2 项 imported-not-called）；evidence/stage5-govulncheck-binary.txt。结论不变：D-SEC-01，升级 >=1.27.5 后复验归零。→ 已复验归零并关闭（2026-12-14，见 5.1 复验收口段）。
-2. 演示身份逐装配点复核 → 已完成（见 5.4，D-SEC-02 登记）。
+2. 演示身份逐装配点复核 → 已完成（见 5.4，D-SEC-02 登记并已关闭 P7-01）。
 3. 凭据生命周期清单化 → 已完成（见 5.6）。
 
 1. 交付二进制 govulncheck -mode=binary（候干净窗口）。
