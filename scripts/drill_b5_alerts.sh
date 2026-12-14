@@ -148,15 +148,17 @@ target_up() {
 
 now() { python3 -c 'import time; print("%.3f" % time.time())'; }
 
-hook_ts() {
-  python3 - "$LOG" "$1" "$2" <<'PY'
+hook_ts() { # name status [after_ts]：只看 after_ts 之后的投递，避免命中上一轮的记录
+  python3 - "$LOG" "$1" "$2" "${3:-0}" <<'PY'
 import json, sys
-log, name, want = sys.argv[1], sys.argv[2], sys.argv[3]
+log, name, want, after = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
 try:
     rows = [json.loads(l) for l in open(log) if l.strip()]
 except FileNotFoundError:
     sys.exit(1)
 for r in rows:
+    if r["ts"] < after:
+        continue
     for a in r.get("alerts", []):
         if a.get("name") == name and a.get("status") == want:
             print("%.3f" % r["ts"])
@@ -165,10 +167,11 @@ sys.exit(1)
 PY
 }
 
-wait_alert() { # name status timeout_s
+wait_alert() { # name status timeout_s [after_ts]
   local deadline=$(( $(date +%s) + $3 ))
+  local after=${4:-0}
   while [ "$(date +%s)" -lt "$deadline" ]; do
-    if hook_ts "$1" "$2" >/dev/null 2>&1; then return 0; fi
+    if hook_ts "$1" "$2" "$after" >/dev/null 2>&1; then return 0; fi
     sleep 1
   done
   return 1
@@ -188,26 +191,46 @@ for round in $(seq 1 "$ROUNDS"); do
   say "=== 第 ${round}/${ROUNDS} 轮：杀掉实例，制造遥测中断"
   kill "$OK_PID"; wait "$OK_PID" 2>/dev/null || true; OK_PID=""
   T0=$(now)
-  if ! wait_alert OrderkitDown firing 420; then
+  if ! wait_alert OrderkitDown firing 420 "$T0"; then
     say "  未收到 OrderkitDown 告警：漏报"
     echo "round=${round} firing=missed" >>"$RESULT"
     FAIL=1
     start_orderkit || exit 1
     continue
   fi
-  T1=$(hook_ts OrderkitDown firing)
+  if wait_alert OrderkitTelemetryStale firing 420 "$T0"; then
+    TTS=$(hook_ts OrderkitTelemetryStale firing "$T0")
+    TLAT=$(python3 -c "print('%.1f' % ($TTS - $T0))")
+    say "  遥测中断告警送达 ${TLAT}s"
+    echo "round=${round} telemetry_firing_s=${TLAT}" >>"$RESULT"
+  else
+    say "  未收到 OrderkitTelemetryStale：遥测中断告警漏报"
+    echo "round=${round} telemetry_firing=missed" >>"$RESULT"
+    FAIL=1
+  fi
+  T1=$(hook_ts OrderkitDown firing "$T0")
   LAT=$(python3 -c "print('%.1f' % ($T1 - $T0))")
-  WITHIN=$(python3 -c "print('yes' if $LAT <= $DELIVERY_LIMIT else 'no')")
+  # 负数说明命中了上一轮记录或时钟异常，一律判失败，不给假 PASS。
+  WITHIN=$(python3 -c "print('yes' if 0 <= $LAT <= $DELIVERY_LIMIT else 'no')")
   say "  送达 ${LAT}s（上限 ${DELIVERY_LIMIT}s）within=${WITHIN}"
   [ "$WITHIN" = yes ] || FAIL=1
   echo "round=${round} t0=${T0} delivered=${T1} latency_s=${LAT} within_limit=${WITHIN}" >>"$RESULT"
 
   say "  恢复实例并等待告警解析"
   start_orderkit || exit 1
-  if wait_alert OrderkitDown resolved 420; then
-    say "  已解析"
+  TR=$(now)
+  if wait_alert OrderkitDown resolved 420 "$TR"; then
+    say "  实例告警已解析"
   else
-    say "  告警未解析（下一轮可能不重发）"; FAIL=1
+    say "  实例告警未解析（下一轮可能不重发）"; FAIL=1
+  fi
+  if wait_alert OrderkitTelemetryStale resolved 420 "$TR"; then
+    say "  遥测告警已解析"
+    echo "round=${round} telemetry_resolved=yes" >>"$RESULT"
+  else
+    say "  遥测告警未解析：规则可能写错（如用惰性序列做 absent）"
+    echo "round=${round} telemetry_resolved=no" >>"$RESULT"
+    FAIL=1
   fi
   sleep 2
 done

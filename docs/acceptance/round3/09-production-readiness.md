@@ -35,28 +35,33 @@
 | 管理面 | 独立 `:9091`，只放探针与 `/metrics`，不入 Service | `TestExposure`、`TestExposureAdminSide` |
 | 告警规则 | `deploy/orderkit/alerts.yml`：5xx 占比 >0.5%（2m）、p99 >1s（5m）、抓取失败（`up==0`，1m）、指标消失（`absent()`，1m） | YAML 解析通过；阈值取自方案止损线 |
 | 值班手册 | `deploy/orderkit/runbook.md`：接警人、停流权限、处置步骤、已知缺口 | 与规则一一对应 |
-| 演练入口 | `scripts/drill_b5_alerts.sh`：真 Prometheus + Alertmanager → 本地 webhook，杀实例制造遥测中断，三轮计时，>300s 或漏报即非零退出 | `bash -n` 通过；未运行（缺构件） |
+| 演练入口 | `scripts/drill_b5_alerts.sh`：真 Prometheus + Alertmanager → 本地 webhook，杀实例制造遥测中断，三轮计时，>300s、漏报或未解析即非零退出 | **已运行，三轮 PASS**（见下） |
 
-### 未完成：真实送达与确认（UNKNOWN）
+### 送达演练（2026-12-14，本地真实告警栈）
 
-三轮送达、值班人 ≤10 分钟确认、强制采样 10 笔关联、租户隔离告警均**没有**原始数据。原因不是脚本，是构件获取：
+栈：Prometheus v2.55.1 + Alertmanager v0.27.0（podman，镜像取自 `docker.m.daocloud.io`）→ 本地 webhook 接收端逐条记时间戳。
+故障注入：杀掉 orderkit 进程，制造实例不可用 + 遥测中断。判据：每轮 `OrderkitDown` 与 `OrderkitTelemetryStale` 均 ≤300s 送达，且恢复后两条都解析。
 
-| 来源 | 实测 | 结果 |
-|---|---|---|
-| docker.io `prom/prometheus:v2.55.1` | 前台 900s + 后台 10min | 镜像未落地（仅少量 blob） |
-| quay.io `prometheus/prometheus` | 后台约 10min | 未完成，VM 空间增速约 1MB/35s（≈30KB/s） |
-| GitHub release 二进制 | 30s 采样 620KB | ≈20KB/s，270MB 需数小时 |
-| docker.m.daocloud.io / docker.1ms.run | 各 90s | 超时，未落地 |
+| 轮 | 实例告警送达 | 遥测告警送达 | 实例解析 | 遥测解析 |
+|---|---:|---:|:--:|:--:|
+| 1 | 71.5s | 71.5s | ✓ | ✓ |
+| 2 | 72.3s | 72.3s | ✓ | ✓ |
+| 3 | 72.0s | 72.0s | ✓ | ✓ |
 
-按方案「扫描失败或库不可用记 UNKNOWN」，这里同样不产出送达结论：没有真实告警栈就没有送达证据，不能用脚本输出替代。
+证据：`evidence/r3-b5-alerts.txt`（含 Alertmanager 投递原文，firing/resolved 各条时间戳）。结论按限值：**送达 ≤5min 三轮无漏报 → PASS（本地）**。
 
-构件可用后一条命令即可产出证据：
+**演练中发现并修掉的两处自身缺陷**（都不是被测系统的问题，但不修就出假 PASS）：
 
-```bash
-bash scripts/drill_b5_alerts.sh --rounds 3 --out docs/acceptance/round3/evidence/r3-b5-alerts.txt
-```
+1. 首版判据匹配「日志里第一条 firing」，第 2/3 轮命中的是第 1 轮旧记录，算出 −12.4s / −14.6s 仍被判 PASS。已改为只看本轮 `t0` 之后的投递，并对负延迟判失败。
+2. `OrderkitTelemetryStale` 原用 `absent(ggo_http_requests_total)`：请求计数器按首次请求惰性建序列，重启后无流量时会一直 absent，告警卡在 firing 不解析。改用启动即存在的 `ggo_build_info`，并把「遥测告警必须解析」写进判据。修前那次跑，恢复后确实没有 resolved 记录。
 
-即便跑通，也只解决「送达 ≤5min 三轮无漏报」与「遥测中断告警」；**值班人确认**（≤10min）与**逐笔 10/10 关联**仍需真人参与，不得由脚本推断。
+### 仍未完成（UNKNOWN）
+
+- **值班人确认 ≤10 分钟**：需要真人接警并记录处置，脚本不能代替。
+- **强制采样 10 笔、10/10 可关联授权/写入/消息**：需要真实业务流量与账本。
+- **租户隔离告警**：orderkit 是单租户，无此信号。
+- **5xx 与 p99 两条规则**：未在不给生产装配开后门的前提下注入，只有规则与阈值，没有触发记录。要覆盖，需要一个可注入失败的候选实例或真实异常流量。
+- **构件获取过程留痕**：docker.io 前台 900s + 后台 10min 未落地；quay ≈30KB/s；GitHub release ≈20KB/s；最终由 `docker.m.daocloud.io` 在约 30 分钟拉完。这条只解释耗时，不构成结论。
 
 ## GitHub 发布面
 
@@ -68,7 +73,7 @@ bash scripts/drill_b5_alerts.sh --rounds 3 --out docs/acceptance/round3/evidence
 
 ## 结论
 
-本地可验收项基本达标；**生产准入所依赖的六类外部证据（安装、回滚、灾备、告警、灰度、长稳）全部缺失**。按方案，这些一律记 UNKNOWN，不得用本地通过替代。
+本地可验收项基本达标；**生产准入所依赖的六类外部证据（安装、回滚、灾备、告警、灰度、长稳）仍未齐**：其中告警送达已在本地产出三轮数据（PASS），但仍缺值班人确认、逐笔关联与真实网关下的验证；其余五类一律记 UNKNOWN，不得用本地通过替代。
 
 ## B2/B4 演练脚手架（2026-12-14，本地探索性）
 

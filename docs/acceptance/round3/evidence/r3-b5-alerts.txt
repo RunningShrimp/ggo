@@ -1,0 +1,25 @@
+drill b5 alerts 2026-12-14T16:02:08Z
+images docker.m.daocloud.io/prom/prometheus:v2.55.1 docker.m.daocloud.io/prom/alertmanager:v0.27.0
+delivery_limit_s 300
+round=1 telemetry_firing_s=71.5
+round=1 t0=1797263874.612 delivered=1797263946.115 latency_s=71.5 within_limit=yes
+round=1 telemetry_resolved=yes
+round=2 telemetry_firing_s=72.3
+round=2 t0=1797263958.825 delivered=1797264031.101 latency_s=72.3 within_limit=yes
+round=2 telemetry_resolved=yes
+round=3 telemetry_firing_s=72.0
+round=3 t0=1797264044.120 delivered=1797264116.099 latency_s=72.0 within_limit=yes
+round=3 telemetry_resolved=yes
+--- alertmanager 投递原文（received.jsonl）
+{"ts": 1797263946.113525, "status": "firing", "alerts": [{"name": "OrderkitTelemetryStale", "status": "firing"}]}
+{"ts": 1797263946.114951, "status": "firing", "alerts": [{"name": "OrderkitDown", "status": "firing"}]}
+{"ts": 1797263956.114172, "status": "resolved", "alerts": [{"name": "OrderkitTelemetryStale", "status": "resolved"}]}
+{"ts": 1797263956.114887, "status": "resolved", "alerts": [{"name": "OrderkitDown", "status": "resolved"}]}
+{"ts": 1797264031.101494, "status": "firing", "alerts": [{"name": "OrderkitDown", "status": "firing"}]}
+{"ts": 1797264031.1030998, "status": "firing", "alerts": [{"name": "OrderkitTelemetryStale", "status": "firing"}]}
+{"ts": 1797264041.101953, "status": "resolved", "alerts": [{"name": "OrderkitTelemetryStale", "status": "resolved"}]}
+{"ts": 1797264041.10558, "status": "resolved", "alerts": [{"name": "OrderkitDown", "status": "resolved"}]}
+{"ts": 1797264116.097346, "status": "firing", "alerts": [{"name": "OrderkitTelemetryStale", "status": "firing"}]}
+{"ts": 1797264116.09899, "status": "firing", "alerts": [{"name": "OrderkitDown", "status": "firing"}]}
+{"ts": 1797264126.097046, "status": "resolved", "alerts": [{"name": "OrderkitDown", "status": "resolved"}]}
+{"ts": 1797264126.097909, "status": "resolved", "alerts": [{"name": "OrderkitTelemetryStale", "status": "resolved"}]}

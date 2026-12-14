@@ -14,7 +14,7 @@
 
 ## 遥测中断
 
-1. 确认 `up{job="orderkit-admin"}`、`absent(ggo_http_requests_total)` 与业务探针同时异常。
+1. 确认 `up{job="orderkit-admin"}`、`absent(ggo_build_info)` 与业务探针同时异常。注意请求计数器惰性建序列，无流量时 `ggo_http_requests_total` 本来就不存在，不能拿它判遥测中断。
 2. 遥测中断视同不可观测：**停止放量**，不得以「业务看起来正常」继续推进。
 3. 依次核对：Pod 是否 Running、`:9091` 是否监听、`ORDERKIT_ADMIN_ADDR` 是否为 `0.0.0.0:9091`、网络策略是否放行抓取。
 4. 恢复后核对 `ggo_build_info{service="orderkit"}` 的版本与制品摘要一致，再恢复流量。
