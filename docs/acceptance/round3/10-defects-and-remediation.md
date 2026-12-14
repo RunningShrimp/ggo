@@ -170,6 +170,18 @@ git status --short                 # M evals/calibration.json
 
 ---
 
+## D-R3-10（P3）`kit/config` 的环境变量名来自 json tag，多单词字段会丢下划线
+
+- **位置**：`kit/config/config.go` 的 `applyEnv` + `jsonName` + `camelToSnake`。
+- **实际**：字段没有 `json` tag 时 `jsonName` 取 `strings.ToLower(字段名)`，已是小写，`camelToSnake` 无从拆分：`HMACSecret` → env `ORDERKIT_JWT_HMACSECRET`，而不是直觉的 `ORDERKIT_JWT_HMAC_SECRET`；`AdminAddr` → `ORDERKIT_ADMINADDR`。
+- **影响**：按惯例写 `ORDERKIT_JWT_HMAC_SECRET` 的部署清单/文档取不到值，表现为「变量注入了但配置为空」；orderkit 会因密钥为空 fail-closed 启动失败（此路径至少会崩，不会带病运行）。文档与清单若无实测极易长期错着。
+- **最小复现**：`ORDERKIT_JWT_HMAC_SECRET=...` 启动 orderkit → `auth: HS256 requires HMACSecret of >= 16 bytes, got 0`；改用 `ORDERKIT_JWT_HMACSECRET` 或补 `json:"hmacSecret"` 后正常。
+- **修复**：orderkit 的 `AppConfig` 已补齐 json tag（`json:"hmacSecret"` 等），env 名变成 `ORDERKIT_JWT_HMAC_SECRET`、`ORDERKIT_ADMIN_ADDR`，与部署清单一致。
+- **建议（未做）**：`applyEnv` 在缺 json tag 时回退到 `yaml` tag，或在启动期对「含缩写且无 json tag」的字段告警；这属库行为变更，需与 V-1/api-freeze 一并裁决，本轮不改。
+- **证据**：`evidence/b1-exposure-smoke.txt`。
+
+---
+
 ## AU-1（已裁决）分配预算阈值
 
 - 本轮 brief 第八节原值：<=3 / <=8 / <=15。

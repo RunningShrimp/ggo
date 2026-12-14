@@ -1,0 +1,29 @@
+# B1/D-R3-09 真实进程冒烟（2026-12-14）
+
+构建：go build -o /tmp/orderkit-smoke ./examples/orderkit（go1.27.5 darwin/arm64）
+启动：ORDERKIT_LISTEN=127.0.0.1:18081 ORDERKIT_ADMIN_ADDR=127.0.0.1:19091
+      ORDERKIT_ENV=smoke ORDERKIT_JWT_ISSUER=smoke ORDERKIT_JWT_AUDIENCE=smoke
+      ORDERKIT_JWT_HMAC_SECRET=smoke-secret-16-bytes
+
+业务端口 :18081
+  /healthz              200
+  /docs                 404
+  /docs/openapi.json    404
+  /metrics              404
+  /debug/pprof/         404
+  GET  /v1/orders       200
+  POST /v1/orders（匿名）401
+
+管理面 :19091
+  /metrics              200
+  /debug/pprof/         404（默认关）
+
+抓到的指标（管理面 /metrics）
+  ggo_http_requests_total{method="POST",route="/v1/orders",status_class="4xx"} 1
+  ggo_http_requests_total{method="GET",route="/v1/orders",status_class="2xx"} 1
+  ggo_http_requests_total{method="GET",route="/healthz",status_class="2xx"} 1
+  ggo_build_info{service="orderkit",version="1.0.0"} 1
+
+结论：D-R3-09 的修复在真实进程上成立——测试断言的暴露面与生产装配是同一份。
+另证：ORDERKIT_ADMIN_ADDR / ORDERKIT_JWT_HMAC_SECRET 只有在 AppConfig 带 json tag 时才生效
+（见 D-R3-10）。

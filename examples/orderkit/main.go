@@ -24,20 +24,23 @@ import (
 
 // AppConfig 生产配置：config.yaml → config.<env>.yaml → ORDERKIT_* 环境变量
 // → secretfile 展开（docs/design/02 §2）。
+// 环境变量名由 json tag 推导（kit/config.applyEnv）：ORDERKIT_ADMIN_ADDR、
+// ORDERKIT_JWT_HMAC_SECRET。缺 json tag 时按字段名小写推导，HMACSecret 会变成
+// HMACSECRET——多单词字段必须带 json tag，否则部署清单里的变量名取不到值。
 type AppConfig struct {
-	Listen string `yaml:"listen" default:":8080"`
+	Listen string `yaml:"listen" json:"listen" default:":8080"`
 	// AdminAddr 是独立管理面（健康探针/指标/pprof），只应绑回环或 Pod IP。
-	AdminAddr string `yaml:"adminAddr" default:"127.0.0.1:9091"`
-	Env       string `yaml:"env" default:"dev"`
+	AdminAddr string `yaml:"adminAddr" json:"adminAddr" default:"127.0.0.1:9091"`
+	Env       string `yaml:"env" json:"env" default:"dev"`
 	JWT       struct {
-		Issuer     string `yaml:"issuer"`
-		Audience   string `yaml:"audience"`
-		HMACSecret string `yaml:"hmacSecret" secret:"true"`
-	} `yaml:"jwt"`
+		Issuer     string `yaml:"issuer" json:"issuer"`
+		Audience   string `yaml:"audience" json:"audience"`
+		HMACSecret string `yaml:"hmacSecret" json:"hmacSecret" secret:"true"`
+	} `yaml:"jwt" json:"jwt"`
 	Jobs struct {
-		Concurrency int `yaml:"concurrency" default:"4"`
-		QueueSize   int `yaml:"queueSize"   default:"256"`
-	} `yaml:"jobs"`
+		Concurrency int `yaml:"concurrency" json:"concurrency" default:"4"`
+		QueueSize   int `yaml:"queueSize" json:"queueSize" default:"256"`
+	} `yaml:"jobs" json:"jobs"`
 }
 
 func main() {
