@@ -1,0 +1,64 @@
+local-ci 2026-12-14T15:25:18Z
+head 3cfa132
+worktree clean
+go version go1.27.5 darwin/arm64
+Darwin 27.2.0 arm64
+
+=== gofmt ===
+
+=== build ===
+
+=== vet ===
+
+=== test -race ===
+ok  	github.com/RunningShrimp/ggo/analyzer	22.168s
+ok  	github.com/RunningShrimp/ggo/cmd/ggo	22.578s
+ok  	github.com/RunningShrimp/ggo/cmd/ggo/mcp	9.425s
+ok  	github.com/RunningShrimp/ggo/core	1.600s
+ok  	github.com/RunningShrimp/ggo/examples/apimigration	1.518s
+ok  	github.com/RunningShrimp/ggo/examples/migration	1.437s
+?   	github.com/RunningShrimp/ggo/examples/migration/legacy	[no test files]
+ok  	github.com/RunningShrimp/ggo/examples/order	1.940s
+ok  	github.com/RunningShrimp/ggo/examples/orderkit	1.398s
+ok  	github.com/RunningShrimp/ggo/examples/ruoyi	31.908s
+ok  	github.com/RunningShrimp/ggo/kit/auth	3.910s
+ok  	github.com/RunningShrimp/ggo/kit/config	2.412s
+ok  	github.com/RunningShrimp/ggo/kit/data	2.335s
+?   	github.com/RunningShrimp/ggo/kit/data/sqltx	[no test files]
+ok  	github.com/RunningShrimp/ggo/kit/jobs	2.408s
+ok  	github.com/RunningShrimp/ggo/kit/obs	4.155s
+ok  	github.com/RunningShrimp/ggo/kit/resilience	1.678s
+ok  	github.com/RunningShrimp/ggo/scripts/loadgen	1.773s
+ok  	github.com/RunningShrimp/ggo/testkit	1.405s
+
+=== audit ===
+{
+  "tool": "ggo-analyzer",
+  "mode": "audit",
+  "passed": true,
+  "violations": [],
+  "total": 0
+}
+
+=== dep: core stdlib only ===
+
+=== dep: kit core+stdlib ===
+
+=== dep: harness not in core ===
+
+=== supply chain ===
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/tmp.e5LVfwIfaa/ggo: go1.27.5
+	path	github.com/RunningShrimp/ggo/cmd/ggo
+govulncheck: fetching vulnerabilities: Get "https://vuln.go.dev/index/modules.json.gz": net/http: TLS handshake timeout
+
+# 以上 supply chain 段为首次运行结果：govulncheck 拉取 vuln.go.dev 索引时
+# TLS handshake timeout（网络瞬断），非代码问题。同树重试 3 次，第 2 次通过：
+
+=== supply chain（重试） ===
+/var/folders/.../tmp.ex61ZF2WxI/ggo: go1.27.5
+	path	github.com/RunningShrimp/ggo/cmd/ggo
+No vulnerabilities found.
+
+=== 结论 ===
+head 3cfa132，worktree clean：gofmt / build / vet / test -race（17 包、2 个无测试包）/ audit total=0 /
+三条依赖边界 / 供应链扫描（重试后 0 漏洞）全部通过。LOCAL-CI PASS 按重试结果判定。
