@@ -1,0 +1,35 @@
+local-ci（B1 收口 + B5 前置）2026-12-14
+head 3499753  worktree clean  go1.27.5 darwin/arm64
+
+=== gofmt ===
+（无输出 = 通过）
+
+=== build / vet ===
+go build ./...  → rc=0
+go vet ./...    → rc=0
+
+=== test -race -count=1 ./... ===
+ok  analyzer 21.323s | cmd/ggo 22.550s | cmd/ggo/mcp 10.390s | core 1.606s
+ok  examples/apimigration 1.376s | examples/migration 1.763s | examples/order 2.026s
+ok  examples/orderkit 1.748s | examples/ruoyi 31.203s
+ok  kit/auth 1.575s | kit/config 1.740s | kit/data 1.577s | kit/jobs 1.566s
+ok  kit/obs 3.377s | kit/resilience 1.508s | scripts/loadgen 1.825s | testkit 1.373s
+?   examples/migration/legacy [no test files]  ?  kit/data/sqltx [no test files]
+
+=== audit ===
+{"tool":"ggo-analyzer","mode":"audit","passed":true,"violations":[],"total":0}
+
+=== 三条依赖边界 ===
+core stdlib only → ok
+kit core+stdlib → ok
+harness not in core → ok
+
+=== 供应链 ===
+bash scripts/check_vuln.sh → No vulnerabilities found.（第 1 次即通过）
+
+=== 本轮新增/变更的测试 ===
+TestExposure                 业务端口 /docs、/docs/openapi.json、/metrics、/debug/pprof/ 全 404
+TestExposureAdminSide        管理面 healthz 200、pprof 默认 404、无 Registry 时 metrics 404
+TestExposureAdminMetricsAndPprof  显式开 Registry/pprof 后 200
+TestExposureDemoHeaderRejected    只带 X-Demo-User/X-Demo-Perms 的写请求 401
+TestExposureEntryMetrics     ggo_http_requests_total 按 route 模板计数、ggo_build_info 版本、无 UNMATCHED
