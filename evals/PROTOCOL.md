@@ -75,7 +75,7 @@
 - **不可比声明**：T01–T04 与 T05–T10 由不同模型产生，**跨任务段不可比**；六维汇总（`--require-pairs 50`）基于 100 样本全集计算，解读时必须带本节口径。每任务内两组（harness-on/off）模型一致，组间对比有效。
 - **协议其余部分不变**：样本契约、六维定义、配对规则、时序/token 上限（900s/600s、400k）继续有效；本节与「内容摘要」「成本上限」两节冲突处以本节为准。
 
-## 任务集 v2（2026-12-14 冻结；窗口已获批，实测中）
+## 任务集 v2（2026-12-14 冻结；窗口实测已完成，130/130）
 
 - **依据**：`evals/redesign-x07-proposal.md`（首测难度两极分化：T01–T04 100%、T07/T09/T10 0%、T05/T06/T08 90/30/50%；400k cap 饱和：tokens_median 401,564/371,189，16 样本触顶；changed_lines 含 testdata/ 膨胀）。
 - **任务集**：`evals/tasks_v2.json`（13 题）——保留 T01–T06、T08；母题 T07/T09/T10 **退役**（v1 任务集与首测数据不变），各拆 2 子题：T07a（trace 中间件）/T07b（metrics 计数器）、T09a（事务回滚+主键冲突）/T09b（panic 回滚）、T10a（有界队列背压）/T10b（启停排空）。
@@ -85,3 +85,4 @@
 - **冒烟记录（冻结依据）**：窗口获批（2026-12-14 用户授权「X-07 实测窗口 同意开跑」）后按本协议顺序执行。冒烟一轮（T07a/T10b 各 1 轮 harness-on，GLM 通道）暴露 changed_lines 缓存膨胀 → runner 计量补修；冒烟二轮计量诚实：T10b pass=True tokens=158,551 capped=False changed_lines=38 gate_results 5 条；T07a pass=False tokens=269,277 capped=True changed_lines=0（触 cap 未落盘，诚实为 0）。一轮样本已作废重跑，results-v2 只保留二轮样本。
 - **冻结登记（2026-12-14）**：协议 v2 就此冻结——13 题任务集（evals/tasks_v2.json）、分层 cap（S=120k/M=250k）、计量字段（tier/cap_tokens/capped/gate_results、changed_lines 排 testdata/ 与缓存目录）、--channel glm、全量批跑 python3 evals/runner.py --tasks evals/tasks_v2.json --out evals/results-v2 --rounds 5 --workers 4 --channel glm（13 题×2 组×5 轮=130 样本，含冒烟 2）。capped 汇总口径（触顶样本是否计入 tokens_median）留待人裁决，须在 summarize 与 08/12 文档回填前定；capped 标志已在样本层留痕，口径选择不需重跑。
 - **向后兼容**：v1 `tasks.json`/`calibration.json`/首测样本与本节互不覆盖；runner 对无 `cap_tokens` 的 v1 任务沿用 `--tokens` 全局值。
+- **实际用量回填（2026-12-14，X-07 v2 窗口完成后）**：有效 130 样本合计 27,323,617 tokens；批跑日志 147 条 done 行合计 27,360,272 tokens（差值≈36,655 为被清理的运输废样本）；另有早前被杀批次的未落盘部分消耗，无法精确重建但有界（多数死于传输错误早期）。分任务用量（10 轮合计）：T01 1.33M、T02 1.33M、T03 1.28M、T04 1.26M、T05 2.39M、T06 2.65M、T07a 2.64M、T07b 2.42M、T08 2.62M、T09a 2.38M、T09b 2.48M、T10a 2.38M、T10b 2.15M。金额不披露（按各供应商计费口径由用户侧核对）。
