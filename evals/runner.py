@@ -292,6 +292,7 @@ def run_agent(system, work, prompt, cap_steps, cap_seconds, cap_tokens):
     messages = [{"role": "user", "content": prompt}]
     turns = 0
     gate_turns = 0
+    gate_results = []
     tokens = 0
     finished = False
     error = None
@@ -320,9 +321,12 @@ def run_agent(system, work, prompt, cap_steps, cap_seconds, cap_tokens):
             inp = tu.get("input") or {}
             if name == "bash":
                 cmd = str(inp.get("command") or "")
-                if any(g in cmd for g in GATE_MARKS):
+                gate_hit = any(g in cmd for g in GATE_MARKS)
+                if gate_hit:
                     is_gate = True
                 res = run_bash(cmd, work)
+                if gate_hit:
+                    gate_results.append({"command": cmd, "passed": res.startswith("exit=0" + NL)})
             elif name == "read_file":
                 p = under(work, str(inp.get("path") or ""))
                 if p is None:
@@ -355,6 +359,7 @@ def run_agent(system, work, prompt, cap_steps, cap_seconds, cap_tokens):
         messages.append({"role": "user", "content": results})
     return {
         "turns": turns, "gate_turns": gate_turns, "tokens": tokens,
+        "gate_results": gate_results,
         "finished": finished, "error": error,
         "seconds": round(time.time() - t0, 1), "transcript": transcript,
     }
@@ -393,8 +398,15 @@ def changed_lines(ref, work):
     cmd = "diff -ruN " + shlex.quote(str(ref)) + " " + shlex.quote(str(work))
     p = subprocess.run(cmd, shell=True, capture_output=True, text=True, errors="replace")
     n = 0
+    skip_file = False
     for line in p.stdout.splitlines():
-        if line.startswith("+++") or line.startswith("---"):
+        if line.startswith("+++"):
+            cur = line.split("\t")[0][4:]
+            skip_file = "/testdata/" in cur or cur.endswith("/testdata")
+            continue
+        if line.startswith("---"):
+            continue
+        if skip_file:
             continue
         if line.startswith("+") or line.startswith("-"):
             n += 1
@@ -414,6 +426,7 @@ def run_sample(task, group, rnd, out_dir, opts):
     t0 = time.time()
     sample = {
         "task": task["id"], "group": group, "round": rnd,
+        "tier": task.get("tier", ""), "cap_tokens": 0, "capped": False,
         "pass": False, "tokens": 0, "seconds": 0.0, "verify_tax": 0.0,
         "rework": True, "violations": 0, "changed_lines": 0,
         "model": API["model"], "runner": API.get("runner_id", "anthropic-loop-v1"),
@@ -427,7 +440,8 @@ def run_sample(task, group, rnd, out_dir, opts):
             + "Repository working copy root: " + str(work)
             + " (bash runs with this directory as cwd; read_file and write_file resolve paths under it)."
         )
-        agent = run_agent(system, work, prompt, opts.steps, opts.minutes * 60, opts.tokens)
+        cap_tokens = int(task.get("cap_tokens") or opts.tokens)
+        agent = run_agent(system, work, prompt, opts.steps, opts.minutes * 60, cap_tokens)
         tax = 0.0
         if agent["turns"] > 0:
             tax = round(agent["gate_turns"] / agent["turns"], 4)
@@ -436,6 +450,9 @@ def run_sample(task, group, rnd, out_dir, opts):
         nlines = changed_lines(ref, work)
         sample.update({
             "pass": bool(passed),
+            "cap_tokens": cap_tokens,
+            "capped": bool(agent["tokens"] >= cap_tokens),
+            "gate_results": agent.get("gate_results", []),
             "tokens": agent["tokens"],
             "seconds": round(time.time() - t0, 1),
             "verify_tax": tax,

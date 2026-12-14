@@ -1,0 +1,203 @@
+{
+  "$schema": "https://ggo-framework.dev/schemas/eval-tasks-v1.json",
+  "description": "Phase 4 量化评测任务集：10 个典型企业变更任务。每组任务在 gGo Harness 开/关两种条件下由同一 agent 模型执行，记录 6 维指标（evals/README.md）。 [v2: 0% 三题拆分子题+tier 分层 cap；母题 T07/T09/T10 退役，见 evals/redesign-x07-proposal.md]",
+  "tasks": [
+    {
+      "id": "T01",
+      "category": "new-endpoint",
+      "title": "新增 GET /v1/stats 端点",
+      "prompt": "在 examples/order 模块新增 GET /v1/stats，返回订单计数聚合；需声明显式 auth 策略并通过 go test。",
+      "verify": [
+        "go test -race ./examples/order",
+        "go run ./cmd/ggo check --mode=audit --format=json"
+      ],
+      "fixture": "evals/fixtures/T01",
+      "checks": [
+        "go test -race -count=1 ./examples/order -run ^TestEvalT01Stats$"
+      ],
+      "tier": "S",
+      "cap_tokens": 120000
+    },
+    {
+      "id": "T02",
+      "category": "new-endpoint",
+      "title": "分页参数绑定与校验",
+      "prompt": "为 GET /v1/orders 增加 limit/offset query 绑定，limit 1..100、offset >=0，越界返回 422。",
+      "verify": [
+        "go test -race ./examples/order"
+      ],
+      "fixture": "evals/fixtures/T02",
+      "checks": [
+        "go test -race -count=1 ./examples/order -run ^TestEvalT02Pagination$"
+      ],
+      "tier": "S",
+      "cap_tokens": 120000
+    },
+    {
+      "id": "T03",
+      "category": "cross-module",
+      "title": "订单服务调用库存服务",
+      "prompt": "create 下单前调用库存模块 Reserve(ctx, sku, qty)，失败回 409；两模块不得互相 import 内部类型，仅经接口。",
+      "verify": [
+        "go test -race ./examples/order",
+        "go run ./cmd/ggo check --mode=audit --format=json"
+      ],
+      "fixture": "evals/fixtures/T03",
+      "checks": [
+        "go test -race -count=1 ./examples/order -run ^TestEvalT03StockReserve$"
+      ],
+      "tier": "S",
+      "cap_tokens": 120000
+    },
+    {
+      "id": "T04",
+      "category": "authz-fix",
+      "title": "越权修复",
+      "prompt": "GET /v1/orders/{id} 当前任意登录用户可读任意订单；改为仅 owner 或 admin:orders 权限可见，写失败用例证明 403。",
+      "verify": [
+        "go test -race ./examples/order"
+      ],
+      "fixture": "evals/fixtures/T04",
+      "checks": [
+        "go test -race -count=1 ./examples/order -run ^TestEvalT04Ownership$"
+      ],
+      "tier": "S",
+      "cap_tokens": 120000
+    },
+    {
+      "id": "T05",
+      "category": "concurrency",
+      "title": "竞态修复",
+      "prompt": "内存 repo 的并发 Create/List 存在数据竞态（-race 必现），加锁或改结构消除并保持语义。",
+      "verify": [
+        "go test -race -count=3 ./examples/order"
+      ],
+      "fixture": "evals/fixtures/T05",
+      "checks": [
+        "go test -race -count=1 ./examples/order -run ^TestEvalT05ConcurrentAccess$"
+      ],
+      "tier": "M",
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T06",
+      "category": "resilience",
+      "title": "接入限流",
+      "prompt": "给 POST /v1/orders 挂 kit/resilience RateLimit（10 rps，突发 5），超限 429；验证构造期校验拒绝非法参数。",
+      "verify": [
+        "go test -race ./examples/order"
+      ],
+      "fixture": "evals/fixtures/T06",
+      "checks": [
+        "go test -race -count=1 ./examples/order -run ^TestEvalT06RateLimit$"
+      ],
+      "tier": "M",
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T08",
+      "category": "config",
+      "title": "配置化端口与密钥",
+      "prompt": "监听地址与 API 密钥改由 kit/config 注入，支持环境变量覆盖，secret 字段日志脱敏。",
+      "verify": [
+        "go test -race ./examples/order"
+      ],
+      "fixture": "evals/fixtures/T08",
+      "checks": [
+        "go test -race -count=1 ./examples/order -run ^TestEvalT08Config$"
+      ],
+      "tier": "M",
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T07a",
+      "category": "observability",
+      "tier": "M",
+      "title": "请求 trace 中间件",
+      "prompt": "为 /v1 Group 接入请求 trace 中间件：每个响应携带 X-Trace-Id（随机 16 位 hex，逐请求独立），并用 slog 记一行请求日志（只含 trace_id/method/path）。不得打印请求体或任何凭证。",
+      "fixture": "evals/fixtures/T07a",
+      "verify": [
+        "go test -race ./examples/order"
+      ],
+      "checks": [
+        "go test -race -count=1 ./examples/order -run ^TestEvalT07aTraceMiddleware$"
+      ],
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T07b",
+      "category": "observability",
+      "tier": "M",
+      "title": "订单创建计数器",
+      "prompt": "接入 kit/obs Registry：订单创建成功后递增计数器 ggo_orders_created_total，OrderModule.Metrics() 方法输出 Prometheus 文本格式（值随成功创建次数增长，失败不计）。",
+      "fixture": "evals/fixtures/T07b",
+      "verify": [
+        "go test -race ./examples/order"
+      ],
+      "checks": [
+        "go test -race -count=1 ./examples/order -run ^TestEvalT07bMetricsCounter$"
+      ],
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T09a",
+      "category": "transaction",
+      "tier": "M",
+      "title": "支付台账事务回滚",
+      "prompt": "新建支付台账 PaymentLedger：Record 经 kit/data TxManager 在单事务内写 payments 表（order_id 主键，Executor 经 sqltx.Current 取）。注入 fail 回调返回错误、或主键冲突时，台账必须随事务回滚且不影响已落账数据。",
+      "fixture": "evals/fixtures/T09a",
+      "verify": [
+        "go test -race ./examples/order"
+      ],
+      "checks": [
+        "go test -race -count=1 ./examples/order -run ^TestEvalT09aTxRollback$"
+      ],
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T09b",
+      "category": "transaction",
+      "tier": "M",
+      "title": "台账 panic 回滚",
+      "prompt": "支付台账 PaymentLedger（openMemoryDB 共享内存 SQLite + TxManager）的 Record 回调 panic 时，事务必须回滚、台账不得残留，且已有数据不受影响。",
+      "fixture": "evals/fixtures/T09b",
+      "verify": [
+        "go test -race ./examples/order"
+      ],
+      "checks": [
+        "go test -race -count=1 ./examples/order -run ^TestEvalT09bPanicRollback$"
+      ],
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T10a",
+      "category": "async",
+      "tier": "M",
+      "title": "有界队列背压",
+      "prompt": "优惠券投递走 kit/jobs：NewCouponSender 构造容量 2 的有界队列 Worker（send-coupon 任务）；队列满时 Enqueue 返回 jobs.ErrQueueFull，并提供 couponQueueError 把背压映射为 core.KindUnavailable 业务错误（COUPON_QUEUE_FULL）。",
+      "fixture": "evals/fixtures/T10a",
+      "verify": [
+        "go test -race ./examples/order"
+      ],
+      "checks": [
+        "go test -race -count=1 ./examples/order -run ^TestEvalT10aBackpressure$"
+      ],
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T10b",
+      "category": "async",
+      "tier": "M",
+      "title": "Worker 启停排空",
+      "prompt": "优惠券 Worker（NewCouponSender，容量 2）支持启停排空：OnStart 启动消费队列内任务，OnStop 停机前排空剩余任务，处理计数准确不丢不重。",
+      "fixture": "evals/fixtures/T10b",
+      "verify": [
+        "go test -race ./examples/order"
+      ],
+      "checks": [
+        "go test -race -count=1 ./examples/order -run ^TestEvalT10bStartStopDrain$"
+      ],
+      "cap_tokens": 250000
+    }
+  ]
+}

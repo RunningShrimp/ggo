@@ -18,3 +18,6 @@
 ## 落地顺序与前置
 
 redesign 落盘 tasks_v2 → 校准（CALIBRATION-OK 10/10 + 冒烟 2 题）→ PROTOCOL v2 冻结 → **另约窗口与费用授权（X-07 本体仍 WAIT）** → 重测对照。在窗口获批前不发起任何实测。
+
+---
+实施留痕（2026-12-14，P7-02）：tasks_v2.json（13 题+tier/cap_tokens）、六子夹具、runner 计量（cap/tier/capped/gate_results/testdata 排除）、verify_fixtures.py --tasks/--out、PROTOCOL v2 未冻结节均已落盘；CALIBRATION-OK 13 tasks（evals/calibration-v2.json）。冒烟与冻结待窗口获批后执行。

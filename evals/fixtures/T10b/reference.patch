@@ -1,0 +1,42 @@
+diff --git a/examples/order/coupon.go b/examples/order/coupon.go
+new file mode 100644
+index 0000000..d830c2d
+--- /dev/null
++++ b/examples/order/coupon.go
+@@ -0,0 +1,36 @@
++package main
++
++import (
++	"context"
++	"errors"
++
++	"github.com/ggo-framework/ggo/core"
++	"github.com/ggo-framework/ggo/kit/jobs"
++)
++
++// CouponJobType 优惠券投递任务类型。
++const CouponJobType = "send-coupon"
++
++// NewCouponSender 构造优惠券投递 Worker：容量 2、单并发。
++// handler 可注入便于测试计数；生产路径传 nil 使用默认实现。
++func NewCouponSender(handler jobs.Handler) *jobs.Worker {
++	if handler == nil {
++		handler = func(context.Context, jobs.Job) error { return nil }
++	}
++	w, err := jobs.NewWorker(jobs.WithQueueSize(2), jobs.WithConcurrency(1))
++	if err != nil {
++		panic(err)
++	}
++	if err := w.Register(CouponJobType, handler); err != nil {
++		panic(err)
++	}
++	return w
++}
++
++// couponQueueError 把队列背压映射为业务 503：调用方明确感知降级。
++func couponQueueError(err error) *core.Error {
++	if !errors.Is(err, jobs.ErrQueueFull) {
++		return nil
++	}
++	return core.NewError(core.KindUnavailable, "COUPON_QUEUE_FULL", "coupon queue is full")
++}

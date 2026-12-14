@@ -74,3 +74,13 @@
 - **隔离留痕**：原 T05–T09 的 46 份 Minimax 样本（含 42 份 429 伪影 + T05-on r1–r4 干净样本）整体移入 `evals/results/quarantine-minimax-429/`，不参与汇总、不删除。
 - **不可比声明**：T01–T04 与 T05–T10 由不同模型产生，**跨任务段不可比**；六维汇总（`--require-pairs 50`）基于 100 样本全集计算，解读时必须带本节口径。每任务内两组（harness-on/off）模型一致，组间对比有效。
 - **协议其余部分不变**：样本契约、六维定义、配对规则、时序/token 上限（900s/600s、400k）继续有效；本节与「内容摘要」「成本上限」两节冲突处以本节为准。
+
+## 任务集 v2 重设计（2026-12-14，离线；窗口未批，未冻结未实测）
+
+- **依据**：`evals/redesign-x07-proposal.md`（首测难度两极分化：T01–T04 100%、T07/T09/T10 0%、T05/T06/T08 90/30/50%；400k cap 饱和：tokens_median 401,564/371,189，16 样本触顶；changed_lines 含 testdata/ 膨胀）。
+- **任务集**：`evals/tasks_v2.json`（13 题）——保留 T01–T06、T08；母题 T07/T09/T10 **退役**（v1 任务集与首测数据不变），各拆 2 子题：T07a（trace 中间件）/T07b（metrics 计数器）、T09a（事务回滚+主键冲突）/T09b（panic 回滚）、T10a（有界队列背压）/T10b（启停排空）。
+- **分层 cap**：S=120k（T01–T04）、M=250k（T05/T06/T08+六子题）；`cap_tokens` 逐题写入 tasks_v2.json，runner 逐题生效；样本新增 `tier`、`cap_tokens`、`capped` 字段。**触顶样本标注 `capped=true`，汇总口径（是否计入 tokens_median）由窗口开启时的人裁决决定，本节不预设。**
+- **计量修正**：`changed_lines` 统计排除 `testdata/` 目录（diff 按当前文件跳过）——诚实违规密度口径；`verify_tax` 每次门禁调用补记 `gate_results[]`（命令+过/败）。
+- **离线校准**：`python3 evals/verify_fixtures.py --tasks evals/tasks_v2.json --out evals/calibration-v2.json` → **CALIBRATION-OK 13 tasks**（起点 checks 全失败、参考补丁 checks+verify 全过；报告 `evals/calibration-v2.json`）。
+- **本节状态**：任务集与计量已就绪，**协议 v2 未冻结**。冻结前置条件（窗口获批后按序执行）：①2 题冒烟实测（建议 T07a+T10b 各 1 轮 1 组）确认 runner 计量字段真实落盘；②按冒烟结果确认 capped 汇总口径；③将本节「未冻结」改写为冻结记录并登记日期。冻结前禁止任何实测。
+- **向后兼容**：v1 `tasks.json`/`calibration.json`/首测样本与本节互不覆盖；runner 对无 `cap_tokens` 的 v1 任务沿用 `--tokens` 全局值。

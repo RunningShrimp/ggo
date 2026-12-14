@@ -58,6 +58,7 @@
 | P6-10 | DONE | - | PERF-1 优化：BindRoute allocs ≤8（现 13）、MiddlewareChain allocs ≤15 且 <5µs（现 26/8.15µs） | 时间预算 3/3 达标（6 轮中位数：BindRoute 1003.6ns<2.5µs、MiddlewareChain 2961ns<5µs、StaticRoute 229.9ns<800ns）；分配预算 BindRoute 11>8、MiddlewareChain 18>15 未达——stdlib 下限（Go 1.27 json v2 内核+ServeMux+header map），AllocsPerRun 探针证明框架侧可省项已榨尽，登记 U-P610-1 留人工裁决；check_perf 对照冻结基线 PASS（比值 0.62/0.36/0.69，分配不增）；go test -race 全过；覆盖率 89.4% ≥85%；无新依赖、无公共 API 语义变化 | H026；已完成 23:56；U-P610-1 已裁决关闭（2026-12-14 用户裁决修订分配预算 BindRoute ≤11 / MiddlewareChain ≤18，详见 H028） |
 | P6-11 | DONE | P6-10 | U-P507-1 重测：以更稳基线重跑迁移前后对照并关闭该项 | 10 轮中位数（/tmp/p611/after10.txt）对照 /tmp/p5-06/base.txt：check_perf RESULT PASS——BindRoute 0.5435×、MiddlewareChain 0.3615×、StaticRoute 0.7402×，分配不增，可判定无迁移退化；U-P507-1 关闭；结论已写入 docs/phase6-annual-summary.md §3 性能行与 §4 | H027；已完成 23:56（U-P507-1 关闭，详见 H027） |
 | P7-01 | DONE | - | D-SEC-02 修复：examples/ruoyi JWT secret 静默回退改 fail-closed（缺 secret 或长度 <16 启动失败并明确报错），演示模式显式 --demo flag，回归用例覆盖 | TestRuoYiJWTSecretPolicy 四子用例全过 + 行为冒烟三态（无密钥 rc=1/短密钥 rc=1/--demo readyz ok）；终树五门禁全绿（16 包 -race 0 FAIL、audit total=0）；12-final-verdict B 段复判翻转为 PASS（缺陷终版 P2=0） | H031；已完成 09:52 |
+| P7-02 | DONE | X-07 v2 任务集离线重设计 | 按 evals/redesign-x07-proposal.md：拆 0% 三题成 6 子题、tier 分层 cap、runner 计量修正、tasks_v2 全量离线校准、PROTOCOL v2 留痕（不冻结、不实测） | 13/13 CALIBRATION-OK，五门禁全绿 | H032 |
 
 ## 需独立条件的工作
 
@@ -544,3 +545,17 @@ PY
 **未解决事项**：X-PUB（对外发布）与 X-03/X-04/X-05/X-06/X-08/X-09/X-10 维持 WAIT（外部条件）；P6-06 WAIT（M9 生产条件未核验）；X-07 复评待任务集重设计后另排。
 
 **继续位置**：授权范围内队列任务全部 DONE；等待外部授权或新一轮裁决。
+
+#### H032 · P7-02 · 已完成 · 2026-12-14 10:18 · lead
+
+**基线和范围**：X-07 v2 任务集离线重设计（本表 P7-02 行，依据 evals/redesign-x07-proposal.md 与 2026-12-14 用户裁决「暂缓实测+先离线重设计」）。范围=6 子夹具、tasks_v2.json、runner/校准器计量改造、PROTOCOL v2 未冻结节；不含任何模型实测与协议冻结。
+
+**已做工作**：母题 T07/T09/T10 退役拆分为 T07a/T07b（trace 中间件、metrics 计数器）、T09a/T09b（事务回滚+主键冲突、panic 回滚；共享 payment.go 参考形态）、T10a/T10b（有界队列背压 503、启停排空；共享 coupon.go 参考形态）；六夹具 reference.patch 全部由 scratch git 副本 git diff 生成并逐个 `git apply --check` 验证；tasks_v2.json 13 题（S=120k cap×4、M=250k cap×9，tier+cap_tokens 逐题字段）；runner.py 逐题 cap 生效+样本新增 tier/cap_tokens/capped/gate_results 字段+changed_lines 排除 testdata/；verify_fixtures.py 新增 --tasks/--out（v1 校准报告不覆盖）并排除 calibration-v2.json 进 rsync。
+
+**复现与验收**：全量离线校准 `python3 evals/verify_fixtures.py --tasks evals/tasks_v2.json --out evals/calibration-v2.json` → **CALIBRATION-OK 13 tasks**（起点 checks 全失败、参考补丁 checks+verify 全过；首跑因 fixture 路径缺 evals/fixtures/ 前缀 SKIP-BROKEN×6，修正后全过）；summarize 自测 7 用例 OK（汇总契约未动）；五门禁全绿：BUILD-OK/VET-OK/FMT-CLEAN、16 包 -race ok 0 FAIL（/tmp/p702-tests.txt）、audit passed=True total=0（/tmp/p702-audit.json）。
+
+**共同检查**：v1 tasks.json/calibration.json/首测样本零改动（协议向后兼容声明）；runner 改动向后兼容（无 cap_tokens 的 v1 任务沿用 --tokens 全局值）；新夹具 testdata 不进 go 编译面；无新依赖（纯 Python/patch 文件）。
+
+**未解决事项**：协议 v2 **未冻结**——冒烟 2 题（建议 T07a+T10b 各 1 轮）+capped 汇总口径裁决+冻结登记属窗口开启后的前置步骤；X-07 实测窗口费用、X-PUB 发布（git 无 remote，需用户提供目标）维持待授权。
+
+**继续位置**：授权范围内无队列任务；等待用户对 X-07 实测窗口/X-PUB 的授权或新一轮裁决。恢复入口=evals/tasks_v2.json 与 PROTOCOL.md「任务集 v2 重设计」节。

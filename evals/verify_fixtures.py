@@ -24,6 +24,7 @@ RSYNC_EXCLUDES = [
     "--exclude", "evals/results",
     "--exclude", "evals/baseline.md",
     "--exclude", "evals/calibration.json",
+    "--exclude", "evals/calibration-v2.json",
     "--exclude", "node_modules",
 ]
 
@@ -69,6 +70,7 @@ def prepare(task_id, fx_dir, keep):
 def main():
     ap = argparse.ArgumentParser(description="校准 evals 夹具：起点必须失败、参考必须通过")
     ap.add_argument("--tasks", default="evals/tasks.json", help="任务清单 JSON 路径")
+    ap.add_argument("--out", default="evals/calibration.json", help="校准报告输出路径")
     ap.add_argument("--only", default="", help="逗号分隔的任务 id，如 T01,T04")
     ap.add_argument("--keep", action="store_true", help="保留工作目录并打印路径")
     args = ap.parse_args()
@@ -146,7 +148,7 @@ def main():
         else:
             shutil.rmtree(work, ignore_errors=True)
 
-    out = ROOT / "evals" / "calibration.json"
+    out = ROOT / args.out
     out.write_text(json.dumps({"tasks": report, "passed": not failed}, ensure_ascii=False, indent=2) + "\n")
     if failed:
         print("CALIBRATION-FAIL " + ",".join(failed), file=sys.stderr)

@@ -1,0 +1,65 @@
+diff --git a/examples/order/payment.go b/examples/order/payment.go
+new file mode 100644
+index 0000000..67aaf29
+--- /dev/null
++++ b/examples/order/payment.go
+@@ -0,0 +1,59 @@
++package main
++
++import (
++	"context"
++	"database/sql"
++
++	_ "modernc.org/sqlite"
++
++	"github.com/ggo-framework/ggo/kit/data"
++	"github.com/ggo-framework/ggo/kit/data/sqltx"
++)
++
++// openMemoryDB 打开共享内存 SQLite：台账测试与演示复用同一 DSN。
++func openMemoryDB(name string) (*sql.DB, error) {
++	return sql.Open("sqlite", "file:"+name+"?mode=memory&cache=shared")
++}
++
++// PaymentLedger 支付台账：经 kit/data 事务写账，失败或 panic 一并回滚。
++type PaymentLedger struct {
++	db  *sql.DB
++	txm data.TxManager
++}
++
++func NewPaymentLedger(db *sql.DB) (*PaymentLedger, error) {
++	txm, err := data.NewTxManager(data.WithDB(db))
++	if err != nil {
++		return nil, err
++	}
++	l := &PaymentLedger{db: db, txm: txm}
++	if err := l.ensureSchema(context.Background()); err != nil {
++		return nil, err
++	}
++	return l, nil
++}
++
++func (l *PaymentLedger) ensureSchema(ctx context.Context) error {
++	_, err := l.db.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS payments (order_id TEXT PRIMARY KEY, amount INTEGER NOT NULL)")
++	return err
++}
++
++// Record 在单事务内写台账：fail 注入失败用于证明回滚完整性。
++func (l *PaymentLedger) Record(ctx context.Context, orderID string, amount int64, fail func(context.Context) error) error {
++	return l.txm.WithinTx(ctx, func(txCtx context.Context) error {
++		tx := sqltx.Current(txCtx)
++		if _, err := tx.ExecContext(txCtx, "INSERT INTO payments (order_id, amount) VALUES (?, ?)", orderID, amount); err != nil {
++			return err
++		}
++		if fail != nil {
++			return fail(txCtx)
++		}
++		return nil
++	})
++}
++
++func (l *PaymentLedger) Count(ctx context.Context, orderID string) (int, error) {
++	var n int
++	err := l.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM payments WHERE order_id = ?", orderID).Scan(&n)
++	return n, err
++}

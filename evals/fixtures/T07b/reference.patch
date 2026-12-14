@@ -1,0 +1,48 @@
+diff --git a/examples/order/module.go b/examples/order/module.go
+index da41215..e73e01d 100644
+--- a/examples/order/module.go
++++ b/examples/order/module.go
+@@ -5,17 +5,28 @@ package main
+ 
+ import (
+ 	"github.com/ggo-framework/ggo/core"
++	"github.com/ggo-framework/ggo/kit/obs"
+ )
+ 
+ // OrderModule 实现 core.Module；OnStart/OnStop 按需可选。
+ type OrderModule struct {
+-	svc *OrderService
++	svc     *OrderService
++	metrics *obs.Registry
++	created *obs.Counter
+ }
+ 
+ func NewOrderModule(svc *OrderService) *OrderModule {
+-	return &OrderModule{svc: svc}
++	reg := obs.NewRegistry()
++	return &OrderModule{
++		svc:     svc,
++		metrics: reg,
++		created: reg.Counter("ggo_orders_created_total", "orders created"),
++	}
+ }
+ 
++// Metrics 输出 Prometheus 文本格式（测试与演示读取）。
++func (m *OrderModule) Metrics() string { return m.metrics.RenderMetrics() }
++
+ func (m *OrderModule) Name() string { return "order" }
+ 
+ // Routes 在 /v1 Group 下注册订单端点；Group 中间件对组内全部端点生效。
+@@ -51,7 +62,11 @@ func (m *OrderModule) Routes(r *core.Router) {
+ 
+ func (m *OrderModule) create(c *core.Context, req *CreateOrderReq) (*CreateOrderResp, error) {
+ 	p, _ := c.Principal()
+-	return m.svc.Create(p, req)
++	resp, err := m.svc.Create(p, req)
++	if err == nil {
++		m.created.Inc()
++	}
++	return resp, err
+ }
+ 
+ func (m *OrderModule) list(c *core.Context, req *ListOrdersReq) (*ListOrdersResp, error) {
