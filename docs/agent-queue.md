@@ -69,8 +69,8 @@
 | X-01 | DONE | P5-07,P5-10,P5-12,P5-13 | 核验权属、维护主体、模块路径、Go 1.26/1.27 及预演。用户明确授权相应的版本发布操作后方可执行 | [决策 1](roadmap-2027.md#五项决策与裁决记录)与首版公开安装验收，精确标签、空缓存、无 replace，双工具链均过 | H030；已完成 09:15（本地发布预演：快照 8da16f3+资料 60cf49b、本地标签 v0.1.0 不推送；go1.27.5/go1.26.12 双工具链五门禁+DEP1-3 全绿、verify_release --skip-install 均 PASS RC=0、不带参数均 RC=1 仅 PENDING-PUBLISH；发布资料 LICENSE/NOTICE/CHANGELOG/CONTRIBUTING 落盘；对外发布归 X-PUB 仍待授权） |
 | X-02 | DONE | P5-16 | 首测须有模型、可发送数据范围及费用上限的明确许可 | 两组各 50 次、六维可算，保留失败样本。按年度协议复核，不擅自披露报告 | H029；已完成（100/100 样本、0 伪影、summarize exit 0 六维成表 evals/baseline.md，详见 H029） |
 | X-03 | WAIT | P6-01,X-01 | 外部来源版本及获准使用的脱敏样本齐备，先 Chi 后 Gin | 各 ≥6 例，未声明的差异 0。合成数据不计 | - |
-| X-04 | WAIT | P6-03,P6-04 | 具备获准的真实试点环境及服务端、驱动、SDK 版本，按授权范围验证 | [分布式验收](distributed-ecosystem.md#分布式验收)五组各三轮。替身不能替代联调 | - |
-| X-05 | WAIT | P6-05 | 获得独立维护者同意使用的固定版本兼容记录 | F 两个独立中间件四类行为通过，数据库报告不重复计数 | - |
+| X-04 | WAIT | P6-03,P6-04 | 具备获准的真实试点环境及服务端、驱动、SDK 版本，按授权范围验证 | [分布式验收](distributed-ecosystem.md#分布式验收)五组各三轮。替身不能替代联调 | 窗口已授权（2026-12-14 用户对话框）；服务端供给方式待裁决（brew 本机真实中间件 / Docker 容器化 / 暂缓——对话框两次 600s 超时记 WAIT 不视为同意）；供给确认后建试点独立工程跑五组 ×3 |
+| X-05 | WAIT | P6-05 | 获得独立维护者同意使用的固定版本兼容记录 | F 两个独立中间件四类行为通过，数据库报告不重复计数 | 窗口已授权（2026-12-14 用户对话框）；中间件候选=NATS JetStream+Redis（与 X-04 同组合，verify_compat.sh 四项检查各出报告）；供给方式待裁决同 X-04 |
 | X-06 | WAIT | P6-05,X-01 | 有可核实且获同意的生产采用记录及真实发布历史 | 两家独立组织各满 30 天，版本节奏另按[年度指标](roadmap-2027.md#工程质量)计，不为凑数发版 | - |
 | X-07 | DONE | X-02 | 窗口已获批（2026-12-14 用户授权）：v2 任务集冒烟→冻结→全量批跑 | 重做两组对照及六维汇总。模型变动不跨版本归因 | 完成（H033）：130/130 样本，capped 口径=A 双报（用户裁决），回填 08 §5 与 12 |
 | ACC-R2 | DONE | R2 独立验收（用户 mandate 2026-12-14 16:35，候选 a499a89） | 十三报告 docs/acceptance/round2/：门禁/业务/变异/基准/安全复扫/发布完整性/CLI-MCP 探针/X-07 三样本抽审 | 终树五门禁全绿（16 ok 0 FAIL、audit passed=True total=0，evidence/r2-final-gates.txt）；四问终裁 A=PASS B=PASS C=No-Go D=No-Go | H034 |
@@ -78,6 +78,7 @@
 | X-09 | WAIT | X-01,P5-14 | 决策 4，须两家独立试点同类需求并满足[阶段条件](roadmap-phase-6.md#已有条件项) | G 仅最小响应包装器兼容。按 TestBoundedStream 三轮真实连接验收，失败保留普通 HTTP | - |
 | X-10 | WAIT | X-01,P5-10 | H 五次试用中 ≥2 次卡在复制，长索引另需两家需求。核实 M9 暂缓条件 | 拟 TestCopyExample 不覆盖非空目录，长索引复验确定性。未满足的部分仍暂缓 | - |
 | X-11 | WAIT | P6-03 | 已有业务侧存储工程、版本与独立验证授权 | [存储协议](ecosystem-reuse.md#怎样把候选升级到已验证)六类三轮 18/18，不计入 F | - |
+| X-PUB | WAIT | X-01 | 对外发布：gh 推送仓库+tag v0.1.0+GitHub release（gh 使用已获用户授权 2026-12-14） | 发布目标待裁决：A 用户网页建组织 ggo-framework（与模块路径 github.com/ggo-framework/ggo 对齐，推荐）/ B 发 RunningShrimp/ggo（路径不匹配，verify_release 公开安装项记 PENDING-PUBLISH）/ C 自定义目标；目标确认后执行 gh repo create + push superproject-init + push v0.1.0 + release；不可逆对外动作未获目标确认不执行 | 对话框两次 600s 超时记 WAIT 不视为同意 |
 
 ## 选择下一项
 
