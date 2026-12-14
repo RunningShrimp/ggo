@@ -1,0 +1,20 @@
+=== go test -race -count=1 ./... ===
+ok  	github.com/ggo-framework/ggo/analyzer	55.304s
+ok  	github.com/ggo-framework/ggo/cmd/ggo	58.351s
+ok  	github.com/ggo-framework/ggo/cmd/ggo/mcp	21.725s
+ok  	github.com/ggo-framework/ggo/core	1.544s
+ok  	github.com/ggo-framework/ggo/examples/apimigration	1.380s
+ok  	github.com/ggo-framework/ggo/examples/migration	1.378s
+?   	github.com/ggo-framework/ggo/examples/migration/legacy	[no test files]
+ok  	github.com/ggo-framework/ggo/examples/order	2.364s
+ok  	github.com/ggo-framework/ggo/examples/orderkit	1.558s
+ok  	github.com/ggo-framework/ggo/examples/ruoyi	99.826s
+ok  	github.com/ggo-framework/ggo/kit/auth	2.267s
+ok  	github.com/ggo-framework/ggo/kit/config	1.584s
+ok  	github.com/ggo-framework/ggo/kit/data	1.406s
+?   	github.com/ggo-framework/ggo/kit/data/sqltx	[no test files]
+ok  	github.com/ggo-framework/ggo/kit/jobs	1.456s
+ok  	github.com/ggo-framework/ggo/kit/obs	3.367s
+ok  	github.com/ggo-framework/ggo/kit/resilience	1.489s
+ok  	github.com/ggo-framework/ggo/testkit	1.436s
+SUITE_RC=0

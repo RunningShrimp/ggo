@@ -1,0 +1,13 @@
+{
+  "component": "chi-router",
+  "module_path": "github.com/go-chi/chi/v5",
+  "component_version": "v5.0.1",
+  "ggo_tag": "v0.1.0",
+  "report": "absent.md",
+  "checks": {
+    "auth_reject": "pass",
+    "cancel_propagation": "pass",
+    "error_recorded_once": "pass",
+    "response_status": "pass"
+  }
+}

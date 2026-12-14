@@ -1,0 +1,77 @@
+diff --git a/examples/order/module.go b/examples/order/module.go
+index da41215..b9f6406 100644
+--- a/examples/order/module.go
++++ b/examples/order/module.go
+@@ -9,11 +9,25 @@ import (
+ 
+ // OrderModule 实现 core.Module；OnStart/OnStop 按需可选。
+ type OrderModule struct {
+-	svc *OrderService
++	svc         *OrderService
++	createLimit core.Middleware
+ }
+ 
+-func NewOrderModule(svc *OrderService) *OrderModule {
+-	return &OrderModule{svc: svc}
++// ModuleOption 定制模块装配；限流默认关闭，生产经 WithCreateRateLimiter 注入。
++type ModuleOption func(*OrderModule)
++
++// WithCreateRateLimiter 给 POST /v1/orders 挂限流中间件（limiter 自行过滤
++// method+path，组级挂载即单端点生效）。
++func WithCreateRateLimiter(mw core.Middleware) ModuleOption {
++	return func(m *OrderModule) { m.createLimit = mw }
++}
++
++func NewOrderModule(svc *OrderService, opts ...ModuleOption) *OrderModule {
++	m := &OrderModule{svc: svc}
++	for _, opt := range opts {
++		opt(m)
++	}
++	return m
+ }
+ 
+ func (m *OrderModule) Name() string { return "order" }
+@@ -21,6 +35,9 @@ func (m *OrderModule) Name() string { return "order" }
+ // Routes 在 /v1 Group 下注册订单端点；Group 中间件对组内全部端点生效。
+ func (m *OrderModule) Routes(r *core.Router) {
+ 	v1 := r.Group("/v1")
++	if m.createLimit != nil {
++		v1 = r.Group("/v1", m.createLimit)
++	}
+ 
+ 	core.Post(v1, "/orders", m.create,
+ 		core.RequirePerm("order:create"),
+diff --git a/examples/order/ratelimit.go b/examples/order/ratelimit.go
+new file mode 100644
+index 0000000..868ddeb
+--- /dev/null
++++ b/examples/order/ratelimit.go
+@@ -0,0 +1,28 @@
++package main
++
++import (
++	"net/http"
++
++	"github.com/ggo-framework/ggo/core"
++	"github.com/ggo-framework/ggo/kit/resilience"
++)
++
++// orderCreateRateLimiter 仅为 POST /v1/orders 挂令牌桶限流；其余请求直通。
++// 默认不装配（见 OrderModule 注释），生产按容量经 WithCreateRateLimiter 注入。
++func orderCreateRateLimiter(rate float64, burst int) core.Middleware {
++	lim, err := resilience.RateLimit(resilience.RateLimitConfig{
++		Global: &resilience.BucketSpec{Rate: rate, Burst: burst},
++	})
++	if err != nil {
++		panic(err) // 构造参数为编译期常量，非法配置直接暴露
++	}
++	return func(next http.Handler) http.Handler {
++		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			if r.Method == http.MethodPost && r.URL.Path == "/v1/orders" {
++				lim(next).ServeHTTP(w, r)
++				return
++			}
++			next.ServeHTTP(w, r)
++		})
++	}
++}

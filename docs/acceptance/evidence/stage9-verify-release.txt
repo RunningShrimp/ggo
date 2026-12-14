@@ -1,0 +1,11 @@
+[OK] toolchain go1.27.3 >= 1.26.0
+[NOTE] Go 1.26 and 1.27 dual-toolchain runs with GOTOOLCHAIN=local are verified separately in X-01; this machine has go1.27.3 only
+[MISSING] tag v0.0.0-acceptance-probe not found (repository has 0 tags; tagging requires release authorization, see X-01)
+[MISSING] LICENSE unverifiable without tag v0.0.0-acceptance-probe (adjudicated license: Apache-2.0)
+[MISSING] CONTRIBUTING.md unverifiable without tag v0.0.0-acceptance-probe
+[MISSING] CHANGELOG.md unverifiable without tag v0.0.0-acceptance-probe
+[MISSING] third-party notice unverifiable without tag v0.0.0-acceptance-probe
+[MISSING] CLI version match unverifiable without tag v0.0.0-acceptance-probe
+[PENDING-PUBLISH] clean module download skipped: tag v0.0.0-acceptance-probe does not exist locally
+RESULT: FAIL (missing=7 mismatch=0)
+RELEASE_RC=1

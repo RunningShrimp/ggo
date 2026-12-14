@@ -49,6 +49,7 @@ type App struct {
 	drainDelay      time.Duration
 	envelope        bool
 	serviceTitle    string
+	securitySchemes []SecurityScheme
 	serviceVersion  string
 
 	ready      atomic.Bool
@@ -470,8 +471,10 @@ func (a *App) dispatch(e *endpoint) http.Handler {
 					}
 				}
 			}
-			r = r.WithContext(contextWithPrincipal(r.Context(), p))
-			bindContext(c, w, r) // 重绑以携带 Principal
+			// 直接写 Context 字段：principal 仅供业务经 c.Principal() 读取，
+			// 免去 WithValue+WithContext 两次分配与二次 bindContext。
+			c.principal = p
+			c.hasPrincipal = true
 		default:
 			writeError(w, r, Forbiddenf("endpoint has no declared auth policy"),
 				http.StatusForbidden, c.requestID, c.traceID, false, a.logger)
@@ -693,4 +696,16 @@ func (a *App) Run(ctx context.Context) error {
 	stopErrs := a.StopModules(stopCtx)
 	a.logger.Info("shutdown complete")
 	return stopErrs
+}
+
+// WithSecuritySchemes 声明本服务真实使用的安全方案，供 /docs/openapi.json 如实输出。
+// 类型与凭证位置必须由装配方显式给出；重复名称或非法定义让 NewApp 直接失败。
+func WithSecuritySchemes(schemes ...SecurityScheme) Option {
+	return func(a *App) error {
+		if err := validateSecuritySchemes(schemes); err != nil {
+			return err
+		}
+		a.securitySchemes = append(a.securitySchemes, schemes...)
+		return nil
+	}
 }

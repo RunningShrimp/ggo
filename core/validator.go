@@ -233,15 +233,21 @@ func makeRequiredCheck(ft reflect.Type) func(unsafe.Pointer) bool {
 		return func(p unsafe.Pointer) bool { return len(*(*string)(p)) > 0 }
 	case reflect.Bool:
 		return func(p unsafe.Pointer) bool { return *(*bool)(p) }
-	case reflect.Slice, reflect.Map:
+	case reflect.Slice:
+		return func(p unsafe.Pointer) bool { return (*sliceHeader)(p).Len > 0 }
+	case reflect.Map:
+		// Map 的运行时布局无稳定公开承诺，保留反射读取（唯一残余，见验证缺口登记表）。
 		return func(p unsafe.Pointer) bool {
 			v := reflect.NewAt(ft, p).Elem()
 			return v.Len() > 0
 		}
-	case reflect.Ptr, reflect.Interface:
-		return func(p unsafe.Pointer) bool {
-			return !reflect.NewAt(ft, p).Elem().IsNil()
-		}
+	case reflect.Ptr:
+		// 指针字段是单个指针字：非 nil 即非零。
+		return func(p unsafe.Pointer) bool { return *(*unsafe.Pointer)(p) != nil }
+	case reflect.Interface:
+		// interface 的第一个字是类型字：类型字非 nil 即接口本身非 nil
+		// （持有 typed-nil 指针的接口不是 nil interface，与 reflect.IsNil 语义一致）。
+		return func(p unsafe.Pointer) bool { return *(*unsafe.Pointer)(p) != nil }
 	case reflect.Struct:
 		return func(p unsafe.Pointer) bool { return true } // 嵌套 struct 无 required 语义
 	default: // 全部数值类型
@@ -269,6 +275,14 @@ func formatValidator(name string) func(string) bool {
 	default:
 		return nil
 	}
+}
+
+// sliceHeader 与运行时 slice 的 (ptr, len, cap) 三字布局对齐（reflect.SliceHeader 同布局），
+// 仅用于 required 的 len 判断，避免热路径上的 reflect.NewAt 分配。
+type sliceHeader struct {
+	Data unsafe.Pointer
+	Len  int
+	Cap  int
 }
 
 // numValue 按类型从偏移读取 float64 数值。

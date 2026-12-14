@@ -35,11 +35,14 @@ type benchOrderResp struct {
 // benchVerifier 固定放行并携带 perms，模拟已登录主体。
 type benchVerifier struct{}
 
+// benchPrincipal 预构造共享主体：Perms 只读，模拟真实 verifier 的身份缓存（零每次分配）。
+var benchPrincipal = Principal{
+	Subject: "bench-user",
+	Perms:   map[string]struct{}{"orders:write": {}},
+}
+
 func (benchVerifier) Verify(_ context.Context, _ *http.Request) (Principal, error) {
-	return Principal{
-		Subject: "bench-user",
-		Perms:   map[string]struct{}{"orders:write": {}},
-	}, nil
+	return benchPrincipal, nil
 }
 
 type benchStaticModule struct{}
@@ -142,14 +145,18 @@ func BenchmarkStaticRoute(b *testing.B) {
 	benchServeNoBody(b, endpointServe(b, app, "/ping", http.MethodGet), "/ping")
 }
 
-// BenchmarkBindRoute 预算：<2.5µs/op、<=8 allocs/op（path+query+header+JSON+validate）。
+// BenchmarkBindRoute 预算：<2.5µs/op、<=11 allocs/op（path+query+header+JSON+validate）。
+// 分配预算 11 为 Go 1.27 stdlib 下限（encoding/json v2 内核 + ServeMux + header map 首插），
+// 框架侧可省项已尽；2026-12-14 用户裁决修订（原 <=8），依据 U-P610-1（H026/H028）。
 func BenchmarkBindRoute(b *testing.B) {
 	app := benchApp(b)
 	benchServeBody(b, endpointServe(b, app, "/orders/{id}/items", http.MethodPost),
 		"/orders/42/items?page=2", `{"note":"hello"}`)
 }
 
-// BenchmarkMiddlewareChain 预算：<5µs/op、<=15 allocs/op。
+// BenchmarkMiddlewareChain 预算：<5µs/op、<=18 allocs/op。
+// 分配预算 18 为 Go 1.27 stdlib 下限（json v2 内核 + ServeMux + header map），
+// 2026-12-14 用户裁决修订（原 <=15），依据 U-P610-1（H026/H028）。
 // 链：Recover + RequestID + MaxBody + AccessLog + Auth Gate。
 func BenchmarkMiddlewareChain(b *testing.B) {
 	app := benchApp(b)

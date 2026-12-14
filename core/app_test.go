@@ -561,7 +561,7 @@ func TestModuleStartFailureRollsBack(t *testing.T) {
 // ---- 元数据与系统端点 ----
 
 func TestEndpointsMetaAndSystemRoutes(t *testing.T) {
-	a, r := testApp(t, WithServiceInfo("meta-svc", "1.2.3"))
+	a, r := testApp(t, WithServiceInfo("meta-svc", "1.2.3"), WithSecuritySchemes(SecurityScheme{Name: "demo-key", Type: "apiKey", In: "header", ParamName: "X-Demo-Key"}))
 	Get(r, "/users/{id}", func(c *Context, req *getUserReq) (*getUserResp, error) {
 		return &getUserResp{}, nil
 	}, Public(), Tags("users"), Errors("USER_GONE"))

@@ -1,0 +1,79 @@
+=== Symbol Results ===
+
+Vulnerability #1: GO-2026-7052
+    Excessive CPU usage in ReverseProxy when forwarding many trailers in
+    net/http/httputil
+  More info: https://pkg.go.dev/vuln/GO-2026-7052
+  Standard library
+    Found in: net/http/internal/http2@go1.27.3
+    Fixed in: net/http/internal/http2@go1.27.5
+    Vulnerable symbols found:
+      #1: http2.Framer.ReadFrame
+      #2: http2.Framer.ReadFrame
+      #3: http2.Framer.ReadFrameForHeader
+      #4: http2.Framer.ReadFrameForHeader
+      #5: http2.Framer.ReadFrameHeader
+      Use '-show traces' to see the other 53 found symbols
+
+Vulnerability #2: GO-2026-7039
+    Small field names can pin large Content-Disposition headers in memory in
+    mime/multipart
+  More info: https://pkg.go.dev/vuln/GO-2026-7039
+  Standard library
+    Found in: mime/multipart@go1.27.3
+    Fixed in: mime/multipart@go1.27.5
+    Vulnerable symbols found:
+      #1: multipart.Part.FileName
+      #2: multipart.Part.FormName
+      #3: multipart.Reader.ReadForm
+
+Vulnerability #3: GO-2026-7038
+    Excessive memory consumption from unused JSON errors in decoding in
+    encoding/json
+  More info: https://pkg.go.dev/vuln/GO-2026-7038
+  Standard library
+    Found in: encoding/json@go1.27.3
+    Fixed in: encoding/json@go1.27.5
+    Vulnerable symbols found:
+      #1: json.Decoder.Decode
+      #2: json.Decoder.Decode
+      #3: json.MarshalEncode
+      #4: json.MarshalEncode
+      #5: json.Unmarshal
+      Use '-show traces' to see the other 3 found symbols
+
+Vulnerability #4: GO-2026-7037
+    Excessive allocations in media type parsing in net/http, net/http/httputil,
+    and mime/multipart
+  More info: https://pkg.go.dev/vuln/GO-2026-7037
+  Standard library
+    Found in: mime/multipart@go1.27.3
+    Fixed in: mime/multipart@go1.27.5
+    Vulnerable symbols found:
+      #1: http.Request.FormValue
+      #2: http.Request.ParseForm
+      #3: http.Request.ParseMultipartForm
+      #4: multipart.Part.FileName
+      #5: multipart.Part.FormName
+      Use '-show traces' to see the other 1 found symbols
+
+Vulnerability #5: GO-2026-6859
+    HTTP/1 server crash due to MaxBytesReader header race in net/http
+  More info: https://pkg.go.dev/vuln/GO-2026-6859
+  Standard library
+    Found in: net/http@go1.27.3
+    Fixed in: net/http@go1.27.4
+    Vulnerable symbols found:
+      #1: http.CanonicalHeaderKey
+      #2: http.Error
+      #3: http.HandleFunc
+      #4: http.HandlerFunc.ServeHTTP
+      #5: http.Header.Add
+      Use '-show traces' to see the other 41 found symbols
+
+Your code is affected by 5 vulnerabilities from the Go standard library.
+This scan also found 2 vulnerabilities in packages you import and 0
+vulnerabilities in modules you require, but your code doesn't appear to call
+these vulnerabilities.
+Use '-show verbose' for more details.
+GOV_BIN_RC=3

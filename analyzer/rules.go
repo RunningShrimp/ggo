@@ -21,9 +21,9 @@ const corePkg = "github.com/ggo-framework/ggo/core"
 // applied by the run layer; analysistest fixtures only assert messages.
 var ruleFix = map[string]string{
 	"GGO001": "Route the dependency through internal/modules/<B>/contract (an interface owned by the consumer) or move shared code to an allowed_shared package.",
-	"GGO002": "Add core.RequirePerm(\"<domain:action>\"), core.RequireAuth(), or core.Public() to the endpoint options (or declare //ggo:auth-inherited when the route group already enforces auth).",
+	"GGO002": "Apply the Single Handling Rule: either wrap and return the error (%w), or log it once at the boundary — never both in the same branch.",
 	"GGO003": "Remove func init() and the package-level dependency; construct them in the module constructor and hand them over with functional options.",
-	"GGO004": "Apply the Single Handling Rule: either wrap and return the error (%w), or log it once at the boundary — never both in the same branch.",
+	"GGO004": "Add core.RequirePerm(\"<domain:action>\"), core.RequireAuth(), or core.Public() to the endpoint options (or declare //ggo:auth-inherited when the route group already enforces auth).",
 	"GGO005": "Propagate the ctx parameter (or use context.WithoutCancel(ctx) for intentionally detached work).",
 	"GGO006": "Set an explicit Timeout on the http.Client (e.g. &http.Client{Timeout: 5 * time.Second}).",
 	"GGO007": "Use bounded label values (route template, status class); never raw IDs or URL paths.",
@@ -382,7 +382,7 @@ func isAuthOptionCall(pass *analysis.Pass, call *ast.CallExpr) bool {
 
 var ggo003 = &analysis.Analyzer{
 	Name: "GGO003",
-	Doc:  "reports func init() and package-level *sql.DB / *http.Client / redis client declarations in business modules",
+	Doc:  "reports func init() and package-level *sql.DB / *http.Client / redis client declarations in business modules, including their _test.go files (V-3, 2026-12-13); a // ggo:allow comment on the declaration line exempts sanctioned test stubs",
 	Flags: newFlagSet(map[string]string{
 		"modules-root": DefaultConfig().ModulesRoot,
 	}),
@@ -413,17 +413,41 @@ func statefulDep(t types.Type) (display string, blocked bool) {
 	return "", false
 }
 
+// allowLines records the line numbers of f that carry a ggo:allow exemption
+// comment. It is the sanctioned escape hatch for test-only stubs (e.g.
+// sql.Register drivers in _test.go files); see AGENTS.md V-3.
+func allowLines(pass *analysis.Pass, f *ast.File) map[int]bool {
+	allow := make(map[int]bool)
+	for _, cg := range f.Comments {
+		for _, c := range cg.List {
+			if strings.Contains(c.Text, "ggo:allow") {
+				allow[pass.Fset.Position(c.Pos()).Line] = true
+			}
+		}
+	}
+	return allow
+}
+
 func runGGO003(pass *analysis.Pass) (interface{}, error) {
+	if p := pass.Pkg.Path(); p == "main" || strings.HasSuffix(p, ".test") {
+		// Synthesized test main from a Tests:true load (go list testmain);
+		// not a business module. Real module packages live under modules-root
+		// and are never package main.
+		return nil, nil
+	}
 	if _, _, inModules := moduleOf(pass.Pkg.Path(), flagOr(pass, "modules-root", DefaultConfig().ModulesRoot)); !inModules {
 		return nil, nil
 	}
 	for _, f := range pass.Files {
-		if fileIsTest(pass, f) {
-			continue
-		}
+		// V-3（2026-12-13 裁决）：GGO003 覆盖模块内 _test.go。测试桩的合法
+		// 例外用行注释 ggo:allow 留痕（仅 GGO003 支持该豁免）。
+		allow := allowLines(pass, f)
 		for _, decl := range f.Decls {
 			fd, ok := decl.(*ast.FuncDecl)
 			if ok && fd.Recv == nil && fd.Name.Name == "init" {
+				if allow[pass.Fset.Position(fd.Pos()).Line] || allow[pass.Fset.Position(fd.End()).Line] {
+					continue
+				}
 				pass.Reportf(fd.Pos(), "business modules must not declare func init(): initialization order is implicit and untestable")
 				continue
 			}
@@ -434,6 +458,9 @@ func runGGO003(pass *analysis.Pass) (interface{}, error) {
 			for _, spec := range gd.Specs {
 				vs, ok := spec.(*ast.ValueSpec)
 				if !ok {
+					continue
+				}
+				if allow[pass.Fset.Position(vs.Pos()).Line] || allow[pass.Fset.Position(vs.End()).Line] {
 					continue
 				}
 				for i, name := range vs.Names {

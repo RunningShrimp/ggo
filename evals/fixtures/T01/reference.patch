@@ -1,0 +1,64 @@
+diff --git a/examples/order/contract.go b/examples/order/contract.go
+index f15f6dc..756b161 100644
+--- a/examples/order/contract.go
++++ b/examples/order/contract.go
+@@ -68,3 +68,8 @@ type OrderActionResp struct {
+ 	ID     string `json:"id"`
+ 	Status string `json:"status"`
+ }
++
++// StatsResp 是订单计数聚合视图（evals/fixtures/T01 参考实现）。
++type StatsResp struct {
++	Orders int `json:"orders"`
++}
+diff --git a/examples/order/contract_parity_test.go b/examples/order/contract_parity_test.go
+index b6e3b77..a91439d 100644
+--- a/examples/order/contract_parity_test.go
++++ b/examples/order/contract_parity_test.go
+@@ -75,8 +75,8 @@ func TestContractParity(t *testing.T) {
+ 	}
+ 
+ 	metas := app.Endpoints()
+-	if len(metas) != 5 {
+-		t.Fatalf("order endpoints = %d, want 5", len(metas))
++	if len(metas) != 6 {
++		t.Fatalf("order endpoints = %d, want 6", len(metas))
+ 	}
+ 	for i, m := range metas {
+ 		pathItem, ok := paths[m.Pattern].(map[string]any)
+diff --git a/examples/order/module.go b/examples/order/module.go
+index da41215..25e5402 100644
+--- a/examples/order/module.go
++++ b/examples/order/module.go
+@@ -22,6 +22,12 @@ func (m *OrderModule) Name() string { return "order" }
+ func (m *OrderModule) Routes(r *core.Router) {
+ 	v1 := r.Group("/v1")
+ 
++	core.Get(v1, "/stats", m.stats,
++		core.RequireAuth(),
++		core.Summary("order stats"),
++		core.Description("订单计数聚合：全部订单总数"),
++	)
++
+ 	core.Post(v1, "/orders", m.create,
+ 		core.RequirePerm("order:create"),
+ 		core.StatusCode(201),
+@@ -73,3 +79,7 @@ func (m *OrderModule) cancel(c *core.Context, req *OrderActionReq) (*OrderAction
+ 	p, _ := c.Principal()
+ 	return m.svc.Cancel(p, req)
+ }
++
++func (m *OrderModule) stats(c *core.Context, req *core.Empty) (*StatsResp, error) {
++	return &StatsResp{Orders: m.svc.Count()}, nil
++}
+diff --git a/examples/order/service.go b/examples/order/service.go
+index 633186c..adf287c 100644
+--- a/examples/order/service.go
++++ b/examples/order/service.go
+@@ -115,3 +115,6 @@ func (s *OrderService) owned(p core.Principal, id string) (*Order, error) {
+ 	}
+ 	return o, nil
+ }
++
++// Count 返回订单总数（T01 stats 数据源）。
++func (s *OrderService) Count() int { return s.repo.Len() }

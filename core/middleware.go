@@ -40,7 +40,11 @@ func MaxBodyMiddleware(limit int64) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Body != nil && limit > 0 {
-				r.Body = http.MaxBytesReader(w, r.Body, limit)
+				// 已知长度且不超限的请求体跳过包装：server 按声明长度截断读取，
+				// 超限不可能发生；未知长度（chunked）或声明超限才需要运行期强制。
+				if r.ContentLength < 0 || r.ContentLength > limit {
+					r.Body = http.MaxBytesReader(w, r.Body, limit)
+				}
 			}
 			next.ServeHTTP(w, r)
 		})

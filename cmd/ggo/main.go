@@ -27,6 +27,12 @@ func run(args []string) int {
 	switch args[0] {
 	case "check":
 		return cmdCheck(args[1:])
+	case "map":
+		return cmdMap(args[1:])
+	case "docs":
+		return cmdDocs(args[1:])
+	case "delta":
+		return cmdDelta(args[1:])
 	case "mcp":
 		return cmdMCP(args[1:])
 	case "version":
@@ -129,6 +135,9 @@ func usage() {
 
 Usage:
   ggo check [flags]     run the analyzer gate
+  ggo map [flags]       render a compact route map from a snapshot
+  ggo docs llms [flags] render llms.txt from a snapshot
+  ggo delta [flags]    compare two contract snapshots
   ggo version           print the CLI version
   ggo help              this text
 

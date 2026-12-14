@@ -77,6 +77,7 @@ func main() {
 		core.WithServiceInfo("gGo-RuoYi", "1.0.0"),
 		core.WithResponseEnvelope(false),
 		core.WithAuthVerifier(verifier),
+		core.WithSecuritySchemes(core.SecurityScheme{Name: "ruoyi-jwt", Type: "http", Scheme: "bearer", BearerFormat: "JWT", Description: "登录 /login 获取 token 后调用：请求头 Authorization: Bearer <token>"}),
 		core.WithStrictAuth(false),
 		core.WithErrorMapper(errorMapper),
 		core.WithModules(

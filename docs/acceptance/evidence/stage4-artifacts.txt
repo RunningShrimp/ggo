@@ -1,0 +1,18 @@
+== 源码指纹（验收中段复核 00:53）==
+6c0bd9622bd5bf365a05494d887c37a1d1e59d8a
+ M AGENTS.md
+ M README.md
+ M analyzer/rules.go
+ M analyzer/run.go
+ M cmd/ggo/main.go
+     111
+== 制品 SHA-256 ==
+fd2f08407b6a4031a73f3dacfaf3f45f104d0877f319cac5ecf7fd331f8a3a0d  /tmp/acc-artifacts/ggo-cli
+77bbc42cf5991b008c1b0ce82cab7ae1cfd217b6b79c1c098bb87c4c1f7b66ed  /tmp/acc-artifacts/orderkit
+8bffb633869a24f29e08b4746a35eacf42e0fb4ae9462d76e585fa9cb8f83c12  /tmp/acc-artifacts/ruoyi
+/tmp/acc-artifacts/ggo-cli: go1.27.3
+	path	github.com/ggo-framework/ggo/cmd/ggo
+	mod	github.com/ggo-framework/ggo	v0.0.0-20261210030101-6c0bd9622bd5+dirty	
+	dep	golang.org/x/mod	v0.43.0	h1:MFuq5J6s35W9D3IjkwyWc9vHh0nENOrt5K8Iof4ofmg=
+	dep	golang.org/x/sync	v0.25.0	h1:dJnifr0nMV8/SBnBvdo4eSGGnrc3O4FFx6IqvtLcmRs=
+	dep	golang.org/x/tools	v0.53.0	h1:T3bIVp3zjHG9/aEiFk6BXxFh5/Vcbk7JA5hRq1cG8IU=

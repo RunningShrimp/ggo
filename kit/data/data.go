@@ -39,7 +39,11 @@ type TxConfig struct {
 }
 
 // NewTxManager 构造期校验 DB 非空。
-func NewTxManager(cfg TxConfig) (TxManager, error) {
+func NewTxManager(opts ...TxManagerOption) (TxManager, error) {
+	var cfg TxConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
 	if cfg.DB == nil {
 		return nil, fmt.Errorf("data: TxConfig.DB is required")
 	}
@@ -85,8 +89,17 @@ func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(ctx context.Context
 	if err != nil {
 		return fmt.Errorf("data: begin tx: %w", err)
 	}
+	// 事务创建者负责清理（P5-01）：panic 时先回滚归还连接，再按原值上抛给
+	// Recover 边界（design/02 §5.1），不依赖调用方取消触发回滚。
+	defer func() {
+		if r := recover(); r != nil {
+			// 回滚失败不能吞掉原 panic：仍按原值上抛，回滚错误让给上层边界。
+			_ = withTimeout(ctx, m.timeout, tx.Rollback)
+			panic(r)
+		}
+	}()
 	txCtx := sqltx.NewContext(ctx, tx)
-	if err := runSafe(txCtx, fn); err != nil {
+	if err := fn(txCtx); err != nil {
 		if rbErr := withTimeout(ctx, m.timeout, tx.Rollback); rbErr != nil {
 			err = errors.Join(err, fmt.Errorf("data: rollback: %w", rbErr))
 		}
@@ -96,17 +109,6 @@ func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(ctx context.Context
 		return fmt.Errorf("data: commit: %w", err)
 	}
 	return nil
-}
-
-// runSafe 执行 fn；panic 先回滚再上抛（panic 回滚后继续上抛给 Recover 边界）。
-func runSafe(ctx context.Context, fn func(context.Context) error) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("data: panic in tx: %v", r)
-			panic(r) // 上抛，事务已由调用方回滚
-		}
-	}()
-	return fn(ctx)
 }
 
 func withTimeout(ctx context.Context, d time.Duration, op func() error) error {
@@ -142,7 +144,11 @@ type DBBundle struct {
 }
 
 // NewDB 构造期校验连接池参数非零且合理（防打满数据库连接与云上僵尸连接）。
-func NewDB(cfg DBConfig) (*DBBundle, error) {
+func NewDB(opts ...DBOption) (*DBBundle, error) {
+	var cfg DBConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
 	switch {
 	case cfg.Driver == "":
 		return nil, fmt.Errorf("data: Driver is required")

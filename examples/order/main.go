@@ -54,6 +54,7 @@ func buildApp() (*core.App, error) {
 		core.WithServiceInfo("order-example", "0.1.0"),
 		core.WithLogger(logger),
 		core.WithAuthVerifier(demoVerifier{}),
+		core.WithSecuritySchemes(core.SecurityScheme{Name: "demo-user", Type: "apiKey", In: "header", ParamName: "X-Demo-User", Description: "演示鉴权：请求头 X-Demo-User 携带主体，X-Demo-Perms 携带逗号分隔权限列表"}),
 		core.WithModules(NewOrderModule(NewOrderService(repo))),
 	)
 }

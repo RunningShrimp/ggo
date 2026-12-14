@@ -220,6 +220,9 @@ func (r *Registry) RenderMetrics() string {
 
 // promLabels 把标签名+值还原为 {n1="v1",...} 形式。
 func promLabels(names []string, key string) string {
+	if key == "" {
+		return "{}"
+	}
 	vals := strings.Split(key, "\x00")
 	var b strings.Builder
 	b.WriteByte('{')

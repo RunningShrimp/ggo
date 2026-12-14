@@ -1,0 +1,105 @@
+{
+  "meta": {
+    "synthetic": true,
+    "purpose": "P6-01 D 行为等价回放的冻结期望表：gGo 侧与合成外部框架样本替身逐字对照",
+    "note": "SYNTHETIC — 外部真实迁移样本未获授权前仅冻结本地契约；不得据此认定已验证外部框架",
+    "allowed_mapping_deltas": []
+  },
+  "scenarios": [
+    {
+      "name": "success",
+      "steps": [
+        {
+          "method": "POST", "path": "/v1/orders",
+          "subject": "alice", "perms": ["order:create", "order:cancel"],
+          "body": {"sku": "sku-book", "quantity": 2},
+          "capture": "id",
+          "expect": {"status": 201, "code": ""}
+        }
+      ],
+      "effect": {"orders": 1, "last_status": "pending"}
+    },
+    {
+      "name": "anonymous",
+      "steps": [
+        {
+          "method": "POST", "path": "/v1/orders",
+          "subject": "", "perms": [],
+          "body": {"sku": "sku-book", "quantity": 1},
+          "expect": {"status": 401, "code": "UNAUTHENTICATED"}
+        }
+      ],
+      "effect": {"orders": 0, "last_status": ""}
+    },
+    {
+      "name": "missing-perm",
+      "steps": [
+        {
+          "method": "POST", "path": "/v1/orders",
+          "subject": "bob", "perms": [],
+          "body": {"sku": "sku-book", "quantity": 1},
+          "expect": {"status": 403, "code": "FORBIDDEN"}
+        }
+      ],
+      "effect": {"orders": 0, "last_status": ""}
+    },
+    {
+      "name": "not-owner",
+      "steps": [
+        {
+          "method": "POST", "path": "/v1/orders",
+          "subject": "alice", "perms": ["order:create", "order:cancel"],
+          "body": {"sku": "sku-book", "quantity": 1},
+          "capture": "id",
+          "expect": {"status": 201, "code": ""}
+        },
+        {
+          "method": "GET", "path": "/v1/orders/{id}",
+          "subject": "bob", "perms": ["order:create", "order:cancel"],
+          "expect": {"status": 403, "code": "ORDER_NOT_OWNED"}
+        },
+        {
+          "method": "POST", "path": "/v1/orders/{id}/cancel",
+          "subject": "bob", "perms": ["order:create", "order:cancel"],
+          "expect": {"status": 403, "code": "ORDER_NOT_OWNED"}
+        }
+      ],
+      "effect": {"orders": 1, "last_status": "pending"}
+    },
+    {
+      "name": "invalid-param",
+      "steps": [
+        {
+          "method": "POST", "path": "/v1/orders",
+          "subject": "alice", "perms": ["order:create"],
+          "body": {"sku": "sku-book", "quantity": 0},
+          "expect": {"status": 400, "code": "INVALID_ARGUMENT"}
+        }
+      ],
+      "effect": {"orders": 0, "last_status": ""}
+    },
+    {
+      "name": "cancel",
+      "steps": [
+        {
+          "method": "POST", "path": "/v1/orders",
+          "subject": "alice", "perms": ["order:create", "order:cancel"],
+          "body": {"sku": "sku-book", "quantity": 1},
+          "capture": "id",
+          "expect": {"status": 201, "code": ""}
+        },
+        {
+          "method": "POST", "path": "/v1/orders/{id}/cancel",
+          "subject": "alice", "perms": ["order:create", "order:cancel"],
+          "expect": {"status": 200, "code": ""}
+        },
+        {
+          "method": "POST", "path": "/v1/orders/{id}/cancel",
+          "subject": "alice", "perms": ["order:create", "order:cancel"],
+          "expect": {"status": 409, "code": "ORDER_STATE_INVALID"}
+        }
+      ],
+      "effect": {"orders": 1, "last_status": "cancelled"}
+    }
+  ]
+}

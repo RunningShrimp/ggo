@@ -378,12 +378,12 @@ func (s *AuthService) logout(c *core.Context, req *struct{}) (*R, error) { retur
 
 // newJWTVerifier 组装 kit/auth 校验器（claims→Principal：roles/perms 声明）。
 func (s *AuthService) newJWTVerifier() (*auth.JWTVerifier, error) {
-	return auth.NewJWTVerifier(auth.JWTConfig{
-		Algorithms: []string{"HS256"},
-		HMACSecret: s.secret,
-		Issuer:     s.issuer,
-		Audience:   s.audience,
-	})
+	return auth.NewJWTVerifier(
+		auth.WithAlgorithms("HS256"),
+		auth.WithHMACSecret(s.secret),
+		auth.WithIssuer(s.issuer),
+		auth.WithAudience(s.audience),
+	)
 }
 
 // userName 取当前主体名（Principal 由 kit/auth JWTVerifier 注入）。

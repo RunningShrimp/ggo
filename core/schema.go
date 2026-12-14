@@ -116,8 +116,55 @@ func decorateSchema(validateTag string, s map[string]any) {
 	}
 }
 
+// SecurityScheme 是应用显式声明的安全方案：文档只描述装配方真实使用的凭证来源，
+// 绝不从 AuthPolicy 猜测类型（docs/roadmap-2027.md 决策 2-B）。
+type SecurityScheme struct {
+	Name         string // components.securitySchemes 键名，同时用于 security 要求对象
+	Type         string // apiKey | http | oauth2 | openIdConnect
+	Description  string // 可选；写明真实凭证位置
+	In           string // apiKey 必填：header | query | cookie
+	ParamName    string // apiKey 必填：携带凭证的参数名（通常是请求头名）
+	Scheme       string // http 必填：basic | bearer | digest 等
+	BearerFormat string // http 可选：如 JWT
+}
+
+// validateSecuritySchemes 在装配期拒绝非法定义：坏方案让 NewApp 直接失败，
+// 而不是等 /docs/openapi.json 请求时才暴露。
+func validateSecuritySchemes(schemes []SecurityScheme) error {
+	seen := map[string]bool{}
+	for _, s := range schemes {
+		if s.Name == "" {
+			return fmt.Errorf("core: security scheme requires a name")
+		}
+		if seen[s.Name] {
+			return fmt.Errorf("core: duplicate security scheme name %q", s.Name)
+		}
+		seen[s.Name] = true
+		switch s.Type {
+		case "apiKey":
+			switch s.In {
+			case "header", "query", "cookie":
+			default:
+				return fmt.Errorf("core: security scheme %q: apiKey requires In of header, query or cookie", s.Name)
+			}
+			if s.ParamName == "" {
+				return fmt.Errorf("core: security scheme %q: apiKey requires ParamName", s.Name)
+			}
+		case "http":
+			if s.Scheme == "" {
+				return fmt.Errorf("core: security scheme %q: http requires Scheme", s.Name)
+			}
+		case "oauth2", "openIdConnect":
+			// 合法类型；文档层不输出额外字段
+		default:
+			return fmt.Errorf("core: security scheme %q: unsupported type %q (apiKey, http, oauth2, openIdConnect)", s.Name, s.Type)
+		}
+	}
+	return nil
+}
+
 // openAPIDocument 汇总全部端点为 OpenAPI 3.1 文档（/docs/openapi.json 输出）。
-func openAPIDocument(eps []*endpoint, title, version, addr string) map[string]any {
+func openAPIDocument(eps []*endpoint, schemes []SecurityScheme, title, version, addr string) (map[string]any, error) {
 	paths := map[string]any{}
 	for _, e := range eps {
 		path, method := e.meta.Pattern, strings.ToLower(e.meta.Method)
@@ -140,7 +187,22 @@ func openAPIDocument(eps []*endpoint, title, version, addr string) map[string]an
 		case "public":
 			op["security"] = []any{}
 		default:
-			op["security"] = []any{map[string]any{}}
+			// 受保护端点（require_auth/require_perm/unset——unset 运行期同样被鉴权门拦下）
+			// 必须如实声明凭证来源；装配方未声明时拒绝生成（docs/roadmap-2027.md 决策 2-B）。
+			switch len(schemes) {
+			case 0:
+				return nil, fmt.Errorf("openapi: protected endpoint %s %s has no declared security scheme (declare via core.WithSecuritySchemes)", e.meta.Method, e.meta.Pattern)
+			case 1:
+				req := []any{}
+				if e.meta.AuthPolicy == "require_perm" {
+					for _, p := range e.meta.RequiredPerms {
+						req = append(req, p)
+					}
+				}
+				op["security"] = []any{map[string]any{schemes[0].Name: req}}
+			default:
+				return nil, fmt.Errorf("openapi: %d security schemes declared; cannot decide which one protects %s %s", len(schemes), e.meta.Method, e.meta.Pattern)
+			}
 		}
 		if e.plan != nil && e.plan.reqSchema != nil {
 			if props, ok := e.plan.reqSchema["properties"].(map[string]any); ok && len(props) > 0 {
@@ -206,7 +268,28 @@ func openAPIDocument(eps []*endpoint, title, version, addr string) map[string]an
 		},
 		"paths": paths,
 	}
-	return doc
+	if len(schemes) > 0 {
+		ss := map[string]any{}
+		for _, s := range schemes {
+			entry := map[string]any{"type": s.Type}
+			if s.Description != "" {
+				entry["description"] = s.Description
+			}
+			switch s.Type {
+			case "apiKey":
+				entry["name"] = s.ParamName
+				entry["in"] = s.In
+			case "http":
+				entry["scheme"] = s.Scheme
+				if s.BearerFormat != "" {
+					entry["bearerFormat"] = s.BearerFormat
+				}
+			}
+			ss[s.Name] = entry
+		}
+		doc["components"] = map[string]any{"securitySchemes": ss}
+	}
+	return doc, nil
 }
 
 // splitPattern 把 "POST /v1/orders/{id}" 拆为 method 与路径部分。

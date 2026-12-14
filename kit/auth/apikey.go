@@ -40,7 +40,11 @@ type APIKeyVerifier struct {
 }
 
 // NewAPIKeyVerifier 构造期校验：至少一把密钥、摘要合法。
-func NewAPIKeyVerifier(cfg APIKeyConfig) (*APIKeyVerifier, error) {
+func NewAPIKeyVerifier(opts ...APIKeyOption) (*APIKeyVerifier, error) {
+	var cfg APIKeyConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
 	v := &APIKeyVerifier{
 		header:   orDefault(cfg.Header, "X-API-Key"),
 		byPrefix: make(map[string][]keyEntry),

@@ -28,14 +28,14 @@ func openDB(path string) (*data.DBBundle, error) {
 	if !strings.Contains(path, "?") {
 		path = "file:" + path + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)"
 	}
-	bundle, err := data.NewDB(data.DBConfig{
-		Driver:          "sqlite",
-		DSN:             path,
-		MaxOpenConns:    8,
-		MaxIdleConns:    4,
-		ConnMaxLifetime: 30 * 60 * 1e9, // 30m
-		ConnMaxIdleTime: 5 * 60 * 1e9,  // 5m
-	})
+	bundle, err := data.NewDB(
+		data.WithDriver("sqlite"),
+		data.WithDSN(path),
+		data.WithMaxOpenConns(8),
+		data.WithMaxIdleConns(4),
+		data.WithConnMaxLifetime(30*60*1e9), // 30m
+		data.WithConnMaxIdleTime(5*60*1e9),  // 5m
+	)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: open db: %w", err)
 	}

@@ -1,0 +1,28 @@
+== go build ./...
+BUILD-OK
+== go vet ./...
+VET-OK
+== gofmt
+FMT-CLEAN
+== go test -race -count=1 ./...
+ok  	github.com/ggo-framework/ggo/analyzer	14.398s
+ok  	github.com/ggo-framework/ggo/cmd/ggo	15.188s
+ok  	github.com/ggo-framework/ggo/cmd/ggo/mcp	6.828s
+ok  	github.com/ggo-framework/ggo/core	1.551s
+ok  	github.com/ggo-framework/ggo/examples/apimigration	1.390s
+ok  	github.com/ggo-framework/ggo/examples/migration	1.387s
+?   	github.com/ggo-framework/ggo/examples/migration/legacy	[no test files]
+ok  	github.com/ggo-framework/ggo/examples/order	1.651s
+ok  	github.com/ggo-framework/ggo/examples/orderkit	1.520s
+ok  	github.com/ggo-framework/ggo/examples/ruoyi	24.992s
+ok  	github.com/ggo-framework/ggo/kit/auth	1.678s
+ok  	github.com/ggo-framework/ggo/kit/config	1.350s
+ok  	github.com/ggo-framework/ggo/kit/data	1.343s
+?   	github.com/ggo-framework/ggo/kit/data/sqltx	[no test files]
+ok  	github.com/ggo-framework/ggo/kit/jobs	1.471s
+ok  	github.com/ggo-framework/ggo/kit/obs	3.350s
+ok  	github.com/ggo-framework/ggo/kit/resilience	1.455s
+ok  	github.com/ggo-framework/ggo/testkit	1.331s
+TEST-RC=0
+== audit
+passed= True total= 0

@@ -64,7 +64,11 @@ type CircuitBreaker struct {
 }
 
 // NewCircuitBreaker 构造期校验：阈值/冷却/探测上限必须为正。
-func NewCircuitBreaker(cfg BreakerConfig) (*CircuitBreaker, error) {
+func NewCircuitBreaker(opts ...BreakerOption) (*CircuitBreaker, error) {
+	var cfg BreakerConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
 	if cfg.FailureThreshold < 1 {
 		return nil, fmt.Errorf("resilience: breaker %q FailureThreshold must be >= 1, got %d", cfg.Name, cfg.FailureThreshold)
 	}

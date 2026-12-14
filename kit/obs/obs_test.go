@@ -14,14 +14,14 @@ import (
 )
 
 func TestNewLoggerRequiresService(t *testing.T) {
-	if _, err := NewLogger(ObsConfig{}); err == nil {
+	if _, err := NewLogger(); err == nil {
 		t.Fatal("missing ServiceName must fail")
 	}
 }
 
 func TestLoggerRedactsSensitiveKeys(t *testing.T) {
 	var buf bytes.Buffer
-	log, err := NewLogger(ObsConfig{ServiceName: "svc", Env: "prod", Writer: &buf})
+	log, err := NewLogger(WithServiceName("svc"), WithEnv("prod"), WithWriter(&buf))
 	if err != nil {
 		t.Fatalf("NewLogger: %v", err)
 	}
@@ -44,7 +44,7 @@ func TestLoggerRedactsSensitiveKeys(t *testing.T) {
 
 func TestLoggerInjectsTraceIDs(t *testing.T) {
 	var buf bytes.Buffer
-	log, _ := NewLogger(ObsConfig{ServiceName: "svc", Writer: &buf})
+	log, _ := NewLogger(WithServiceName("svc"), WithWriter(&buf))
 	ctx, span := StartSpan(context.Background(), "op")
 	log.InfoContext(ctx, "working", "k", "v")
 	var entry map[string]any
@@ -120,11 +120,11 @@ func TestAdminServerEndpoints(t *testing.T) {
 	reg.Gauge("ggo_test_gauge", "test gauge", "route").Set(3, "/r")
 	reg.Histogram("ggo_test_seconds", "test hist", []float64{0.1, 1}, "method", "route").Observe(0.5, "GET", "/r")
 
-	admin, err := NewAdminServer(AdminConfig{
-		Addr:     "127.0.0.1:0",
-		Checkers: map[string]core.HealthChecker{"ok": okChecker{}, "slow": slowChecker{}},
-		Registry: reg,
-	})
+	admin, err := NewAdminServer(
+		WithAddr("127.0.0.1:0"),
+		WithCheckers(map[string]core.HealthChecker{"ok": okChecker{}, "slow": slowChecker{}}),
+		WithRegistry(reg),
+	)
 	if err != nil {
 		t.Fatalf("NewAdminServer: %v", err)
 	}

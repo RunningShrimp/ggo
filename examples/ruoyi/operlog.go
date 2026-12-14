@@ -28,7 +28,7 @@ type operLogQueue struct {
 
 // newOperLogQueue 构造 Worker 并注册落库 handler。
 func newOperLogQueue(db *sql.DB) (*operLogQueue, error) {
-	w, err := jobs.NewWorker(jobs.WorkerConfig{Concurrency: 2, QueueSize: 256})
+	w, err := jobs.NewWorker(jobs.WithConcurrency(2), jobs.WithQueueSize(256))
 	if err != nil {
 		return nil, err
 	}

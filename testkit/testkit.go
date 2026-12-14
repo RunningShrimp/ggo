@@ -126,6 +126,8 @@ func NewAppWithOptions(t testing.TB, opts ...core.Option) *TestApp {
 	base := []core.Option{
 		core.WithLogger(slog.New(logs)),
 		core.WithAuthVerifier(TestAuthVerifier{}),
+		// 测试身份声明为真实凭证来源：testkit 装配的 app 其 /docs/openapi.json 才能如实生成。
+		core.WithSecuritySchemes(core.SecurityScheme{Name: "ggo-test-identity", Type: "apiKey", In: "header", ParamName: TestSubjectHeader, Description: "testkit 测试身份：请求头 X-GGo-Test-Subject 携带主体，X-GGo-Test-Perms 携带逗号分隔权限（仅测试环境）"}),
 	}
 	app, err := core.NewApp(append(base, opts...)...)
 	if err != nil {

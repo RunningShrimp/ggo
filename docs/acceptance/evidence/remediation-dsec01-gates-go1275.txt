@@ -1,0 +1,37 @@
+=== D-SEC-01 remediation re-gate 2026-12-14 09:05:11 ===
+go version go1.27.5 darwin/arm64
+/Users/rs/.gvm/gos/go1.27.5
+--- build ---
+BUILD-OK
+--- vet ---
+VET-OK
+FMT-CLEAN
+--- test -race -count=1 ---
+ok  	github.com/ggo-framework/ggo/analyzer	23.328s
+ok  	github.com/ggo-framework/ggo/cmd/ggo	24.556s
+ok  	github.com/ggo-framework/ggo/cmd/ggo/mcp	10.791s
+ok  	github.com/ggo-framework/ggo/core	1.551s
+ok  	github.com/ggo-framework/ggo/examples/apimigration	1.399s
+ok  	github.com/ggo-framework/ggo/examples/migration	1.377s
+?   	github.com/ggo-framework/ggo/examples/migration/legacy	[no test files]
+ok  	github.com/ggo-framework/ggo/examples/order	1.720s
+ok  	github.com/ggo-framework/ggo/examples/orderkit	1.616s
+ok  	github.com/ggo-framework/ggo/examples/ruoyi	26.623s
+ok  	github.com/ggo-framework/ggo/kit/auth	1.660s
+ok  	github.com/ggo-framework/ggo/kit/config	1.431s
+ok  	github.com/ggo-framework/ggo/kit/data	1.425s
+?   	github.com/ggo-framework/ggo/kit/data/sqltx	[no test files]
+ok  	github.com/ggo-framework/ggo/kit/jobs	1.533s
+ok  	github.com/ggo-framework/ggo/kit/obs	3.434s
+ok  	github.com/ggo-framework/ggo/kit/resilience	1.501s
+ok  	github.com/ggo-framework/ggo/testkit	1.358s
+TEST-RC=0
+--- audit ---
+AUDIT-RC=0
+audit passed= True total= 0
+--- dep checks ---
+DEP1-OK
+DEP2-OK
+DEP3-OK
+--- ci.yml go-version lines ---
+17:          go-version: "1.27"

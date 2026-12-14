@@ -1,0 +1,284 @@
+{
+  "components": {
+    "securitySchemes": {
+      "demo-user": {
+        "description": "演示鉴权：请求头 X-Demo-User 携带主体，X-Demo-Perms 携带逗号分隔权限列表",
+        "in": "header",
+        "name": "X-Demo-User",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "description": "gGo service 127.0.0.1:8080 — generated from route registrations.",
+    "title": "order-example",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/v1/orders": {
+      "get": {
+        "description": "列出当前主体的订单；支持 ?status= 过滤",
+        "operationId": "get__v1_orders",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "properties": {
+                          "amount_yen": {
+                            "type": "integer"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "quantity": {
+                            "type": "integer"
+                          },
+                          "sku": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "security": [
+          {
+            "demo-user": []
+          }
+        ],
+        "summary": "list orders"
+      },
+      "post": {
+        "description": "创建订单：按价目表计价，初始状态 pending",
+        "operationId": "post__v1_orders",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "quantity": {
+                    "maximum": 1000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "sku": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "sku",
+                  "quantity"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "amount_yen": {
+                      "type": "integer"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "type": "integer"
+                    },
+                    "sku": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "security": [
+          {
+            "demo-user": [
+              "order:create"
+            ]
+          }
+        ],
+        "summary": "create order"
+      }
+    },
+    "/v1/orders/{id}": {
+      "get": {
+        "operationId": "get__v1_orders_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "amount_yen": {
+                      "type": "integer"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "type": "integer"
+                    },
+                    "sku": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "security": [
+          {
+            "demo-user": []
+          }
+        ],
+        "summary": "get order"
+      }
+    },
+    "/v1/orders/{id}/cancel": {
+      "post": {
+        "description": "pending → cancelled；其余状态返回 409 ORDER_STATE_INVALID",
+        "operationId": "post__v1_orders_id_cancel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "security": [
+          {
+            "demo-user": [
+              "order:cancel"
+            ]
+          }
+        ],
+        "summary": "cancel order"
+      }
+    },
+    "/v1/orders/{id}/pay": {
+      "post": {
+        "description": "pending → paid；其余状态返回 409 ORDER_STATE_INVALID",
+        "operationId": "post__v1_orders_id_pay",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "security": [
+          {
+            "demo-user": [
+              "order:pay"
+            ]
+          }
+        ],
+        "summary": "pay order"
+      }
+    }
+  }
+}

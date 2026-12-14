@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# verify_release.sh — local pre-release verification (P5-13, roadmap-phase-5.md "A 外部可安装").
+#
+# Usage: bash scripts/verify_release.sh <TAG> [--root DIR] [--skip-install]
+#
+# Checks, per docs/roadmap-phase-5.md:118:
+#   toolchain go >= 1.26.0;
+#   git tag <TAG> exists (tagging itself requires release authorization, see X-01);
+#   git show <TAG>:LICENSE          non-empty and Apache-2.0;
+#   git show <TAG>:CONTRIBUTING.md  non-empty;
+#   git show <TAG>:CHANGELOG.md     non-empty and its first version heading equals <TAG>;
+#   third-party notice file covers every direct dependency in <TAG>:go.mod;
+#   CLI version constant in <TAG>:cmd/ggo/main.go matches <TAG>;
+#   GOWORK=off go mod download -json github.com/ggo-framework/ggo@<TAG>.
+#
+# Exit codes: 0 pass; 1 release assets missing; 2 version or toolchain mismatch.
+set -u
+
+TAG=""
+ROOT=""
+SKIP_INSTALL=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --root) ROOT="$2"; shift 2 ;;
+    --skip-install) SKIP_INSTALL=1; shift ;;
+    *)
+      if [ -z "$TAG" ]; then TAG="$1"; shift;
+      else echo "usage: verify_release.sh <TAG> [--root DIR] [--skip-install]" >&2; exit 2; fi ;;
+  esac
+done
+if [ -z "$TAG" ]; then
+  echo "usage: verify_release.sh <TAG> [--root DIR] [--skip-install]" >&2
+  exit 2
+fi
+if [ -z "$ROOT" ]; then
+  SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+  ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
+fi
+
+MODULE=github.com/ggo-framework/ggo
+missing=0
+mismatch=0
+HAS_TAG=0
+
+ok()       { echo "[OK] $*"; }
+note()     { echo "[NOTE] $*"; }
+missing_() { echo "[MISSING] $*"; missing=$((missing+1)); }
+mismatch_(){ echo "[MISMATCH] $*"; mismatch=$((mismatch+1)); }
+pending()  { echo "[PENDING-PUBLISH] $*"; missing=$((missing+1)); }
+
+# --- toolchain gate (missing toolchain is a hard stop) ---
+if ! command -v go >/dev/null 2>&1; then
+  echo "[TOOLCHAIN] go not found in PATH" >&2
+  echo "RESULT: FAIL (toolchain missing)"
+  exit 2
+fi
+GOVER=$(go version | awk '{print $3}')
+GOVER=${GOVER#go}
+GO_MAJOR=${GOVER%%.*}
+GO_REST=${GOVER#*.}
+GO_MINOR=${GO_REST%%.*}
+if [ "$GO_MAJOR" -gt 1 ] || { [ "$GO_MAJOR" -eq 1 ] && [ "$GO_MINOR" -ge 26 ]; }; then
+  ok "toolchain go$GOVER >= 1.26.0"
+else
+  echo "[TOOLCHAIN] go$GOVER < 1.26.0 (release requires >= 1.26.0)" >&2
+  echo "RESULT: FAIL (toolchain too old)"
+  exit 2
+fi
+note "Go 1.26 and 1.27 dual-toolchain runs with GOTOOLCHAIN=local are verified separately in X-01; this machine has go$GOVER only"
+
+# --- tag gate ---
+if git -C "$ROOT" rev-parse -q --verify "refs/tags/$TAG" >/dev/null 2>&1; then
+  HAS_TAG=1
+  ok "tag $TAG exists"
+else
+  TOTAL_TAGS=$(git -C "$ROOT" tag | wc -l | tr -d " ")
+  missing_ "tag $TAG not found (repository has $TOTAL_TAGS tags; tagging requires release authorization, see X-01)"
+fi
+
+git_file() { # git_file <path> -> content on stdout, empty on failure
+  git -C "$ROOT" show "$TAG:$1" 2>/dev/null || true
+}
+
+# --- release assets (ownership) ---
+if [ "$HAS_TAG" -eq 1 ]; then
+  LICENSE=$(git_file LICENSE)
+  if [ -n "$LICENSE" ] && printf "%s" "$LICENSE" | grep -q "Apache License" && printf "%s" "$LICENSE" | grep -q "Version 2.0"; then
+    ok "LICENSE at tag is Apache-2.0"
+  else
+    missing_ "LICENSE at tag absent or not Apache-2.0 (adjudicated license: Apache-2.0)"
+  fi
+  CONTRIB=$(git_file CONTRIBUTING.md)
+  if [ -n "$CONTRIB" ]; then ok "CONTRIBUTING.md at tag non-empty"; else missing_ "CONTRIBUTING.md at tag absent or empty"; fi
+  CHANGELOG=$(git_file CHANGELOG.md)
+  if [ -z "$CHANGELOG" ]; then
+    missing_ "CHANGELOG.md at tag absent or empty"
+  else
+    VER_HEADING=$(printf "%s\n" "$CHANGELOG" | grep -E "^#{1,3} +v?[0-9]+\.[0-9]+\.[0-9]+" | head -1)
+    if [ -z "$VER_HEADING" ]; then
+      mismatch_ "CHANGELOG.md has no version heading (expected one matching $TAG)"
+    else
+      HEAD_VER=$(printf "%s" "$VER_HEADING" | awk '{print $2}')
+      HEAD_VER=${HEAD_VER#v}
+      EXPECT_VER=${TAG#v}
+      if [ "$HEAD_VER" = "$EXPECT_VER" ]; then
+        ok "CHANGELOG.md first version $HEAD_VER matches tag"
+      else
+        mismatch_ "CHANGELOG.md first version $HEAD_VER does not match tag $TAG"
+      fi
+    fi
+  fi
+else
+  missing_ "LICENSE unverifiable without tag $TAG (adjudicated license: Apache-2.0)"
+  missing_ "CONTRIBUTING.md unverifiable without tag $TAG"
+  missing_ "CHANGELOG.md unverifiable without tag $TAG"
+fi
+
+# --- third-party notices vs direct dependencies ---
+if [ "$HAS_TAG" -eq 1 ]; then
+  NOTICE=$(git_file NOTICE.md)
+  if [ -z "$NOTICE" ]; then NOTICE=$(git_file THIRD_PARTY.md); fi
+  if [ -z "$NOTICE" ]; then
+    missing_ "third-party notice file (NOTICE.md or THIRD_PARTY.md) absent at tag"
+  else
+    DEPS=$(git_file go.mod | sed -n "/^require (/,/^)/p" | grep -v "indirect" | grep -oE "[a-zA-Z0-9._/-]+ +v[0-9][^ ]*" | awk '{print $1}')
+    if [ -z "$DEPS" ]; then
+      ok "no direct third-party dependencies to declare"
+    else
+      for d in $DEPS; do
+        if printf "%s" "$NOTICE" | grep -q "$d"; then
+          ok "third-party notice covers $d"
+        else
+          missing_ "third-party notice does not cover direct dependency $d"
+        fi
+      done
+    fi
+  fi
+else
+  missing_ "third-party notice unverifiable without tag $TAG"
+fi
+
+# --- CLI version constant matches tag ---
+if [ "$HAS_TAG" -eq 1 ]; then
+  CLI_VER=$(git_file cmd/ggo/main.go | grep -E '^const version = ' | head -1 | awk -F'"' '{print $2}')
+  if [ -z "$CLI_VER" ]; then
+    mismatch_ "CLI version constant not found in cmd/ggo/main.go at tag"
+  elif [ "$CLI_VER" = "${TAG#v}" ]; then
+    ok "CLI version $CLI_VER matches tag"
+  else
+    mismatch_ "CLI version $CLI_VER does not match tag $TAG"
+  fi
+else
+  missing_ "CLI version match unverifiable without tag $TAG"
+fi
+
+# --- clean module download (publish-dependent) ---
+if [ "$SKIP_INSTALL" -eq 1 ]; then
+  note "clean module download skipped (--skip-install)"
+elif [ "$HAS_TAG" -eq 0 ]; then
+  pending "clean module download skipped: tag $TAG does not exist locally"
+else
+  if (cd "$ROOT" && GOWORK=off go mod download -json "$MODULE@$TAG" >/dev/null 2>&1); then
+    ok "clean module download $MODULE@$TAG"
+  else
+    pending "module $MODULE@$TAG not downloadable (tag not published; actual publish is X-01)"
+  fi
+fi
+
+if [ "$mismatch" -gt 0 ]; then RC=2; elif [ "$missing" -gt 0 ]; then RC=1; else RC=0; fi
+if [ "$RC" -eq 0 ]; then echo "RESULT: PASS (missing=$missing mismatch=$mismatch)"; else echo "RESULT: FAIL (missing=$missing mismatch=$mismatch)"; fi
+exit "$RC"

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"testing"
 	"time"
 
@@ -14,19 +15,19 @@ import (
 func TestNewDBValidation(t *testing.T) {
 	cases := []struct {
 		name string
-		cfg  data.DBConfig
+		opts []data.DBOption
 		want string
 	}{
-		{"no driver", data.DBConfig{DSN: "x", MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Hour, ConnMaxIdleTime: time.Hour}, "Driver is required"},
-		{"no dsn", data.DBConfig{Driver: "sqlite", MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Hour, ConnMaxIdleTime: time.Hour}, "DSN is required"},
-		{"zero open", data.DBConfig{Driver: "sqlite", DSN: "x", MaxOpenConns: 0, MaxIdleConns: 1, ConnMaxLifetime: time.Hour, ConnMaxIdleTime: time.Hour}, "MaxOpenConns must be > 0"},
-		{"zero idle", data.DBConfig{Driver: "sqlite", DSN: "x", MaxOpenConns: 2, MaxIdleConns: 0, ConnMaxLifetime: time.Hour, ConnMaxIdleTime: time.Hour}, "MaxIdleConns must be > 0"},
-		{"idle over open", data.DBConfig{Driver: "sqlite", DSN: "x", MaxOpenConns: 2, MaxIdleConns: 5, ConnMaxLifetime: time.Hour, ConnMaxIdleTime: time.Hour}, "must be <= MaxOpenConns"},
-		{"zero lifetime", data.DBConfig{Driver: "sqlite", DSN: "x", MaxOpenConns: 2, MaxIdleConns: 1, ConnMaxIdleTime: time.Hour}, "ConnMaxLifetime"},
+		{"no driver", []data.DBOption{data.WithDSN("x"), data.WithMaxOpenConns(1), data.WithMaxIdleConns(1), data.WithConnMaxLifetime(time.Hour), data.WithConnMaxIdleTime(time.Hour)}, "Driver is required"},
+		{"no dsn", []data.DBOption{data.WithDriver("sqlite"), data.WithMaxOpenConns(1), data.WithMaxIdleConns(1), data.WithConnMaxLifetime(time.Hour), data.WithConnMaxIdleTime(time.Hour)}, "DSN is required"},
+		{"zero open", []data.DBOption{data.WithDriver("sqlite"), data.WithDSN("x"), data.WithMaxOpenConns(0), data.WithMaxIdleConns(1), data.WithConnMaxLifetime(time.Hour), data.WithConnMaxIdleTime(time.Hour)}, "MaxOpenConns must be > 0"},
+		{"zero idle", []data.DBOption{data.WithDriver("sqlite"), data.WithDSN("x"), data.WithMaxOpenConns(2), data.WithMaxIdleConns(0), data.WithConnMaxLifetime(time.Hour), data.WithConnMaxIdleTime(time.Hour)}, "MaxIdleConns must be > 0"},
+		{"idle over open", []data.DBOption{data.WithDriver("sqlite"), data.WithDSN("x"), data.WithMaxOpenConns(2), data.WithMaxIdleConns(5), data.WithConnMaxLifetime(time.Hour), data.WithConnMaxIdleTime(time.Hour)}, "must be <= MaxOpenConns"},
+		{"zero lifetime", []data.DBOption{data.WithDriver("sqlite"), data.WithDSN("x"), data.WithMaxOpenConns(2), data.WithMaxIdleConns(1), data.WithConnMaxIdleTime(time.Hour)}, "ConnMaxLifetime"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := data.NewDB(tc.cfg)
+			_, err := data.NewDB(tc.opts...)
 			if err == nil || !contains(err.Error(), tc.want) {
 				t.Fatalf("want error containing %q, got %v", tc.want, err)
 			}
@@ -46,7 +47,7 @@ func contains(s, sub string) bool {
 }
 
 func TestNewTxManagerRequiresDB(t *testing.T) {
-	if _, err := data.NewTxManager(data.TxConfig{}); err == nil {
+	if _, err := data.NewTxManager(); err == nil {
 		t.Fatal("want error for nil DB")
 	}
 }
@@ -90,14 +91,14 @@ type errEOF struct{}
 
 func (errEOF) Error() string { return "no rows" }
 
-func init() { sql.Register("ggo_mem", memDriver{}) }
+func init() { sql.Register("ggo_mem", memDriver{}) } // ggo:allow GGO003 — test-only in-memory stub driver
 
 func TestWithinTxCommitsAndReuses(t *testing.T) {
 	db, err := sql.Open("ggo_mem", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	tm, err := data.NewTxManager(data.TxConfig{DB: db})
+	tm, err := data.NewTxManager(data.WithDB(db))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +129,7 @@ func TestWithinTxCommitsAndReuses(t *testing.T) {
 
 func TestWithinTxRollbackOnError(t *testing.T) {
 	db, _ := sql.Open("ggo_mem", "")
-	tm, _ := data.NewTxManager(data.TxConfig{DB: db})
+	tm, _ := data.NewTxManager(data.WithDB(db))
 	sentinel := context.DeadlineExceeded
 	err := tm.WithinTx(context.Background(), func(context.Context) error { return sentinel })
 	if err != sentinel {
@@ -138,7 +139,7 @@ func TestWithinTxRollbackOnError(t *testing.T) {
 
 func TestWithinTxPanicRollbacksAndRepanics(t *testing.T) {
 	db, _ := sql.Open("ggo_mem", "")
-	tm, _ := data.NewTxManager(data.TxConfig{DB: db})
+	tm, _ := data.NewTxManager(data.WithDB(db))
 	defer func() {
 		if r := recover(); r == nil {
 			t.Fatal("want panic re-raised")
@@ -147,6 +148,64 @@ func TestWithinTxPanicRollbacksAndRepanics(t *testing.T) {
 	_ = tm.WithinTx(context.Background(), func(context.Context) error {
 		panic("boom")
 	})
+}
+
+// TestPanicCleanup 固化事务 panic 清理契约（P5-01）：事务创建者回滚并归还
+// 连接、保留原 panic 值、不依赖调用方取消；覆盖顶层 panic、保存点内 panic
+// 与保存点 error 边界。
+func TestPanicCleanup(t *testing.T) {
+	db, err := sql.Open("ggo_mem", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tm, err := data.NewTxManager(data.WithDB(db))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 顶层 panic：原值上抛，连接在取消前归还。
+	got := func() (r any) {
+		defer func() { r = recover() }()
+		_ = tm.WithinTx(context.Background(), func(context.Context) error { panic("boom") })
+		return nil
+	}()
+	if got != "boom" {
+		t.Fatalf("want original panic value %q, got %v", "boom", got)
+	}
+	if n := db.Stats().InUse; n != 0 {
+		t.Fatalf("after top-level panic: InUse=%d", n)
+	}
+
+	// 保存点内 panic：panic 穿透保存点分支，由事务创建者清理。
+	got = func() (r any) {
+		defer func() { r = recover() }()
+		_ = tm.WithinTx(context.Background(), func(ctx context.Context) error {
+			return tm.WithinTx(ctx, func(context.Context) error { panic("nested-boom") }, data.WithSavepoint())
+		})
+		return nil
+	}()
+	if got != "nested-boom" {
+		t.Fatalf("want original nested panic value %q, got %v", "nested-boom", got)
+	}
+	if n := db.Stats().InUse; n != 0 {
+		t.Fatalf("after nested panic: InUse=%d", n)
+	}
+
+	// 保存点 error 边界：内层回滚到保存点，外层继续提交且不残留占用。
+	sentinel := context.DeadlineExceeded
+	err = tm.WithinTx(context.Background(), func(ctx context.Context) error {
+		if err := tm.WithinTx(ctx, func(context.Context) error { return sentinel }, data.WithSavepoint()); !errors.Is(err, sentinel) {
+			t.Fatalf("inner want sentinel, got %v", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("outer after savepoint rollback: %v", err)
+	}
+	if n := db.Stats().InUse; n != 0 {
+		t.Fatalf("after savepoint boundary: InUse=%d", n)
+	}
 }
 
 func TestExecutorFallback(t *testing.T) {

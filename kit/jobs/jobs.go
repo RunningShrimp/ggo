@@ -71,8 +71,26 @@ type Worker struct {
 	wg     sync.WaitGroup // loop 协程：归零 ⟺ 在途任务全部执行完且缓冲排空
 }
 
-// NewWorker 构造期校验并发与队列长度。
-func NewWorker(cfg WorkerConfig) (*Worker, error) {
+// WorkerOption 定制 WorkerConfig（V-1 functional options，映射见 docs/api-migration.md）。
+type WorkerOption func(*WorkerConfig)
+
+// WithConcurrency 设置并发工作协程数（>0）。
+func WithConcurrency(n int) WorkerOption { return func(c *WorkerConfig) { c.Concurrency = n } }
+
+// WithQueueSize 设置有界队列长度（>0）。
+func WithQueueSize(n int) WorkerOption { return func(c *WorkerConfig) { c.QueueSize = n } }
+
+// WithDrainTimeout 设置停机排空在途任务的最长等待（缺省 10s）。
+func WithDrainTimeout(d time.Duration) WorkerOption {
+	return func(c *WorkerConfig) { c.DrainTimeout = d }
+}
+
+// NewWorker 以 functional options 构造并校验并发与队列长度。
+func NewWorker(opts ...WorkerOption) (*Worker, error) {
+	var cfg WorkerConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	if cfg.Concurrency <= 0 {
 		return nil, fmt.Errorf("jobs: Concurrency must be > 0")
 	}
@@ -145,12 +163,11 @@ func (w *Worker) loop(ctx context.Context) {
 	defer w.wg.Done()
 	for {
 		// 在读锁内快照 channel：与 OnStop 的 close（写锁）互斥，消除字段读写竞争。
-		// 快照后对已关闭 channel 的接收是安全的（先排空缓冲再得到 !ok）。
+		// 快照后对已关闭 channel 的接收先排空剩余缓冲任务、再得到 !ok——closed
+		// 标志不能让 loop 提前退出，否则 OnStop 落地时已入队的任务会被丢弃
+		// （JOBS-1，2026-12-13 裁决：修实现对齐注释"存量任务继续被消费"）。
+		// loop 只经由 ctx 取消或 channel 关闭退出。
 		w.mu.RLock()
-		if w.closed.Load() {
-			w.mu.RUnlock()
-			return
-		}
 		ch := w.ch
 		w.mu.RUnlock()
 		select {

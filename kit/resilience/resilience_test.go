@@ -114,13 +114,13 @@ func TestRateLimitGlobalAndKey(t *testing.T) {
 }
 
 func TestCircuitBreakerTransitions(t *testing.T) {
-	cb, err := NewCircuitBreaker(BreakerConfig{
-		Name:             "downstream",
-		FailureThreshold: 2,
-		OpenTimeout:      30 * time.Millisecond,
-		ProbeLimit:       1,
-		ProbeSuccesses:   2,
-	})
+	cb, err := NewCircuitBreaker(
+		WithName("downstream"),
+		WithFailureThreshold(2),
+		WithOpenTimeout(30*time.Millisecond),
+		WithProbeLimit(1),
+		WithProbeSuccesses(2),
+	)
 	if err != nil {
 		t.Fatalf("NewCircuitBreaker: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestCircuitBreakerTransitions(t *testing.T) {
 		t.Fatalf("after failing probe state = %s, want open", st)
 	}
 
-	if _, err := NewCircuitBreaker(BreakerConfig{FailureThreshold: 0, OpenTimeout: time.Second, ProbeLimit: 1}); err == nil {
+	if _, err := NewCircuitBreaker(WithFailureThreshold(0), WithOpenTimeout(time.Second), WithProbeLimit(1)); err == nil {
 		t.Fatal("threshold=0 should fail construction")
 	}
 }

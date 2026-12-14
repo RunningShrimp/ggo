@@ -137,7 +137,7 @@ func TestEndpointMetadataOptions(t *testing.T) {
 
 // OpenAPI 文档：路径参数出现在 components，非 2xx 响应与状态描述齐全。
 func TestOpenAPIDocumentPathParams(t *testing.T) {
-	app, router := testApp(t)
+	app, router := testApp(t, WithSecuritySchemes(SecurityScheme{Name: "demo-key", Type: "apiKey", In: "header", ParamName: "X-Demo-Key"}))
 	Get(router, "/o/{id}",
 		func(c *Context, req *struct {
 			ID int64 `bind:"path:id"`

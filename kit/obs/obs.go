@@ -73,7 +73,11 @@ func scrubAttr(groups []string, a slog.Attr) slog.Attr {
 }
 
 // NewLogger 按配置构造关联 trace 与脱敏的 slog.Logger。
-func NewLogger(cfg ObsConfig) (*slog.Logger, error) {
+func NewLogger(opts ...LoggerOption) (*slog.Logger, error) {
+	var cfg ObsConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
 	if cfg.ServiceName == "" {
 		return nil, fmt.Errorf("obs: ServiceName is required")
 	}
@@ -82,14 +86,14 @@ func NewLogger(cfg ObsConfig) (*slog.Logger, error) {
 		w = os.Stdout
 	}
 	var inner slog.Handler
-	opts := &slog.HandlerOptions{
+	hopts := &slog.HandlerOptions{
 		Level:       &cfg.Level,
 		ReplaceAttr: scrubAttr,
 	}
 	if cfg.Env == "dev" {
-		inner = slog.NewTextHandler(w, opts)
+		inner = slog.NewTextHandler(w, hopts)
 	} else {
-		inner = slog.NewJSONHandler(w, opts)
+		inner = slog.NewJSONHandler(w, hopts)
 	}
 	h := traceHandler{inner: inner}
 	base := []slog.Attr{slog.String("service", cfg.ServiceName), slog.String("env", orDefault(cfg.Env, "prod"))}

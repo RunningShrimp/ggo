@@ -3,6 +3,7 @@ package analyzer
 import (
 	"errors"
 	"fmt"
+	"go/ast"
 	"go/token"
 	"os"
 	"os/exec"
@@ -171,6 +172,54 @@ func analyzePackages(root string, cfg Config) ([]Violation, map[string]string, e
 			runAnalyzerOn(a, root, sev, p, &out, enclosing)
 		}
 	}
+
+	// V-3（2026-12-13 裁决）：GGO003 额外覆盖模块内 _test.go。第二遍以
+	// Tests:true 加载测试变体，只运行 GGO003 且只看 _test.go 文件——生产
+	// 文件的违规已在第一遍报告，其余规则的作用域保持不变。
+	ggo003Sev, runTests := cfg.Rules[ggo003.Name]
+	if runTests && ggo003Sev != SevOff {
+		tconf := &packages.Config{
+			Dir:   root,
+			Mode:  packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedDeps | packages.NeedImports,
+			Tests: true,
+			Env:   os.Environ(),
+		}
+		tpkgs, err := packages.Load(tconf, "./...")
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, p := range tpkgs {
+			for _, e := range p.Errors {
+				pos, line, col := splitErrPos(e.Pos)
+				if !strings.HasSuffix(pos, "_test.go") {
+					continue // production-file compile errors were reported in the first pass
+				}
+				out = append(out, Violation{
+					Rule:         "GOCOMPILE",
+					Severity:     string(SevError),
+					Path:         relTo(root, pos),
+					Line:         line,
+					Column:       col,
+					Reason:       e.Msg,
+					Context:      lineSnippet(filepath.Join(root, relTo(root, pos)), line),
+					SuggestedFix: "Fix the compile error first; rules run on a type-checked tree.",
+				})
+			}
+			if p.ID == p.PkgPath {
+				continue // non-test variant; already covered by the first pass
+			}
+			var testFiles []*ast.File
+			for _, f := range p.Syntax {
+				if strings.HasSuffix(p.Fset.Position(f.Pos()).Filename, "_test.go") {
+					testFiles = append(testFiles, f)
+				}
+			}
+			if len(testFiles) == 0 {
+				continue
+			}
+			runAnalyzerOnFiles(ggo003, root, ggo003Sev, p, testFiles, &out, enclosing)
+		}
+	}
 	return out, enclosing, nil
 }
 
@@ -178,10 +227,16 @@ func analyzePackages(root string, cfg Config) ([]Violation, map[string]string, e
 // *analysis.Pass and converts diagnostics. It is the actual workhorse;
 // analyzePackages loops over it.
 func runAnalyzerOn(a *analysis.Analyzer, root string, sev Severity, p *packages.Package, out *[]Violation, enclosing map[string]string) {
+	runAnalyzerOnFiles(a, root, sev, p, p.Syntax, out, enclosing)
+}
+
+// runAnalyzerOnFiles is runAnalyzerOn restricted to an explicit file set; the
+// second (Tests:true) pass uses it to keep GGO003 on _test.go files only.
+func runAnalyzerOnFiles(a *analysis.Analyzer, root string, sev Severity, p *packages.Package, files []*ast.File, out *[]Violation, enclosing map[string]string) {
 	pass := &analysis.Pass{
 		Analyzer:  a,
 		Fset:      p.Fset,
-		Files:     p.Syntax,
+		Files:     files,
 		Pkg:       p.Types,
 		TypesInfo: p.TypesInfo,
 		Report:    func(d analysis.Diagnostic) {}, // replaced below

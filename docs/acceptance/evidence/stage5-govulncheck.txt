@@ -1,0 +1,174 @@
+=== Symbol Results ===
+
+Vulnerability #1: GO-2026-7052
+    Excessive CPU usage in ReverseProxy when forwarding many trailers in
+    net/http/httputil
+  More info: https://pkg.go.dev/vuln/GO-2026-7052
+  Standard library
+    Found in: net/http/internal/http2@go1.27.3
+    Fixed in: net/http/internal/http2@go1.27.5
+    Example traces found:
+      #1: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.NetHTTPClientConn.Close
+      #2: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.NetHTTPClientConn.Close
+      #3: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.NetHTTPClientConn.RoundTrip
+      #4: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.NetHTTPClientConn.RoundTrip
+      #5: core/app.go:686:24: core.App.Run calls http.Server.Shutdown, which calls http2.Server.GracefulShutdown
+      #6: core/app.go:686:24: core.App.Run calls http.Server.Shutdown, which calls http2.Server.GracefulShutdown
+      #7: kit/obs/admin.go:170:20: obs.AdminServer.Serve calls http.Server.Serve, which eventually calls http2.Server.ServeConn
+      #8: kit/obs/admin.go:170:20: obs.AdminServer.Serve calls http.Server.Serve, which eventually calls http2.Server.ServeConn
+      #9: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.Transport.AddConn
+      #10: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.Transport.AddConn
+      #11: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.Transport.NewClientConn
+      #12: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.Transport.NewClientConn
+      #13: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.Transport.RoundTrip
+      #14: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.Transport.RoundTrip
+      #15: kit/obs/metrics.go:182:14: obs.Registry.RenderMetrics calls fmt.Fprintf, which eventually calls http2.bufferedWriterTimeoutWriter.Write
+      #16: kit/obs/metrics.go:182:14: obs.Registry.RenderMetrics calls fmt.Fprintf, which eventually calls http2.bufferedWriterTimeoutWriter.Write
+      #17: kit/obs/metrics.go:182:14: obs.Registry.RenderMetrics calls fmt.Fprintf, which eventually calls http2.chunkWriter.Write
+      #18: kit/obs/metrics.go:182:14: obs.Registry.RenderMetrics calls fmt.Fprintf, which eventually calls http2.chunkWriter.Write
+      #19: kit/auth/jwks.go:115:2: auth.JWKSVerifier.refresh calls http2.gzipReader.Close
+      #20: kit/auth/jwks.go:115:2: auth.JWKSVerifier.refresh calls http2.gzipReader.Close
+      #21: kit/auth/jwks.go:119:25: auth.JWKSVerifier.refresh calls io.ReadAll, which eventually calls http2.gzipReader.Read
+      #22: kit/auth/jwks.go:119:25: auth.JWKSVerifier.refresh calls io.ReadAll, which eventually calls http2.gzipReader.Read
+      #23: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.requestBody.Close
+      #24: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.requestBody.Close
+      #25: core/middleware.go:128:34: core.statusWriter.Write calls http2.responseWriter.Write
+      #26: core/middleware.go:128:34: core.statusWriter.Write calls http2.responseWriter.Write
+      #27: kit/obs/admin.go:235:30: obs.statusWriter.WriteHeader calls http2.responseWriter.WriteHeader
+      #28: kit/obs/admin.go:235:30: obs.statusWriter.WriteHeader calls http2.responseWriter.WriteHeader
+      #29: kit/obs/admin.go:170:20: obs.AdminServer.Serve calls http.Server.Serve, which eventually calls http2.responseWriter.WriteString
+      #30: kit/obs/admin.go:170:20: obs.AdminServer.Serve calls http.Server.Serve, which eventually calls http2.responseWriter.WriteString
+      #31: testkit.lookupPath calls strings.splitSeq, which eventually calls http2.responseWriterState.declareTrailer
+      #32: testkit.lookupPath calls strings.splitSeq, which eventually calls http2.responseWriterState.declareTrailer
+      #33: kit/obs/metrics.go:182:14: obs.Registry.RenderMetrics calls fmt.Fprintf, which eventually calls http2.stickyErrWriter.Write
+      #34: kit/obs/metrics.go:182:14: obs.Registry.RenderMetrics calls fmt.Fprintf, which eventually calls http2.stickyErrWriter.Write
+      #35: kit/auth/jwks.go:115:2: auth.JWKSVerifier.refresh calls http2.transportResponseBody.Close
+      #36: kit/auth/jwks.go:115:2: auth.JWKSVerifier.refresh calls http2.transportResponseBody.Close
+      #37: kit/auth/jwks.go:119:25: auth.JWKSVerifier.refresh calls io.ReadAll, which eventually calls http2.transportResponseBody.Read
+      #38: kit/auth/jwks.go:119:25: auth.JWKSVerifier.refresh calls io.ReadAll, which eventually calls http2.transportResponseBody.Read
+
+Vulnerability #2: GO-2026-7051
+    Excessive CPU consumption in IDNA processing in net/http
+  More info: https://pkg.go.dev/vuln/GO-2026-7051
+  Standard library
+    Found in: net/http@go1.27.3
+    Fixed in: net/http@go1.27.5
+    Example traces found:
+      #1: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do
+      #2: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do
+      #3: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.NetHTTPClientConn.RoundTrip
+      #4: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.NetHTTPClientConn.RoundTrip
+      #5: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.Transport.AddConn
+      #6: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.Transport.AddConn
+      #7: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.Transport.RoundTrip
+      #8: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls http2.Transport.RoundTrip
+      #9: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls httpcommon.EncodeHeaders
+      #10: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do, which eventually calls httpcommon.EncodeHeaders
+
+Vulnerability #3: GO-2026-7049
+    HTTPS proxy HTTP/2 connection pooled under target authority in net/http
+  More info: https://pkg.go.dev/vuln/GO-2026-7049
+  Standard library
+    Found in: net/http@go1.27.3
+    Fixed in: net/http@go1.27.5
+    Example traces found:
+      #1: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do
+
+Vulnerability #4: GO-2026-7039
+    Small field names can pin large Content-Disposition headers in memory in
+    mime/multipart
+  More info: https://pkg.go.dev/vuln/GO-2026-7039
+  Standard library
+    Found in: mime/multipart@go1.27.3
+    Fixed in: mime/multipart@go1.27.5
+    Example traces found:
+      #1: core/app.go:549:23: core.App.ServeHTTP calls http.HandlerFunc.ServeHTTP, which eventually calls multipart.Reader.ReadForm
+
+Vulnerability #5: GO-2026-7038
+    Excessive memory consumption from unused JSON errors in decoding in
+    encoding/json
+  More info: https://pkg.go.dev/vuln/GO-2026-7038
+  Standard library
+    Found in: encoding/json@go1.27.3
+    Fixed in: encoding/json@go1.27.5
+    Example traces found:
+      #1: testkit/assert.go:133:54: testkit.ResponseAssertion.Decode calls json.Decoder.Decode
+      #2: testkit/assert.go:133:54: testkit.ResponseAssertion.Decode calls json.Decoder.Decode
+      #3: testkit/testkit.go:233:24: testkit.RequestBuilder.JSON calls json.Marshal, which calls json.Marshal
+      #4: testkit/testkit.go:233:24: testkit.RequestBuilder.JSON calls json.Marshal, which calls json.Marshal
+      #5: cmd/ggo/map.go:59:22: ggo.cmdMap calls json.Encoder.Encode, which calls json.MarshalEncode
+      #6: cmd/ggo/map.go:59:22: ggo.cmdMap calls json.Encoder.Encode, which calls json.MarshalEncode
+      #7: kit/auth/jwt.go:163:26: auth.JWTVerifier.Verify calls json.Unmarshal
+      #8: kit/auth/jwt.go:163:26: auth.JWTVerifier.Verify calls json.Unmarshal, which calls json.Unmarshal
+      #9: kit/auth/jwt.go:163:26: auth.JWTVerifier.Verify calls json.Unmarshal
+      #10: kit/auth/jwt.go:163:26: auth.JWTVerifier.Verify calls json.Unmarshal, which calls json.Unmarshal
+
+Vulnerability #6: GO-2026-7037
+    Excessive allocations in media type parsing in net/http, net/http/httputil,
+    and mime/multipart
+  More info: https://pkg.go.dev/vuln/GO-2026-7037
+  Standard library
+    Found in: net/http@go1.27.3
+    Fixed in: net/http@go1.27.5
+    Example traces found:
+      #1: core/app.go:549:23: core.App.ServeHTTP calls http.HandlerFunc.ServeHTTP, which eventually calls http.Request.FormValue
+      #2: core/app.go:549:23: core.App.ServeHTTP calls http.HandlerFunc.ServeHTTP, which eventually calls multipart.Reader.ReadForm
+
+Vulnerability #7: GO-2026-6859
+    HTTP/1 server crash due to MaxBytesReader header race in net/http
+  More info: https://pkg.go.dev/vuln/GO-2026-6859
+  Standard library
+    Found in: net/http@go1.27.3
+    Fixed in: net/http@go1.27.4
+    Example traces found:
+      #1: testkit.lookupPath calls strings.splitSeq, which eventually calls http.CanonicalHeaderKey
+      #2: kit/auth/jwks.go:111:26: auth.JWKSVerifier.refresh calls http.Client.Do
+      #3: kit/obs/admin.go:10:2: obs.init calls pprof.init, which eventually calls http.HandleFunc
+      #4: core/app.go:549:23: core.App.ServeHTTP calls http.HandlerFunc.ServeHTTP
+      #5: testkit/testkit.go:218:14: testkit.RequestBuilder.Anonymous calls http.Header.Del
+      #6: testkit/assert.go:141:24: testkit.ResponseAssertion.AssertHeader calls http.Header.Get
+      #7: testkit/testkit.go:238:14: testkit.RequestBuilder.JSON calls http.Header.Set
+      #8: kit/auth/jwks.go:107:40: auth.JWKSVerifier.refresh calls http.NewRequestWithContext
+      #9: testkit/testkit.go:250:28: testkit.RequestBuilder.Do calls httptest.NewRequest, which eventually calls http.ReadRequest
+      #10: core/app.go:283:18: core.NewApp calls http.ServeMux.HandleFunc
+      #11: core/app.go:549:23: core.App.ServeHTTP calls http.ServeMux.ServeHTTP
+      #12: core/app.go:688:16: core.App.Run calls http.Server.Close
+      #13: kit/obs/admin.go:161:29: obs.AdminServer.ListenAndServe calls http.Server.ListenAndServe
+      #14: kit/obs/admin.go:170:20: obs.AdminServer.Serve calls http.Server.Serve
+      #15: core/app.go:686:24: core.App.Run calls http.Server.Shutdown
+      #16: kit/auth/jwks.go:115:2: auth.JWKSVerifier.refresh calls http.body.Close
+      #17: kit/auth/jwks.go:119:25: auth.JWKSVerifier.refresh calls io.ReadAll, which calls http.body.Read
+      #18: kit/auth/jwks.go:115:2: auth.JWKSVerifier.refresh calls http.bodyEOFSignal.Close
+      #19: kit/auth/jwks.go:119:25: auth.JWKSVerifier.refresh calls io.ReadAll, which eventually calls http.bodyEOFSignal.Read
+      #20: kit/auth/jwks.go:119:25: auth.JWKSVerifier.refresh calls io.ReadAll, which eventually calls http.bodyLocked.Read
+      #21: kit/data/data.go:199:69: data.dbStopper.OnStop calls sql.DB.Close, which eventually calls http.bufioFlushWriter.Write
+      #22: kit/auth/jwks.go:115:2: auth.JWKSVerifier.refresh calls http.cancelTimerBody.Close
+      #23: kit/auth/jwks.go:119:25: auth.JWKSVerifier.refresh calls io.ReadAll, which eventually calls http.cancelTimerBody.Read
+      #24: kit/obs/metrics.go:182:14: obs.Registry.RenderMetrics calls fmt.Fprintf, which eventually calls http.checkConnErrorWriter.Write
+      #25: kit/obs/metrics.go:182:14: obs.Registry.RenderMetrics calls fmt.Fprintf, which eventually calls http.chunkWriter.Write
+      #26: kit/auth/jwks.go:119:25: auth.JWKSVerifier.refresh calls io.ReadAll, which eventually calls http.connReader.Read
+      #27: kit/auth/jwks.go:115:2: auth.JWKSVerifier.refresh calls http2.transportResponseBody.Close, which eventually calls http.expectContinueReader.Close
+      #28: kit/auth/jwks.go:119:25: auth.JWKSVerifier.refresh calls io.ReadAll, which calls http.expectContinueReader.Read
+      #29: kit/auth/jwks.go:115:2: auth.JWKSVerifier.refresh calls http.gzipReader.Close
+      #30: kit/auth/jwks.go:119:25: auth.JWKSVerifier.refresh calls io.ReadAll, which eventually calls http.gzipReader.Read
+      #31: kit/obs/trace.go:79:24: obs.newHexID calls rand.Read, which eventually calls http.loggingConn.Read
+      #32: kit/obs/metrics.go:182:14: obs.Registry.RenderMetrics calls fmt.Fprintf, which calls http.loggingConn.Write
+      #33: kit/auth/jwks.go:115:2: auth.JWKSVerifier.refresh calls http2.transportResponseBody.Close, which eventually calls http.maxBytesReader.Close
+      #34: kit/auth/jwks.go:119:25: auth.JWKSVerifier.refresh calls io.ReadAll, which calls http.maxBytesReader.Read
+      #35: kit/auth/jwks.go:225:47: auth.jwk.publicKey calls elliptic.P256, which eventually calls http.onceCloseListener.Close
+      #36: kit/auth/jwks.go:119:25: auth.JWKSVerifier.refresh calls io.ReadAll, which eventually calls http.persistConn.Read
+      #37: kit/data/data.go:199:69: data.dbStopper.OnStop calls sql.DB.Close, which eventually calls http.persistConnWriter.ReadFrom
+      #38: kit/obs/metrics.go:182:14: obs.Registry.RenderMetrics calls fmt.Fprintf, which eventually calls http.persistConnWriter.Write
+      #39: kit/auth/jwks.go:115:2: auth.JWKSVerifier.refresh calls http2.transportResponseBody.Close, which eventually calls http.readTrackingBody.Close
+      #40: kit/auth/jwks.go:119:25: auth.JWKSVerifier.refresh calls io.ReadAll, which calls http.readTrackingBody.Read
+      #41: kit/auth/jwks.go:119:25: auth.JWKSVerifier.refresh calls io.ReadAll, which eventually calls http.readWriteCloserBody.Read
+      #42: kit/data/data.go:199:69: data.dbStopper.OnStop calls sql.DB.Close, which eventually calls http.response.ReadFrom
+      #43: core/middleware.go:128:34: core.statusWriter.Write calls http.response.Write
+      #44: kit/obs/admin.go:235:30: obs.statusWriter.WriteHeader calls http.response.WriteHeader
+      #45: core/middleware.go:128:34: core.statusWriter.Write calls http2.responseWriter.Write, which eventually calls http.response.WriteString
+      #46: testkit/assert.go:133:54: testkit.ResponseAssertion.Decode calls json.Decoder.Decode, which calls http.transportReadFromServerError.Error
+
+Your code is affected by 7 vulnerabilities from the Go standard library.
+This scan found no other vulnerabilities in packages you import or modules you
+require.
+Use '-show verbose' for more details.

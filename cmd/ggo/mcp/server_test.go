@@ -56,14 +56,14 @@ func TestToolsListDeterministic(t *testing.T) {
 	}
 	result := a[0]["result"].(map[string]any)
 	tools := result["tools"].([]any)
-	if len(tools) != 4 {
-		t.Fatalf("want 4 tools, got %d", len(tools))
+	if len(tools) != 5 {
+		t.Fatalf("want 5 tools, got %d", len(tools))
 	}
 	names := map[string]bool{}
 	for _, tl := range tools {
 		names[tl.(map[string]any)["name"].(string)] = true
 	}
-	for _, want := range []string{"ggo_project_map", "ggo_endpoint_inspect", "ggo_check_diff", "ggo_run_behavior_test"} {
+	for _, want := range []string{"ggo_project_map", "ggo_endpoint_inspect", "ggo_check_diff", "ggo_run_behavior_test", "ggo_contract_snapshot"} {
 		if !names[want] {
 			t.Fatalf("missing tool %s", want)
 		}

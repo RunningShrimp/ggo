@@ -39,12 +39,12 @@ func bearerReq(tok string) *http.Request {
 }
 
 func TestJWTVerifierHS256(t *testing.T) {
-	ver, err := NewJWTVerifier(JWTConfig{
-		Algorithms: []string{"HS256"},
-		HMACSecret: []byte("topsecret-at-least-16"),
-		Issuer:     "orders",
-		ClockSkew:  time.Minute,
-	})
+	ver, err := NewJWTVerifier(
+		WithAlgorithms("HS256"),
+		WithHMACSecret([]byte("topsecret-at-least-16")),
+		WithIssuer("orders"),
+		WithClockSkew(time.Minute),
+	)
 	if err != nil {
 		t.Fatalf("NewJWTVerifier: %v", err)
 	}
@@ -66,17 +66,14 @@ func TestJWTVerifierHS256(t *testing.T) {
 }
 
 func TestJWTVerifierRejects(t *testing.T) {
-	mk := func(mod func(*JWTConfig)) *JWTVerifier {
+	mk := func(opts ...JWTOption) *JWTVerifier {
 		t.Helper()
-		cfg := JWTConfig{
-			Algorithms: []string{"HS256"},
-			HMACSecret: []byte("topsecret-at-least-16"),
-			Issuer:     "orders",
-		}
-		if mod != nil {
-			mod(&cfg)
-		}
-		v, err := NewJWTVerifier(cfg)
+		opts = append([]JWTOption{
+			WithAlgorithms("HS256"),
+			WithHMACSecret([]byte("topsecret-at-least-16")),
+			WithIssuer("orders"),
+		}, opts...)
+		v, err := NewJWTVerifier(opts...)
 		if err != nil {
 			t.Fatalf("NewJWTVerifier: %v", err)
 		}
@@ -87,50 +84,50 @@ func TestJWTVerifierRejects(t *testing.T) {
 	t.Run("alg none rejected", func(t *testing.T) {
 		h := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
 		tok := h + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"x"}`)) + "."
-		if _, err := mk(nil).Verify(context.Background(), bearerReq(tok)); err == nil {
+		if _, err := mk().Verify(context.Background(), bearerReq(tok)); err == nil {
 			t.Fatal("alg none must be rejected")
 		}
 	})
 	t.Run("expired beyond skew", func(t *testing.T) {
 		tok := hsToken(secret, `{"sub":"x","exp":1000}`) // 1970 年，早已过期
-		if _, err := mk(nil).Verify(context.Background(), bearerReq(tok)); err == nil {
+		if _, err := mk().Verify(context.Background(), bearerReq(tok)); err == nil {
 			t.Fatal("expired token must be rejected")
 		}
 	})
 	t.Run("wrong issuer", func(t *testing.T) {
 		tok := hsToken(secret, `{"sub":"x","iss":"other"}`)
-		if _, err := mk(nil).Verify(context.Background(), bearerReq(tok)); err == nil {
+		if _, err := mk().Verify(context.Background(), bearerReq(tok)); err == nil {
 			t.Fatal("wrong issuer must be rejected")
 		}
 	})
 	t.Run("audience numeric rejected", func(t *testing.T) {
 		tok := hsToken(secret, `{"sub":"x","aud":42}`)
-		if _, err := mk(nil).Verify(context.Background(), bearerReq(tok)); err == nil {
+		if _, err := mk().Verify(context.Background(), bearerReq(tok)); err == nil {
 			t.Fatal("numeric aud must fail claims decode")
 		}
 	})
 	t.Run("forged signature", func(t *testing.T) {
 		tok := hsToken([]byte("forged-forged-forged"), `{"sub":"x","iss":"orders"}`)
-		if _, err := mk(nil).Verify(context.Background(), bearerReq(tok)); err == nil {
+		if _, err := mk().Verify(context.Background(), bearerReq(tok)); err == nil {
 			t.Fatal("forged signature must be rejected")
 		}
 	})
 	t.Run("missing bearer", func(t *testing.T) {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
-		if _, err := mk(nil).Verify(context.Background(), r); err == nil {
+		if _, err := mk().Verify(context.Background(), r); err == nil {
 			t.Fatal("missing Authorization must be rejected")
 		}
 	})
 	t.Run("malformed token", func(t *testing.T) {
-		if _, err := mk(nil).Verify(context.Background(), bearerReq("a.b")); err == nil {
+		if _, err := mk().Verify(context.Background(), bearerReq("a.b")); err == nil {
 			t.Fatal("two-segment token must be rejected")
 		}
 	})
 	t.Run("unknown algorithm", func(t *testing.T) {
-		if _, err := NewJWTVerifier(JWTConfig{
-			Algorithms: []string{"HS512"},
-			HMACSecret: []byte("topsecret-at-least-16"),
-		}); err == nil {
+		if _, err := NewJWTVerifier(
+			WithAlgorithms("HS512"),
+			WithHMACSecret([]byte("topsecret-at-least-16")),
+		); err == nil {
 			t.Fatal("HS512 outside supported set must fail construction")
 		}
 	})
@@ -141,10 +138,10 @@ func TestJWTVerifierRS256(t *testing.T) {
 	if err != nil {
 		t.Fatalf("gen key: %v", err)
 	}
-	ver, err := NewJWTVerifier(JWTConfig{
-		Algorithms:  []string{"RS256"},
-		KeyProvider: StaticKeys{"rsa-1": &key.PublicKey},
-	})
+	ver, err := NewJWTVerifier(
+		WithAlgorithms("RS256"),
+		WithKeyProvider(StaticKeys{"rsa-1": &key.PublicKey}),
+	)
 	if err != nil {
 		t.Fatalf("NewJWTVerifier: %v", err)
 	}
@@ -175,10 +172,10 @@ func TestJWTVerifierES256(t *testing.T) {
 	if err != nil {
 		t.Fatalf("gen key: %v", err)
 	}
-	ver, err := NewJWTVerifier(JWTConfig{
-		Algorithms:  []string{"ES256"},
-		KeyProvider: StaticKeys{"ec-1": &key.PublicKey},
-	})
+	ver, err := NewJWTVerifier(
+		WithAlgorithms("ES256"),
+		WithKeyProvider(StaticKeys{"ec-1": &key.PublicKey}),
+	)
 	if err != nil {
 		t.Fatalf("NewJWTVerifier: %v", err)
 	}
@@ -232,7 +229,7 @@ func TestJWKSVerifier(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	v, err := NewJWKSVerifier(context.Background(), JWKSConfig{URL: srv.URL})
+	v, err := NewJWKSVerifier(context.Background(), WithURL(srv.URL))
 	if err != nil {
 		t.Fatalf("NewJWKSVerifier: %v", err)
 	}
@@ -271,7 +268,7 @@ func TestJWKSVerifier(t *testing.T) {
 		t.Fatalf("concurrent miss fetched %d times, want 1", fetches)
 	}
 	// 构造期端点不可达 Fail-Fast
-	if _, err := NewJWKSVerifier(context.Background(), JWKSConfig{URL: "http://127.0.0.1:1/jwks"}); err == nil {
+	if _, err := NewJWKSVerifier(context.Background(), WithURL("http://127.0.0.1:1/jwks")); err == nil {
 		t.Fatal("unreachable endpoint must fail construction")
 	}
 }
@@ -279,10 +276,10 @@ func TestJWKSVerifier(t *testing.T) {
 func TestAPIKeyVerifier(t *testing.T) {
 	digestKey := strings.Repeat("ab", 32)
 	sum := sha256.Sum256([]byte(digestKey))
-	v, err := NewAPIKeyVerifier(APIKeyConfig{
-		Users:   [][2]string{{"svc-a", "0123456789abcdef0123456789abcdef"}},
-		Digests: []string{hex.EncodeToString(sum[:])},
-	})
+	v, err := NewAPIKeyVerifier(
+		WithUsers([][2]string{{"svc-a", "0123456789abcdef0123456789abcdef"}}),
+		WithDigests([]string{hex.EncodeToString(sum[:])}),
+	)
 	if err != nil {
 		t.Fatalf("NewAPIKeyVerifier: %v", err)
 	}
@@ -327,13 +324,13 @@ func TestAPIKeyVerifier(t *testing.T) {
 		}
 	})
 	t.Run("constructor rejects", func(t *testing.T) {
-		if _, err := NewAPIKeyVerifier(APIKeyConfig{Users: [][2]string{{"u", "short"}}}); err == nil {
+		if _, err := NewAPIKeyVerifier(WithUsers([][2]string{{"u", "short"}})); err == nil {
 			t.Fatal("short key must be rejected")
 		}
-		if _, err := NewAPIKeyVerifier(APIKeyConfig{Digests: []string{"zz"}}); err == nil {
+		if _, err := NewAPIKeyVerifier(WithDigests([]string{"zz"})); err == nil {
 			t.Fatal("bad hex digest must be rejected")
 		}
-		if _, err := NewAPIKeyVerifier(APIKeyConfig{}); err == nil {
+		if _, err := NewAPIKeyVerifier(); err == nil {
 			t.Fatal("empty key set must be rejected")
 		}
 	})

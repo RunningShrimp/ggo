@@ -1,0 +1,60 @@
+diff --git a/examples/order/service.go b/examples/order/service.go
+index 633186c..bcd6f92 100644
+--- a/examples/order/service.go
++++ b/examples/order/service.go
+@@ -17,11 +17,16 @@ var skuPrices = map[string]int{
+ const PermAdmin = "order:admin"
+ 
+ type OrderService struct {
+-	repo *OrderRepo
++	repo  *OrderRepo
++	stock StockReserver
+ }
+ 
+-func NewOrderService(repo *OrderRepo) *OrderService {
+-	return &OrderService{repo: repo}
++func NewOrderService(repo *OrderRepo, opts ...ServiceOption) *OrderService {
++	s := &OrderService{repo: repo}
++	for _, opt := range opts {
++		opt(s)
++	}
++	return s
+ }
+ 
+ func toView(o *Order) OrderView {
+@@ -34,6 +39,12 @@ func (s *OrderService) Create(p core.Principal, req *CreateOrderReq) (*CreateOrd
+ 		return nil, core.NewError(core.KindInvalidArgument, CodeOrderUnknownSKU,
+ 			"unknown sku: "+req.SKU)
+ 	}
++	if s.stock != nil {
++		if err := s.stock.Reserve(req.SKU, req.Quantity); err != nil {
++			return nil, core.NewError(core.KindConflict, CodeOrderInventoryInsufficient,
++				"insufficient inventory for "+req.SKU)
++		}
++	}
+ 	o := &Order{
+ 		SKU:       req.SKU,
+ 		Quantity:  req.Quantity,
+diff --git a/examples/order/stock.go b/examples/order/stock.go
+new file mode 100644
+index 0000000..457d483
+--- /dev/null
++++ b/examples/order/stock.go
+@@ -0,0 +1,17 @@
++package main
++
++// CodeOrderInventoryInsufficient 库存不足错误码。
++const CodeOrderInventoryInsufficient = "ORDER_INVENTORY_INSUFFICIENT"
++
++// StockReserver 库存预留抽象：业务侧实现扣减，失败返回 error。
++type StockReserver interface {
++	Reserve(sku string, qty int) error
++}
++
++// ServiceOption 定制订单服务行为。
++type ServiceOption func(*OrderService)
++
++// WithStockReserver 注入库存预留实现；缺省不预留。
++func WithStockReserver(s StockReserver) ServiceOption {
++	return func(o *OrderService) { o.stock = s }
++}

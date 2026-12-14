@@ -65,7 +65,11 @@ type sfCall struct {
 }
 
 // NewJWKSVerifier 构造并立即做一次拉取（构造期 Fail-Fast：端点不可达即报错）。
-func NewJWKSVerifier(ctx context.Context, cfg JWKSConfig) (*JWKSVerifier, error) {
+func NewJWKSVerifier(ctx context.Context, opts ...JWKSOption) (*JWKSVerifier, error) {
+	var cfg JWKSConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
 	if cfg.URL == "" {
 		return nil, fmt.Errorf("auth: JWKSVerifier requires URL")
 	}

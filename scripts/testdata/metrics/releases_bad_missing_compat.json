@@ -1,0 +1,37 @@
+{
+  "releases": [
+    {
+      "tag": "v0.1.0",
+      "date": "2027-07-01",
+      "changelog": "CHANGELOG.md",
+      "install_verified": true,
+      "replay_verified": true,
+      "breaking": false
+    },
+    {
+      "tag": "v0.1.1",
+      "date": "2027-08-15",
+      "changelog": "CHANGELOG.md",
+      "install_verified": true,
+      "replay_verified": true,
+      "breaking": false
+    },
+    {
+      "tag": "v0.2.0",
+      "date": "2027-09-20",
+      "changelog": "CHANGELOG.md",
+      "install_verified": true,
+      "replay_verified": true,
+      "breaking": true,
+      "retained_previous_minor": false
+    },
+    {
+      "tag": "v0.2.1",
+      "date": "2027-11-01",
+      "changelog": "CHANGELOG.md",
+      "install_verified": true,
+      "replay_verified": true,
+      "breaking": false
+    }
+  ]
+}

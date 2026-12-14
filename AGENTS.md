@@ -1,46 +1,67 @@
 # gGo Framework — Agent Entrypoint
 
-> Primary source-of-truth navigation for human developers and coding agents. Keep this file concise (< 3,000 chars); move deep specs into `docs/` and mechanical rules into `analyzer/`.
+> 2026-12-13 经人工裁决采用本形态（`docs/project/INSTANCE.md` 冲突记录 C-1），替换原有的导航式入口；原件见提交 `6c0bd96`。
 
-## Source of Truth
-- Architecture & ADRs: `docs/architecture.md`
-- Core & Kit API Spec: `docs/core-api-spec.md`
-- Harness, Analyzer & CLI/MCP: `docs/harness-and-boundaries.md`
-- Detailed Design Specs: `docs/design/` (`01-core-internals.md`, `02-kit-enterprise-modules.md`, `03-harness-tooling-design.md`, `04-security-concurrency-perf.md`)
-- Phased Roadmap & DoD: `docs/roadmap.md`
+## 命令区（Commands；就近优先：本会话新鲜输出 > 同一提交上的 CI > 文档）
 
-## Repository Boundaries (Hard Rules)
-- `core/` MUST have zero third-party runtime dependencies (Go 1.24+ stdlib only).
-- `kit/*` packages may depend only on `core/` and stdlib; avoid cross-kit tight coupling.
-- `testkit/`, `analyzer/`, and `cmd/ggo/` MUST NOT leak into `core/` runtime paths.
-- Never use `func init()` or mutable package-level globals for dependencies.
-- All constructors with validation MUST use functional options returning `error`.
-- Every HTTP endpoint MUST declare an explicit auth policy (`Public`, `RequireAuth`, or `RequirePerm`).
-- Follow the Single Handling Rule for errors: either wrap and return (`%w`), or log once at the boundary — never both.
-- Keep hot paths reflection-free; compile binding/validation plans at startup only.
+- 构建：`go build ./...`
+- 测试：`go test -race -count=1 ./...`
+- Lint：`go vet ./...`
+- 格式：`test -z "$(gofmt -l . | grep -v -e testdata -e '.gomodcache')"`
+- 静态分析门禁：`go run ./cmd/ggo check --mode=audit --format=json`
+- 基准（改动 `core/` 热路径时）：`go test -bench=. -benchmem -count=6 ./core/...`
 
-## Standard Workflow
-1. **Reproduce**: Read relevant spec in `docs/` and write or locate a failing test first.
-2. **Locate**: Inspect target package and contract boundaries before editing; avoid broad blind scans.
+以上测试、Lint、格式、静态分析四条是 CI 的硬门禁（`.github/workflows/ci.yml:18-25`），任何一条失败即视为未完成，不得报告通过；构建命令 CI 不单独执行，vet 与 test 会编译全部包。`ggo check --mode=diff --format=json` 是内环秒级检查（见 `docs/harness-and-boundaries.md`），不能代替硬门禁；`make check` 只含 build、vet、test-race，不含格式检查与 audit。
+
+## 项目概览（Source of Truth）
+
+本文件是人类与编码代理的唯一入口：保持简短，深入规格放 `docs/`，机械规则放 `analyzer/`。
+
+1. Architecture & ADRs: `docs/architecture.md`. Core & Kit API spec: `docs/core-api-spec.md`.
+2. Harness, Analyzer & CLI/MCP: `docs/harness-and-boundaries.md`. Design specs: `docs/design/` (`01-core-internals.md` to `04-security-concurrency-perf.md`).
+3. Roadmap & DoD: `docs/roadmap.md`. Mechanical rules: `analyzer/rules.go` (GGO001 to GGO007).
+4. Dependency direction is one-way: `core/` (stdlib only), then `kit/*`, then business code. `testkit/`, `analyzer/` and `cmd/ggo/` are harness and stay beside that chain, never inside it.
+
+## When 修改 `core/`、`kit/`、示例或业务模块（Repository Boundaries）
+
+- `core/` MUST have zero third-party runtime dependencies (Go 1.24+ stdlib only). 验证：`test -z "$(comm -23 <(go list -deps ./core/... | sort) <(go list std | sort) | grep -vE '^github.com/ggo-framework/ggo/core(/|$)')"`
+- `kit/*` packages may depend only on `core/` and stdlib. 验证：`test -z "$(comm -23 <(go list -deps ./kit/... | sort) <(go list std | sort) | grep -vE '^github.com/ggo-framework/ggo/(core|kit)(/|$)')"`
+- `testkit/`, `analyzer/`, and `cmd/ggo/` MUST NOT leak into `core/` runtime paths. 验证：`test -z "$(go list -deps ./core/... | grep -E '^github.com/ggo-framework/ggo/(testkit|analyzer|cmd)(/|$)')"`
+- Every HTTP endpoint MUST declare an explicit auth policy (`Public`, `RequireAuth`, or `RequirePerm`). 验证：`go run ./cmd/ggo check --mode=audit --format=json`（analyzer 规则 GGO004，识别 Get、Post、Put、Patch、Delete、Raw 注册调用）
+- Follow the Single Handling Rule for errors: either wrap and return (`%w`), or log once at the boundary — never both. 验证：`go run ./cmd/ggo check --mode=audit --format=json`（analyzer 规则 GGO002）
+
+前两条的验证命令刻意不用 Go 模板语法（双花括号）：SuperProject 的占位符检查会把双花括号当成未填实的占位符。改写它们时请保持这一点。
+
+## 验证缺口登记表（规则原文保留，尚无诚实可用的机械校验，须在 G4 由人裁决）
+
+| 编号 | 规则（替换前 `AGENTS.md` 的原文） | 为什么现在没有验证命令 | 待裁决选项 |
+|---|---|---|---|
+| V-1 | All constructors with validation MUST use functional options returning `error`. | 无 analyzer 规则；文本检查无法判定语义 | 新增 analyzer 规则；或由人明示保留为未验证规则 |
+| V-2 | Keep hot paths reflection-free; compile binding/validation plans at startup only. | `core/` 自身合法使用 reflect（`core/binder.go`、`core/schema.go`、`core/validator.go`），文本检查分不清冷热路径 | 基准门禁加评审清单；或新增 analyzer 规则 |
+| V-3 | Never use `func init()` or mutable package-level globals for dependencies. | GGO003 只在 `modules-root` 内生效（`analyzer/rules.go:417`）；朴素的 grep 检查在当前仓库即失败（`kit/data/data_test.go:93` 的测试用 init 注册 SQL 桩驱动），会误报 | **已裁决（2026-12-13 用户裁决）**：GGO003 扩展到模块内 `_test.go`（第二遍 `Tests:true` 加载，仅此规则作用域扩大，其余六规则不变）；测试桩的合法例外用行注释 `ggo:allow` 豁免并留痕（首个登记案例 `kit/data/data_test.go:94`）。验证命令与 GGO002/GGO004 相同：`go run ./cmd/ggo check --mode=audit --format=json` |
+
+## 标准工作流（Standard Workflow）
+
+1. **Reproduce**: Read the relevant spec in `docs/` and write or locate a failing test first.
+2. **Locate**: Inspect the target package and contract boundaries before editing; avoid broad blind scans.
 3. **Modify**: Make minimal, idiomatic Go changes matching `docs/core-api-spec.md`.
-4. **Verify**: Run full local gate before finishing; never claim pass without fresh command output.
+4. **Verify**: Run the full local gate on the final tree before finishing; never claim pass without fresh command output. That means the first five commands in 命令区 on every change, and the benchmark command when touching `core/` hot paths.
 
-## Minimum Verification Commands
-- Unit & race tests: `go test -race ./...`
-- Static vet: `go vet ./...`
-- Benchmarks (when touching `core/` hot paths): `go test -bench=. -benchmem -count=6 ./core/...`
-- Framework harness gate (available from Phase 2): `ggo check --mode=diff --format=json`
+## RuoYi 演示运行手册（命令与环境陷阱，属操作知识，不是规则）
 
-## RuoYi Enterprise Demo (`examples/ruoyi`)
-- Eight-subsystem RuoYi backend replication (auth/user/role/menu/dept/post/dict/param/logs), SQLite-backed.
-- Run example: `cd examples/ruoyi && go run . -addr :8080` (`/readyz` probe) — or `bash scripts/ruoyi-dev.sh` for one-command start/stop with pidfile + port-occupancy handling. Long-running processes must use nohup+pidfile — AI-session-spawned foreground servers get reaped when the session ends.
-- Response contract (intentional deviation from upstream RuoYi): real HTTP status codes carry error classes (401/403/404/409/422); success body is `{code,msg[,rows,total,data]}` with `code=200`. Upstream RuoYi instead returns HTTP 200 + `code:500` for errors.
-- Test environment: SQLite via modernc driver, WAL mode, `_pragma` DSN (see `examples/ruoyi/db.go` `openDB`, incl. busy_timeout notes).
-- Before starting, check port occupancy: `lsof -iTCP:8080 -sTCP:LISTEN` — a stale IPv4 listener makes a new process silently bind IPv6-only while requests still hit the old binary.
-- Dev environment trap: when default Go caches are unwritable, use `export GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" GOSUMDB=off`.
+- Run: `cd examples/ruoyi && go run . -addr :8080` (`/readyz` probe), or `bash scripts/ruoyi-dev.sh` for one-command start/stop with pidfile and port-occupancy handling. Long-running processes must use nohup + pidfile: AI-session-spawned foreground servers get reaped when the session ends.
+- Response contract (intentional deviation from upstream RuoYi): real HTTP status codes carry error classes (401/403/404/409/422); the success body is `{code,msg[,rows,total,data]}` with `code=200`. Upstream RuoYi returns HTTP 200 + `code:500` for errors.
+- Test environment: SQLite via the modernc driver, WAL mode, `_pragma` DSN (see `examples/ruoyi/db.go` `openDB`, incl. busy_timeout notes).
+- Port check before start: `lsof -iTCP:8080 -sTCP:LISTEN`. A stale IPv4 listener makes a new process silently bind IPv6-only while requests still hit the old binary.
+- Cache trap: when default Go caches are unwritable, `export GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" GOSUMDB=off`.
 - E2E reference tests: `examples/ruoyi/ruoyi_test.go`, `examples/ruoyi/frontend_test.go`; probe via `curl http://127.0.0.1:1024/dev-api/...` proxy.
-- AI-friendliness evidence: `docs/ai-friendly-deep-test.md` (deep test report).
+- AI-friendliness evidence: `docs/ai-friendly-deep-test.md`.
 
-## Applicable Skills
-- Go Core: `golang-design-patterns`, `golang-project-layout`, `golang-error-handling`, `golang-concurrency`, `golang-performance`, `golang-observability`, `golang-security`, `golang-context`, `golang-safety`, `golang-database`, `golang-cli`, `golang-testing`.
-- Harness & MCP: `eval-harness`, `go-mcp-server-generator`.
+## 适用技能（Applicable Skills）
+
+Go Core: `golang-design-patterns`, `golang-project-layout`, `golang-error-handling`, `golang-concurrency`, `golang-performance`, `golang-observability`, `golang-security`, `golang-context`, `golang-safety`, `golang-database`, `golang-cli`, `golang-testing`.
+Harness & MCP: `eval-harness`, `go-mcp-server-generator`.
+
+## 背诵测试（开工前复述）
+
+不看文件，逐条复述：命令区 6 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项待裁决。任何一条复述不出，先重读本文件再动手。

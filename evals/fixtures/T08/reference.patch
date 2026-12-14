@@ -1,0 +1,47 @@
+diff --git a/examples/order/main.go b/examples/order/main.go
+index d9fb8d2..96898b3 100644
+--- a/examples/order/main.go
++++ b/examples/order/main.go
+@@ -10,6 +10,7 @@ import (
+ 	"os"
+ 
+ 	"github.com/ggo-framework/ggo/core"
++	"github.com/ggo-framework/ggo/kit/config"
+ )
+ 
+ // demoVerifier 从演示头构造 Principal；缺 X-Demo-User 视为未认证。
+@@ -45,12 +46,33 @@ func splitCSV(s string) map[string]struct{} {
+ 	return out
+ }
+ 
++// OrderConfig 演示配置：监听地址与演示 API 密钥全部由环境注入。
++// DemoAPIKey 声明 secret 标签——Redact 视图与日志一律脱敏。
++type OrderConfig struct {
++	ListenAddr string `json:"listen_addr"`
++	DemoAPIKey string `json:"demo_api_key" secret:"true"`
++}
++
++// loadOrderConfig 经 kit/config 加载：环境变量前缀 GGO_ORDER_
++// （GGO_ORDER_LISTEN_ADDR / GGO_ORDER_DEMO_API_KEY）覆盖字段值。
++func loadOrderConfig() (*OrderConfig, error) {
++	return config.Load[OrderConfig](config.WithEnvPrefix("GGO_ORDER"))
++}
++
+ // buildApp 装配完整 App：模块、鉴权、观测日志。
+ func buildApp() (*core.App, error) {
++	cfg, err := loadOrderConfig()
++	if err != nil {
++		return nil, err
++	}
++	addr := cfg.ListenAddr
++	if addr == "" {
++		addr = "127.0.0.1:8080"
++	}
+ 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+ 	repo := NewOrderRepo()
+ 	return core.NewApp(
+-		core.WithAddr("127.0.0.1:8080"),
++		core.WithAddr(addr),
+ 		core.WithServiceInfo("order-example", "0.1.0"),
+ 		core.WithLogger(logger),
+ 		core.WithAuthVerifier(demoVerifier{}),

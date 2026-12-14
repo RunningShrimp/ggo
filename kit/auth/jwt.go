@@ -101,7 +101,11 @@ type JWTVerifier struct {
 }
 
 // NewJWTVerifier 构造期校验算法白名单与密钥材料。
-func NewJWTVerifier(cfg JWTConfig) (*JWTVerifier, error) {
+func NewJWTVerifier(opts ...JWTOption) (*JWTVerifier, error) {
+	var cfg JWTConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
 	if len(cfg.Algorithms) == 0 {
 		return nil, fmt.Errorf("auth: JWTVerifier requires an explicit algorithm whitelist")
 	}

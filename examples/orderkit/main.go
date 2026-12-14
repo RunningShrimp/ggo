@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -45,24 +46,37 @@ func main() {
 	if err != nil {
 		fatal("config: %v", err)
 	}
-	logger, err := obs.NewLogger(obs.ObsConfig{
-		ServiceName: "orderkit", Env: cfg.Env, Level: slog.LevelInfo, Writer: os.Stdout,
-	})
+	app, logger, err := buildOrderkit(cfg)
 	if err != nil {
-		fatal("obs: %v", err)
+		fatal("assemble: %v", err)
 	}
-	worker, err := jobs.NewWorker(jobs.WorkerConfig{
-		Concurrency: cfg.Jobs.Concurrency,
-		QueueSize:   cfg.Jobs.QueueSize,
-	})
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	logger.Info("orderkit starting", "addr", cfg.Listen, "env", cfg.Env)
+	if err := app.Run(ctx); err != nil && err != http.ErrServerClosed {
+		fatal("run: %v", err)
+	}
+}
+
+// buildOrderkit 装配生产级全链路（config → obs → jobs → resilience → auth → core.App），
+// 供 main 与测试复用（TestExposure 驱动同一装配，docs/roadmap-2027.md 第四节 Spring 行）。
+func buildOrderkit(cfg *AppConfig) (*core.App, *slog.Logger, error) {
+	logger, err := obs.NewLogger(
+		obs.WithServiceName("orderkit"), obs.WithEnv(cfg.Env), obs.WithLevel(slog.LevelInfo), obs.WithWriter(os.Stdout),
+	)
 	if err != nil {
-		fatal("jobs: %v", err)
+		return nil, nil, fmt.Errorf("obs: %w", err)
+	}
+	worker, err := jobs.NewWorker(jobs.WithConcurrency(cfg.Jobs.Concurrency), jobs.WithQueueSize(cfg.Jobs.QueueSize))
+	if err != nil {
+		return nil, nil, fmt.Errorf("jobs: %w", err)
 	}
 	if err := worker.Register("send-coupon", func(ctx context.Context, j jobs.Job) error {
 		logger.InfoContext(ctx, "coupon sent", "payload", j.Payload)
 		return nil
 	}); err != nil {
-		fatal("register job: %v", err)
+		return nil, nil, fmt.Errorf("register job: %w", err)
 	}
 	limiter, err := resilience.RateLimit(resilience.RateLimitConfig{
 		KeyFunc: func(r *http.Request) (string, bool) { return r.RemoteAddr, true },
@@ -74,16 +88,16 @@ func main() {
 		RetryAfter: 2 * time.Second,
 	})
 	if err != nil {
-		fatal("ratelimit: %v", err)
+		return nil, nil, fmt.Errorf("ratelimit: %w", err)
 	}
-	verifier, err := auth.NewJWTVerifier(auth.JWTConfig{
-		Algorithms: []string{"HS256"},
-		HMACSecret: []byte(cfg.JWT.HMACSecret),
-		Issuer:     cfg.JWT.Issuer,
-		Audience:   cfg.JWT.Audience,
-	})
+	verifier, err := auth.NewJWTVerifier(
+		auth.WithAlgorithms("HS256"),
+		auth.WithHMACSecret([]byte(cfg.JWT.HMACSecret)),
+		auth.WithIssuer(cfg.JWT.Issuer),
+		auth.WithAudience(cfg.JWT.Audience),
+	)
 	if err != nil {
-		fatal("auth: %v", err)
+		return nil, nil, fmt.Errorf("auth: %w", err)
 	}
 
 	order := &orderService{logger: logger, worker: worker}
@@ -93,18 +107,30 @@ func main() {
 		core.WithModules(order, worker),
 		core.WithMiddleware(limiter),
 		core.WithAuthVerifier(verifier),
+		core.WithSecuritySchemes(core.SecurityScheme{Name: "orderkit-jwt", Type: "http", Scheme: "bearer", BearerFormat: "JWT", Description: "登录后持 JWT 调用：请求头 Authorization: Bearer <token>"}),
 		core.WithServiceInfo("orderkit", "1.0.0"),
 	)
 	if err != nil {
-		fatal("app: %v", err)
+		return nil, nil, fmt.Errorf("app: %w", err)
 	}
+	return app, logger, nil
+}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	logger.Info("orderkit starting", "addr", cfg.Listen, "env", cfg.Env)
-	if err := app.Run(ctx); err != nil && err != http.ErrServerClosed {
-		fatal("run: %v", err)
+// exposureWhitelist 样例外层标准 Handler 组合：以显式路径白名单暴露业务服务。
+// 业务前缀 /v1/ 与系统探针 /healthz、/readyz 直通内核；其余路径（含 /docs、
+// /docs/openapi.json、/metrics、/debug/pprof/ 等诊断面）一律 404。管理端点走
+// 独立回环端口的 obs.AdminServer，不与业务入口混布（docs/roadmap-2027.md 第四节）。
+func exposureWhitelist(next http.Handler) http.Handler {
+	allowed := func(p string) bool {
+		return strings.HasPrefix(p, "/v1/") || p == "/healthz" || p == "/readyz"
 	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if allowed(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		http.NotFound(w, r)
+	})
 }
 
 // ---- 领域模块：端点注册 + 事务式创建 + 异步发券 ----

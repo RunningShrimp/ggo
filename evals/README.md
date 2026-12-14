@@ -6,15 +6,17 @@
 ## 运行协议
 
 ```bash
-bash evals/run.sh --model <route> --rounds 5 --tasks evals/tasks.json
+bash evals/run.sh --model <route> --rounds 5 --tasks evals/tasks.json --out evals/results
 ```
 
 1. 每轮把任务 prompt 喂给 agent；Harness 开启组额外注入
-   `docs/core-api-spec.md` 摘要 + `ggo mcp` 四工具 + `ggo check` 门禁。
+   `docs/core-api-spec.md` 摘要 + `ggo mcp` 五工具（含 `ggo_contract_snapshot`）+ `ggo check` 门禁。
 2. 任务结束后运行任务自带 `verify` 命令，pass/fail 落盘到
    `evals/results/<task>-<group>-<round>.json`（含 token 用量、时长、
    门禁输出）。
-3. 汇总脚本 `evals/summarize.py` 输出 6 维基线表到 `evals/baseline.md`。
+3. 汇总脚本 `evals/summarize.py` 输出 6 维基线表到 `evals/baseline.md`；
+   verify-only 占位与缺字段样本一律拒收（退出码 1，不计分），
+   `--require-pairs N` 要求配对样本（同 task+round 两组齐全）不少于 N。
 
 ## 六维工程指标
 

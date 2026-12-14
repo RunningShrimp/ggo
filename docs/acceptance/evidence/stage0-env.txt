@@ -1,0 +1,136 @@
+# Stage 0 raw evidence — captured 2026-12-14 00:36 +08:00
+# All commands run from /Users/rs/Desktop/project/gGo-framework
+
+$ git status --short --branch | head -60
+## superproject-init
+ M AGENTS.md
+ M README.md
+ M analyzer/rules.go
+ M analyzer/run.go
+ M cmd/ggo/main.go
+ M cmd/ggo/mcp/server_test.go
+ M cmd/ggo/mcp/tools.go
+ M core/app.go
+ M core/app_test.go
+ M core/bench_test.go
+ M core/binder.go
+ M core/context.go
+ M core/health.go
+ M core/middleware.go
+ M core/router_extra_test.go
+ M core/schema.go
+ M core/validator.go
+ M evals/README.md
+ M evals/run.sh
+ M evals/summarize.py
+ M evals/tasks.json
+ M examples/order/main.go
+ M examples/orderkit/main.go
+ M examples/ruoyi/auth.go
+ M examples/ruoyi/db.go
+ M examples/ruoyi/logininfor.go
+ M examples/ruoyi/main.go
+ M examples/ruoyi/operlog.go
+ M kit/auth/apikey.go
+ M kit/auth/auth_test.go
+ M kit/auth/jwks.go
+ M kit/auth/jwt.go
+ M kit/data/data.go
+ M kit/data/data_test.go
+ M kit/jobs/jobs.go
+ M kit/jobs/jobs_test.go
+ M kit/obs/admin.go
+ M kit/obs/metrics.go
+ M kit/obs/obs.go
+ M kit/obs/obs_test.go
+ M kit/resilience/breaker.go
+ M kit/resilience/resilience_test.go
+ M testkit/testkit.go
+ (head of untracked list) ?? .env  ?? .mimosa/  ?? .v2c/  ?? AGENTS.md.suggested.md
+ ?? analyzer/impact.go  ?? analyzer/impact_test.go  ?? analyzer/testdata/impactmod/
+ ?? analyzer/testdata/src/ggo/internal/modules/pay/state_test.go
+ ?? cmd/ggo/delta.go  ?? cmd/ggo/delta_test.go  ?? cmd/ggo/diagnostic_contract_test.go
+ ?? cmd/ggo/docs.go  ?? cmd/ggo/export_cmd_test.go  ?? cmd/ggo/map.go
+ ?? cmd/ggo/mcp/contract_snapshot_test.go  ?? cmd/ggo/snapshot.go  ... (67 untracked total)
+
+$ git rev-parse HEAD
+6c0bd9622bd5bf365a05494d887c37a1d1e59d8a
+$ git branch --show-current
+superproject-init
+$ git diff --stat | tail -3
+ kit/resilience/resilience_test.go |  16 +--
+ testkit/testkit.go                |   2 +
+ 43 files changed, 1446 insertions(+), 366 deletions(-)
+$ git diff --cached --stat | tail -3
+ (empty — nothing staged)
+$ git status --porcelain counts
+ untracked: 67   modified: 43
+$ git tag
+ (empty — 0 tags)
+$ git remote -v
+ (empty — no remotes configured)
+$ go version
+go version go1.27.3 darwin/arm64
+$ go env GOMOD GOWORK GOOS GOARCH
+/Users/rs/Desktop/project/gGo-framework/go.mod
+(GOWORK empty)
+darwin
+arm64
+$ go list -m all (full)
+github.com/ggo-framework/ggo
+github.com/dustin/go-humanize v1.0.1
+github.com/google/go-cmp v0.6.0
+github.com/google/pprof v0.0.0-20240409012703-83162a5b38cd
+github.com/google/uuid v1.6.0
+github.com/mattn/go-isatty v0.0.20
+github.com/ncruces/go-strftime v0.1.9
+github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec
+github.com/yuin/goldmark v1.4.13
+golang.org/x/crypto v0.60.0
+golang.org/x/mod v0.43.0
+golang.org/x/net v0.63.0
+golang.org/x/sync v0.25.0
+golang.org/x/sys v0.50.0
+golang.org/x/telemetry v0.0.0-20261116191925-e77a43154acb
+golang.org/x/term v0.48.0
+golang.org/x/text v0.44.0
+golang.org/x/tools v0.53.0
+modernc.org/cc/v4 v4.21.4
+modernc.org/ccgo/v4 v4.19.2
+modernc.org/fileutil v1.3.0
+modernc.org/gc/v2 v2.4.1
+modernc.org/libc v1.55.3
+modernc.org/mathutil v1.6.0
+modernc.org/memory v1.8.0
+modernc.org/opt v0.1.3
+modernc.org/sortutil v1.2.0
+modernc.org/sqlite v1.34.5
+modernc.org/strutil v1.2.0
+modernc.org/token v1.1.0
+$ go mod verify
+all modules verified  (exit 0)
+
+# Host
+CPU: Apple M4 (Mac16,10), 10 logical CPUs
+RAM: 25769803776 bytes (24 GiB)
+OS: macOS 27.2.1 (BuildVersion 26B131)
+
+# Candidate source manifest
+542 files (git ls-files --cached --others --exclude-standard,
+  excluding .env (secret), .mimosa/, .v2c/, AGENTS.md.suggested.md)
+Per-file SHA-256: evidence/stage0-manifest.txt
+Manifest aggregate SHA-256: 6f20c08bc4675b91ad8d736a36413ae740130830178e726102968242164bf770
+
+# Development queue state at freeze (docs/agent-queue.md)
+Phase 5: P5-01..P5-17 all DONE (H001..H017)
+Phase 6: P6-01..P6-05 DONE (H018..H021, H022=P6-01), P6-06 WAIT (X-01),
+  P6-07 DONE (H023), P6-08 DONE (H024), P6-09 DONE (H025),
+  P6-10 DONE (H026+U-P610-1 adjudicated H028), P6-11 DONE (H027)
+X-02 eval first-run: DOING at freeze time — 100-sample batch in flight
+  (job bash-36fd4a89880a485d, launched 00:35, 1/100 samples complete at capture)
+
+# NOTE (in-flight work interference control)
+The X-02 eval batch (4 workers compiling/running go test in /tmp copies) is running.
+CPU-sensitive acceptance items (benchmarks, 3-round -race suites) are DEFERRED to a
+clean window after the batch finishes, to avoid polluted measurements. Light items
+(build, vet, gofmt, audit, dependency checks, doc reviews) proceed now.

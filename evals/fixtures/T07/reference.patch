@@ -1,0 +1,77 @@
+diff --git a/examples/order/module.go b/examples/order/module.go
+index da41215..200d77d 100644
+--- a/examples/order/module.go
++++ b/examples/order/module.go
+@@ -4,23 +4,39 @@
+ package main
+ 
+ import (
++	"crypto/rand"
++	"encoding/hex"
++	"log/slog"
++	"net/http"
++
+ 	"github.com/ggo-framework/ggo/core"
++	"github.com/ggo-framework/ggo/kit/obs"
+ )
+ 
+ // OrderModule 实现 core.Module；OnStart/OnStop 按需可选。
+ type OrderModule struct {
+-	svc *OrderService
++	svc     *OrderService
++	metrics *obs.Registry
++	created *obs.Counter
+ }
+ 
+ func NewOrderModule(svc *OrderService) *OrderModule {
+-	return &OrderModule{svc: svc}
++	reg := obs.NewRegistry()
++	return &OrderModule{
++		svc:     svc,
++		metrics: reg,
++		created: reg.Counter("ggo_orders_created_total", "orders created"),
++	}
+ }
+ 
++// Metrics 输出 Prometheus 文本格式（测试与演示读取）。
++func (m *OrderModule) Metrics() string { return m.metrics.RenderMetrics() }
++
+ func (m *OrderModule) Name() string { return "order" }
+ 
+ // Routes 在 /v1 Group 下注册订单端点；Group 中间件对组内全部端点生效。
+ func (m *OrderModule) Routes(r *core.Router) {
+-	v1 := r.Group("/v1")
++	v1 := r.Group("/v1", m.traceMiddleware)
+ 
+ 	core.Post(v1, "/orders", m.create,
+ 		core.RequirePerm("order:create"),
+@@ -51,7 +67,11 @@ func (m *OrderModule) Routes(r *core.Router) {
+ 
+ func (m *OrderModule) create(c *core.Context, req *CreateOrderReq) (*CreateOrderResp, error) {
+ 	p, _ := c.Principal()
+-	return m.svc.Create(p, req)
++	resp, err := m.svc.Create(p, req)
++	if err == nil {
++		m.created.Inc()
++	}
++	return resp, err
+ }
+ 
+ func (m *OrderModule) list(c *core.Context, req *ListOrdersReq) (*ListOrdersResp, error) {
+@@ -73,3 +93,16 @@ func (m *OrderModule) cancel(c *core.Context, req *OrderActionReq) (*OrderAction
+ 	p, _ := c.Principal()
+ 	return m.svc.Cancel(p, req)
+ }
++
++// traceMiddleware 给每个请求生成 trace_id：写回 X-Trace-Id 响应头并进请求日志。
++// 日志只带 trace_id/method/path，绝不打印请求体或凭证（secret 不外泄）。
++func (m *OrderModule) traceMiddleware(next http.Handler) http.Handler {
++	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		var buf [8]byte
++		_, _ = rand.Read(buf[:])
++		traceID := hex.EncodeToString(buf[:])
++		w.Header().Set("X-Trace-Id", traceID)
++		slog.InfoContext(r.Context(), "request", "trace_id", traceID, "method", r.Method, "path", r.URL.Path)
++		next.ServeHTTP(w, r)
++	})
++}

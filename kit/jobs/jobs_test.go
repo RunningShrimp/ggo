@@ -14,7 +14,7 @@ import (
 
 func newWorker(t *testing.T, conc, size int) *jobs.Worker {
 	t.Helper()
-	w, err := jobs.NewWorker(jobs.WorkerConfig{Concurrency: conc, QueueSize: size, DrainTimeout: 2 * time.Second})
+	w, err := jobs.NewWorker(jobs.WithConcurrency(conc), jobs.WithQueueSize(size), jobs.WithDrainTimeout(2*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,10 +22,10 @@ func newWorker(t *testing.T, conc, size int) *jobs.Worker {
 }
 
 func TestNewWorkerValidation(t *testing.T) {
-	if _, err := jobs.NewWorker(jobs.WorkerConfig{Concurrency: 0, QueueSize: 1}); err == nil {
+	if _, err := jobs.NewWorker(jobs.WithConcurrency(0), jobs.WithQueueSize(1)); err == nil {
 		t.Fatal("want concurrency error")
 	}
-	if _, err := jobs.NewWorker(jobs.WorkerConfig{Concurrency: 1, QueueSize: 0}); err == nil {
+	if _, err := jobs.NewWorker(jobs.WithConcurrency(1), jobs.WithQueueSize(0)); err == nil {
 		t.Fatal("want queue size error")
 	}
 }
@@ -181,7 +181,7 @@ func TestDetachContextSurvivesParentCancel(t *testing.T) {
 // 因 ctx 提前取消而静默死亡时该竞争不可见。
 func TestWorkerStopWithLiveLoopsNoRace(t *testing.T) {
 	for round := 0; round < 50; round++ {
-		w, err := jobs.NewWorker(jobs.WorkerConfig{Concurrency: 2, QueueSize: 64})
+		w, err := jobs.NewWorker(jobs.WithConcurrency(2), jobs.WithQueueSize(64))
 		if err != nil {
 			t.Fatalf("round %d: %v", round, err)
 		}
@@ -199,5 +199,69 @@ func TestWorkerStopWithLiveLoopsNoRace(t *testing.T) {
 		if err := w.OnStop(context.Background()); err != nil {
 			t.Fatalf("round %d stop: %v", round, err)
 		}
+	}
+}
+
+// TestOnStopDrainsBufferedJobs 复现 JOBS-1（2026-12-13 用户裁决：修实现）：
+// OnStart 后立即入队并 OnStop，缓冲中的任务必须全部被消费——loop 不得因
+// closed 标志在快照处提前退出而丢掉已入队任务（注释承诺"存量任务继续被消费"）。
+func TestOnStopDrainsBufferedJobs(t *testing.T) {
+	for round := 0; round < 20; round++ {
+		w := newWorker(t, 2, 8)
+		var done atomic.Int32
+		if err := w.Register("j", func(context.Context, jobs.Job) error {
+			done.Add(1)
+			return nil
+		}); err != nil {
+			t.Fatalf("round %d register: %v", round, err)
+		}
+		if err := w.OnStart(context.Background()); err != nil {
+			t.Fatalf("round %d start: %v", round, err)
+		}
+		for i := 0; i < 4; i++ {
+			if err := w.Enqueue(context.Background(), jobs.Job{Type: "j"}); err != nil {
+				t.Fatalf("round %d enqueue: %v", round, err)
+			}
+		}
+		if err := w.OnStop(context.Background()); err != nil {
+			t.Fatalf("round %d stop: %v", round, err)
+		}
+		if got := done.Load(); got != 4 {
+			t.Fatalf("round %d: drained %d jobs, want 4", round, got)
+		}
+		if err := w.Enqueue(context.Background(), jobs.Job{Type: "j"}); !errors.Is(err, jobs.ErrQueueClosed) {
+			t.Fatalf("round %d: enqueue after stop = %v, want ErrQueueClosed", round, err)
+		}
+		if err := w.Register("j2", func(context.Context, jobs.Job) error { return nil }); !errors.Is(err, jobs.ErrQueueClosed) {
+			t.Fatalf("round %d: register after stop = %v, want ErrQueueClosed", round, err)
+		}
+	}
+}
+
+// TestLoopCtxCancelStopsLoops 锁住 ctx 取消路径：取消 OnStart 的 ctx 后
+// OnStop 必须快速返回（loop 因 ctx.Done 退出，等待不悬空）。
+// TestLoopCtxCancelStopsLoops 锁住 ctx 取消路径（空闲态）：取消 OnStart 的
+// ctx 后 loop 经 ctx.Done 退出，OnStop 随即快速返回、不悬空。
+// 注：任务处理器经 DetachContext 与 loop ctx 解耦（有独立超时），取消不会
+// 打断在途任务——那是设计语义，本测试只锁空闲取消不挂起。
+func TestLoopCtxCancelStopsLoops(t *testing.T) {
+	w := newWorker(t, 2, 4)
+	if err := w.Register("fast", func(context.Context, jobs.Job) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := w.OnStart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Enqueue(context.Background(), jobs.Job{Type: "fast"}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond) // 任务已执行完，worker 空闲
+	cancel()
+	if err := w.OnStop(context.Background()); err != nil {
+		t.Fatalf("stop after ctx cancel: %v", err)
+	}
+	if err := w.Enqueue(context.Background(), jobs.Job{Type: "fast"}); !errors.Is(err, jobs.ErrQueueClosed) {
+		t.Fatalf("enqueue after stop = %v, want ErrQueueClosed", err)
 	}
 }

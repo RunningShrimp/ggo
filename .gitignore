@@ -29,3 +29,12 @@ examples/ruoyi/ruoyi
 ruoyi.db
 ruoyi.db-shm
 ruoyi.db-wal
+
+__pycache__/
+
+# Local secrets, stray binaries and agent-tool state (never commit)
+.env
+/ggo
+/.v2c/
+/.mimosa/
+/AGENTS.md.suggested.md

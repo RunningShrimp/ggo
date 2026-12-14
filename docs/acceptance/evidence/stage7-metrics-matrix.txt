@@ -1,0 +1,15 @@
+== positive (as-of 2027-12-15) ==
+adopters_positive rc=0
+releases_positive rc=0
+compat_positive rc=0
+== negatives (expect rc=1) ==
+adopters_bad_dup rc=0
+adopters_bad_noversion rc=1
+adopters_bad_short rc=1
+adopters_bad_noconsent rc=1
+releases_bad_dup rc=1
+releases_bad_patch_break rc=1
+releases_bad_missing_compat rc=1
+releases_bad_prerelease rc=1
+compat_bad_missing_report rc=1
+compat_bad_one_component rc=1

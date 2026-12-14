@@ -1,0 +1,541 @@
+#!/usr/bin/env python3
+# gGo eval agent runner for the X-02 first measurement.
+# Protocol: evals/PROTOCOL.md cost caps + evals/README.md. New file; the six frozen scripts stay untouched.
+# Usage: python3 evals/runner.py --rounds 5 [--only T01] [--groups harness-on] [--workers 4]
+import argparse
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+NL = chr(10)
+GATE_MARKS = ("go test", "go build", "go vet", "gofmt", "ggo check")
+EXCLUDES = [
+    ".git", ".gocache", ".gomodcache", "node_modules", ".env",
+    ".v2c", ".mimosa", ".screenshots", ".worktrees",
+    "evals/results", "evals/baseline.md", "evals/calibration.json",
+    "evals/__pycache__", "ruoyi.db", "/ggo", "/core.test", ".ptc-repl-*.js",
+]
+API = {"base": "", "key": "", "model": "", "thinking": False}
+SYSTEM_CACHE = {}
+
+TOOLS = [
+    {
+        "name": "bash",
+        "description": "Run a shell command inside the repository working copy (cwd = copy root). Output capped.",
+        "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]},
+    },
+    {
+        "name": "read_file",
+        "description": "Read a text file from the working copy.",
+        "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+    },
+    {
+        "name": "write_file",
+        "description": "Create or overwrite a text file in the working copy.",
+        "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]},
+    },
+]
+
+
+def trunc(text, n):
+    text = str(text)
+    if len(text) <= n:
+        return text
+    return text[: n // 2] + NL + "...[truncated]..." + NL + text[-(n // 2):]
+
+
+def load_env(path):
+    env = {}
+    p = Path(path)
+    if not p.exists():
+        return env
+    for line in p.read_text(errors="replace").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        env[k.strip()] = v.strip()
+    return env
+
+
+def api_call(system, messages, retries=(5, 15, 30)):
+    if API["provider"] == "openai":
+        return api_call_openai(system, messages, retries)
+    url = API["base"].rstrip("/") + "/v1/messages"
+    body = {
+        "model": API["model"],
+        "max_tokens": 16000,
+        "system": system,
+        "messages": messages,
+        "tools": TOOLS,
+    }
+    if API["thinking"]:
+        body["thinking"] = {"type": "enabled", "budget_tokens": 10000}
+    data = json.dumps(body).encode()
+    last = None
+    for i in range(len(retries) + 1):
+        req = urllib.request.Request(url, data=data, method="POST")
+        req.add_header("content-type", "application/json")
+        req.add_header("x-api-key", API["key"])
+        req.add_header("authorization", "Bearer " + API["key"])
+        req.add_header("anthropic-version", "2023-06-01")
+        try:
+            with urllib.request.urlopen(req, timeout=600) as resp:
+                return json.loads(resp.read().decode()), None
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                detail = e.read().decode(errors="replace")[:500]
+            except Exception:
+                pass
+            if e.code == 400 and body.get("thinking") and "thinking" in detail.lower():
+                body.pop("thinking", None)
+                API["thinking"] = False
+                data = json.dumps(body).encode()
+                continue
+            last = "HTTP " + str(e.code) + ": " + detail
+        except Exception as e:
+            last = type(e).__name__ + ": " + str(e)
+        if i < len(retries):
+            time.sleep(retries[i])
+    return None, last
+
+
+def oai_messages(system, messages):
+    out = [{"role": "system", "content": system}]
+    for m in messages:
+        role = m.get("role")
+        content = m.get("content")
+        if role == "assistant":
+            texts = []
+            calls = []
+            if isinstance(content, list):
+                for b in content:
+                    if b.get("type") == "text" and b.get("text"):
+                        texts.append(b["text"])
+                    elif b.get("type") == "tool_use":
+                        calls.append({
+                            "id": b.get("id"),
+                            "type": "function",
+                            "function": {"name": b.get("name"), "arguments": json.dumps(b.get("input") or {})},
+                        })
+            out.append({"role": "assistant", "content": (NL.join(texts) if texts else None), "tool_calls": calls or None})
+        elif isinstance(content, list):
+            for b in content:
+                if b.get("type") == "tool_result":
+                    inner = b.get("content")
+                    if isinstance(inner, list):
+                        text = NL.join(str(x.get("text") or "") for x in inner if isinstance(x, dict))
+                    else:
+                        text = str(inner or "")
+                    out.append({"role": "tool", "tool_call_id": b.get("tool_use_id"), "content": text})
+                elif b.get("type") == "text":
+                    out.append({"role": "user", "content": b.get("text")})
+        else:
+            out.append({"role": role, "content": content})
+    return out
+
+
+def oai_tools():
+    return [
+        {"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}
+        for t in TOOLS
+    ]
+
+
+def api_call_openai(system, messages, retries=(5, 15, 30)):
+    url = API["base"].rstrip("/") + "/chat/completions"
+    body = {"model": API["model"], "max_tokens": 16000, "messages": oai_messages(system, messages), "tools": oai_tools()}
+    if API["thinking"]:
+        body["thinking"] = {"type": "enabled"}
+    data = json.dumps(body).encode()
+    last = None
+    for i in range(len(retries) + 1):
+        req = urllib.request.Request(url, data=data, method="POST")
+        req.add_header("content-type", "application/json")
+        req.add_header("authorization", "Bearer " + API["key"])
+        try:
+            with urllib.request.urlopen(req, timeout=600) as resp:
+                raw = json.loads(resp.read().decode())
+            choice = (raw.get("choices") or [{}])[0]
+            msg = choice.get("message") or {}
+            blocks = []
+            c = msg.get("content")
+            if isinstance(c, list):
+                for part in c:
+                    if isinstance(part, dict) and part.get("type") == "text" and part.get("text"):
+                        blocks.append({"type": "text", "text": part["text"]})
+            elif isinstance(c, str) and c:
+                blocks.append({"type": "text", "text": c})
+            for tc in msg.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                try:
+                    inp = json.loads(fn.get("arguments") or "{}")
+                except Exception:
+                    inp = {}
+                blocks.append({"type": "tool_use", "id": tc.get("id") or ("call_" + str(len(blocks))), "name": fn.get("name"), "input": inp})
+            usage = raw.get("usage") or {}
+            return {
+                "content": blocks,
+                "stop_reason": "end_turn" if choice.get("finish_reason") == "stop" else "tool_use",
+                "usage": {"input_tokens": int(usage.get("prompt_tokens") or 0), "output_tokens": int(usage.get("completion_tokens") or 0)},
+            }, None
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                detail = e.read().decode(errors="replace")[:500]
+            except Exception:
+                pass
+            if e.code == 400 and body.get("thinking") and "thinking" in detail.lower():
+                body.pop("thinking", None)
+                API["thinking"] = False
+                data = json.dumps(body).encode()
+                continue
+            if e.code == 400 and "max_tokens" in detail:
+                body["max_tokens"] = 8192
+                data = json.dumps(body).encode()
+                continue
+            last = "HTTP " + str(e.code) + ": " + detail
+        except Exception as e:
+            last = type(e).__name__ + ": " + str(e)
+        if i < len(retries):
+            time.sleep(retries[i])
+    return None, last
+
+
+def under(root, rel):
+    base = os.path.realpath(str(root))
+    p = os.path.realpath(str(Path(root) / rel))
+    if p == base or p.startswith(base + os.sep):
+        return p
+    return None
+
+
+def run_bash(command, cwd, timeout=180):
+    try:
+        p = subprocess.run(
+            command, shell=True, cwd=str(cwd), capture_output=True,
+            text=True, errors="replace", timeout=timeout,
+        )
+        out = "exit=" + str(p.returncode) + NL + (p.stdout or "") + (p.stderr or "")
+    except subprocess.TimeoutExpired:
+        out = "exit=timeout after " + str(timeout) + "s"
+    except Exception as e:
+        out = "error: " + type(e).__name__ + ": " + str(e)
+    return trunc(out, 3000)
+
+
+def prepare(task_id, fixture):
+    base = Path(tempfile.mkdtemp(prefix="eval-" + task_id + "-"))
+    work = base / "work"
+    ref = base / "ref"
+    ex = []
+    for e in EXCLUDES:
+        ex += ["--exclude", e]
+    r = subprocess.run(["rsync", "-a"] + ex + [str(ROOT) + "/", str(work) + "/"], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError("rsync failed: " + r.stderr[:300])
+    bp = ROOT / fixture / "baseline.patch"
+    if bp.exists():
+        r = subprocess.run(
+            "git apply -p1", shell=True, cwd=str(work),
+            input=bp.read_text(errors="replace"), capture_output=True, text=True,
+        )
+        if r.returncode != 0:
+            raise RuntimeError("baseline patch failed: " + r.stderr[:300])
+    td = ROOT / fixture / "testdata"
+    if td.is_dir():
+        dst = work / "examples" / "order"
+        dst.mkdir(parents=True, exist_ok=True)
+        for f in sorted(td.glob("*.go")):
+            shutil.copy2(f, dst / f.name)
+    subprocess.run(["rsync", "-a", str(work) + "/", str(ref) + "/"], check=True, capture_output=True)
+    return work, ref, base
+
+
+def build_system(group):
+    if group in SYSTEM_CACHE:
+        return SYSTEM_CACHE[group]
+    agents = (ROOT / "AGENTS.md").read_text(errors="replace")
+    spec = (ROOT / "docs" / "core-api-spec.md").read_text(errors="replace")
+    if group == "harness-on":
+        s = (
+            "You are a senior Go engineer implementing a task inside a working copy of the gGo framework repository. "
+            "Work until the task is complete and its tests pass, then reply with a one-paragraph summary and no tool call."
+            + NL + NL + "Repository entrypoint (AGENTS.md):" + NL + agents
+            + NL + NL + "Core and Kit API spec (docs/core-api-spec.md):" + NL + spec
+            + NL + NL + "Tooling notes: use the bash tool for everything (go build, go test, go vet, and the harness gates "
+            "`go run ./cmd/ggo check --mode=diff --format=json` and `--mode=audit --format=json`). "
+            "A ggo MCP server also exists in this project, but in this environment its capabilities are reached through the same CLI commands via bash."
+        )
+    else:
+        s = (
+            "You are a senior Go engineer implementing a task inside a working copy of a Go repository. "
+            "Use go build, go test and go vet to check your work. "
+            "Work until the task is complete and its tests pass, then reply with a one-paragraph summary and no tool call."
+        )
+    SYSTEM_CACHE[group] = s
+    return s
+
+
+def run_agent(system, work, prompt, cap_steps, cap_seconds, cap_tokens):
+    messages = [{"role": "user", "content": prompt}]
+    turns = 0
+    gate_turns = 0
+    tokens = 0
+    finished = False
+    error = None
+    transcript = []
+    t0 = time.time()
+    while turns < cap_steps and time.time() - t0 < cap_seconds and tokens < cap_tokens:
+        out, e = api_call(system, messages)
+        if e:
+            error = e
+            break
+        usage = out.get("usage") or {}
+        tokens += int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
+        blocks = out.get("content") or []
+        tool_uses = [b for b in blocks if b.get("type") == "tool_use"]
+        for b in blocks:
+            if b.get("type") == "text" and b.get("text"):
+                transcript.append("assistant: " + b["text"])
+        if not tool_uses:
+            finished = out.get("stop_reason") == "end_turn"
+            break
+        turns += 1
+        is_gate = False
+        results = []
+        for tu in tool_uses:
+            name = tu.get("name")
+            inp = tu.get("input") or {}
+            if name == "bash":
+                cmd = str(inp.get("command") or "")
+                if any(g in cmd for g in GATE_MARKS):
+                    is_gate = True
+                res = run_bash(cmd, work)
+            elif name == "read_file":
+                p = under(work, str(inp.get("path") or ""))
+                if p is None:
+                    res = "error: path escapes the working copy"
+                else:
+                    try:
+                        res = trunc(Path(p).read_text(errors="replace"), 40000)
+                    except Exception as ex:
+                        res = "error: " + str(ex)
+            elif name == "write_file":
+                p = under(work, str(inp.get("path") or ""))
+                if p is None:
+                    res = "error: path escapes the working copy"
+                else:
+                    try:
+                        Path(p).parent.mkdir(parents=True, exist_ok=True)
+                        content = str(inp.get("content") or "")
+                        with open(p, "w", encoding="utf-8", errors="replace") as fh:
+                            fh.write(content)
+                        res = "ok: " + str(len(content)) + " bytes written"
+                    except Exception as ex:
+                        res = "error: " + str(ex)
+            else:
+                res = "error: unknown tool " + str(name)
+            results.append({"type": "tool_result", "tool_use_id": tu.get("id"), "content": [{"type": "text", "text": res}]})
+            transcript.append("tool " + str(name) + ": " + trunc(res, 200))
+        if is_gate:
+            gate_turns += 1
+        messages.append({"role": "assistant", "content": blocks})
+        messages.append({"role": "user", "content": results})
+    return {
+        "turns": turns, "gate_turns": gate_turns, "tokens": tokens,
+        "finished": finished, "error": error,
+        "seconds": round(time.time() - t0, 1), "transcript": transcript,
+    }
+
+
+def run_verify(task, work):
+    results = []
+    allpass = True
+    for cmd in task.get("verify") or []:
+        try:
+            p = subprocess.run(cmd, shell=True, cwd=str(work), capture_output=True, text=True, errors="replace", timeout=600)
+            ok = p.returncode == 0
+            tail = "" if ok else trunc((p.stdout or "") + (p.stderr or ""), 1500)
+        except subprocess.TimeoutExpired:
+            ok = False
+            tail = "timeout after 600s"
+        except Exception as e:
+            ok = False
+            tail = "error: " + str(e)
+        results.append({"command": cmd, "passed": ok, "fail_tail": tail})
+        allpass = allpass and ok
+    return allpass, results
+
+
+def count_violations(work):
+    cmd = "go run ./cmd/ggo check --mode=audit --format=json"
+    try:
+        p = subprocess.run(cmd, shell=True, cwd=str(work), capture_output=True, text=True, errors="replace", timeout=600)
+        d = json.loads(p.stdout)
+        return int(d.get("total") or 0), None
+    except Exception as e:
+        return 0, type(e).__name__ + ": " + str(e)
+
+
+def changed_lines(ref, work):
+    cmd = "diff -ruN " + shlex.quote(str(ref)) + " " + shlex.quote(str(work))
+    p = subprocess.run(cmd, shell=True, capture_output=True, text=True, errors="replace")
+    n = 0
+    for line in p.stdout.splitlines():
+        if line.startswith("+++") or line.startswith("---"):
+            continue
+        if line.startswith("+") or line.startswith("-"):
+            n += 1
+    return n
+
+
+def run_sample(task, group, rnd, out_dir, opts):
+    name = task["id"] + "-" + group + "-r" + str(rnd)
+    dst = Path(out_dir) / (name + ".json")
+    if dst.exists():
+        try:
+            if "pass" in json.loads(dst.read_text()):
+                print("skip existing " + name, flush=True)
+                return None
+        except Exception:
+            pass
+    t0 = time.time()
+    sample = {
+        "task": task["id"], "group": group, "round": rnd,
+        "pass": False, "tokens": 0, "seconds": 0.0, "verify_tax": 0.0,
+        "rework": True, "violations": 0, "changed_lines": 0,
+        "model": API["model"], "runner": API.get("runner_id", "anthropic-loop-v1"),
+    }
+    base = None
+    try:
+        work, ref, base = prepare(task["id"], task.get("fixture") or "")
+        system = build_system(group)
+        prompt = (
+            task["prompt"] + NL + NL
+            + "Repository working copy root: " + str(work)
+            + " (bash runs with this directory as cwd; read_file and write_file resolve paths under it)."
+        )
+        agent = run_agent(system, work, prompt, opts.steps, opts.minutes * 60, opts.tokens)
+        tax = 0.0
+        if agent["turns"] > 0:
+            tax = round(agent["gate_turns"] / agent["turns"], 4)
+        passed, verify_results = run_verify(task, work)
+        violations, audit_error = count_violations(work)
+        nlines = changed_lines(ref, work)
+        sample.update({
+            "pass": bool(passed),
+            "tokens": agent["tokens"],
+            "seconds": round(time.time() - t0, 1),
+            "verify_tax": tax,
+            "rework": bool((not passed) or (not agent["finished"]) or (agent["error"] is not None)),
+            "violations": violations,
+            "changed_lines": nlines,
+            "steps": agent["turns"],
+            "finished": agent["finished"],
+            "verify_results": verify_results,
+            "agent_error": agent["error"],
+        })
+        if audit_error:
+            sample["audit_error"] = audit_error
+        (Path(out_dir) / (name + ".transcript.txt")).write_text(NL.join(agent["transcript"]), errors="replace")
+    except Exception as e:
+        sample["agent_error"] = type(e).__name__ + ": " + str(e)
+        sample["rework"] = True
+    finally:
+        if base is not None and not opts.keep:
+            shutil.rmtree(str(base), ignore_errors=True)
+    tmp = dst.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(sample, ensure_ascii=False, indent=2))
+    tmp.replace(dst)
+    print(
+        "done " + name + " pass=" + str(sample["pass"]) + " tokens=" + str(sample["tokens"])
+        + " s=" + str(sample["seconds"]), flush=True,
+    )
+    return sample
+
+
+def main():
+    global API
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tasks", default="evals/tasks.json")
+    ap.add_argument("--out", default="evals/results")
+    ap.add_argument("--rounds", type=int, default=5)
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--groups", default="harness-on,harness-off")
+    ap.add_argument("--only", default="")
+    ap.add_argument("--steps", type=int, default=80)
+    ap.add_argument("--minutes", type=int, default=15)
+    ap.add_argument("--tokens", type=int, default=400000)
+    ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--channel", default="minimax", choices=["minimax", "glm"])
+    opts = ap.parse_args()
+
+    env = load_env(ROOT / ".env")
+    if opts.channel == "glm":
+        API = {
+            "provider": "openai",
+            "base": env.get("GLM_BASE_URL1", ""),
+            "key": env.get("GLM_API_KEY1", ""),
+            "model": env.get("GLM_MODEL1", ""),
+            "thinking": env.get("GLM_THINKING", "").lower() not in ("", "off", "false", "0", "disabled"),
+        }
+    else:
+        API = {
+            "provider": "anthropic",
+            "base": env.get("LLM_BASE", ""),
+            "key": env.get("LLM_API_KEY", ""),
+            "model": env.get("LLM_MODEL", "MiniMax-M3.1-Flash"),
+            "thinking": env.get("LLM_THINKING", "").lower() not in ("", "off", "false", "0"),
+        }
+    API["runner_id"] = "openai-loop-v1" if opts.channel == "glm" else "anthropic-loop-v1"
+    if not API["base"] or not API["key"] or not API["model"]:
+        print("missing channel env for " + opts.channel + " in .env", file=sys.stderr)
+        return 2
+
+    tasks_path = Path(opts.tasks) if os.path.isabs(opts.tasks) else ROOT / opts.tasks
+    data = json.loads(tasks_path.read_text())
+    tasks = data.get("tasks") if isinstance(data, dict) else data
+    wanted = [t for t in tasks if not opts.only or t["id"] in opts.only.split(",")]
+    groups = [g.strip() for g in opts.groups.split(",") if g.strip()]
+    out_dir = Path(opts.out) if os.path.isabs(opts.out) else ROOT / opts.out
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    jobs = []
+    for t in wanted:
+        for g in groups:
+            for r in range(1, opts.rounds + 1):
+                jobs.append((t, g, r))
+    print("planned samples: " + str(len(jobs)), flush=True)
+    ok_count = 0
+    ran = 0
+    with ThreadPoolExecutor(max_workers=opts.workers) as pool:
+        futs = {pool.submit(run_sample, t, g, r, str(out_dir), opts): (t["id"], g, r) for t, g, r in jobs}
+        for f in as_completed(futs):
+            try:
+                s = f.result()
+            except Exception as e:
+                print("sample " + str(futs[f]) + " crashed: " + str(e), flush=True)
+                continue
+            if s is None:
+                continue
+            ran += 1
+            if s["pass"]:
+                ok_count += 1
+    print("summary: ran=" + str(ran) + " pass=" + str(ok_count) + " of planned=" + str(len(jobs)), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

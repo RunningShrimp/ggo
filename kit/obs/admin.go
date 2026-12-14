@@ -44,7 +44,11 @@ type AdminServer struct {
 type AdminServerConfig = AdminConfig
 
 // NewAdminServer 构造期校验地址并装配路由（不监听）。
-func NewAdminServer(cfg AdminConfig) (*AdminServer, error) {
+func NewAdminServer(opts ...AdminOption) (*AdminServer, error) {
+	var cfg AdminConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
 	addr := cfg.Addr
 	if addr == "" {
 		addr = "127.0.0.1:9091"
@@ -155,6 +159,15 @@ func readyzHandler(checkers map[string]core.HealthChecker, logger *slog.Logger) 
 // ListenAndServe 启动管理面（阻塞；用 go AdminServer.ListenAndServe() 后台运行）。
 func (a *AdminServer) ListenAndServe() error {
 	err := a.srv.ListenAndServe()
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+// Serve 在给定监听器上启动管理面（与 ListenAndServe 对称，便于部署方或测试注入端口）。
+func (a *AdminServer) Serve(l net.Listener) error {
+	err := a.srv.Serve(l)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}

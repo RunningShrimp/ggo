@@ -31,6 +31,7 @@ type bindPlan struct {
 	vals  []valueValidator
 
 	hasQuery        bool // 存在 query 绑定字段：bind 期才解析查询串（热路径零成本跳过）
+	hasMultiQuery   bool // query 含 []string（multi）字段：需整表 ParseQuery，否则单值零分配扫描
 	hasCustomVal    bool // *Req 实现 Validate() error
 	hasCustomValCtx bool // *Req 实现 ValidateWithContext(context.Context) error
 }
@@ -105,7 +106,9 @@ func compileBindPlan(reqType reflect.Type, pattern string) (*bindPlan, error) {
 	for _, s := range plan.steps {
 		if s.source == srcQuery {
 			plan.hasQuery = true
-			break
+			if s.multi != nil {
+				plan.hasMultiQuery = true
+			}
 		}
 	}
 	pt := reflect.PointerTo(reqType)
@@ -384,6 +387,30 @@ func decodeJSON(r *http.Request, req any) error {
 	return nil
 }
 
+// rawQueryValue 按 ParseQuery 语义在 RawQuery 中找首个匹配值（单值绑定额消费 raws[0]，
+// 即首次出现）。与 r.URL.Query() 的一致性：& 分隔、首个 = 分键值、QueryUnescape 失败
+// 或含分号的对被跳过（ParseQuery 对其报错且丢弃该对，Query() 丢弃错误保留成功对）。
+func rawQueryValue(raw, name string) (string, bool) {
+	for raw != "" {
+		var pair string
+		pair, raw, _ = strings.Cut(raw, "&")
+		if pair == "" || strings.Contains(pair, ";") {
+			continue
+		}
+		key, val, _ := strings.Cut(pair, "=")
+		uk, kerr := url.QueryUnescape(key)
+		if kerr != nil || uk != name {
+			continue
+		}
+		uv, verr := url.QueryUnescape(val)
+		if verr != nil {
+			continue
+		}
+		return uv, true
+	}
+	return "", false
+}
+
 // bind 执行计划绑定：path → query → header → default；JSON 字段在 decodeJSON 步骤处理。
 func (p *bindPlan) bind(r *http.Request, ptr unsafe.Pointer) []FieldViolation {
 	if p.reqEmpty {
@@ -391,8 +418,8 @@ func (p *bindPlan) bind(r *http.Request, ptr unsafe.Pointer) []FieldViolation {
 	}
 	var out []FieldViolation
 	var q url.Values
-	if p.hasQuery {
-		q = r.URL.Query()
+	if p.hasQuery && p.hasMultiQuery {
+		q = r.URL.Query() // 仅 []string 字段需要整表；纯单值查询走 rawQueryValue 零分配扫描
 	}
 	for _, s := range p.steps {
 		// 违规字段名优先用绑定参数名（path:id → "id"），与 API 文档中的参数一致。
@@ -411,8 +438,15 @@ func (p *bindPlan) bind(r *http.Request, ptr unsafe.Pointer) []FieldViolation {
 				raws, present = one[:], true
 			}
 		case srcQuery:
-			if vs, ok := q[s.name]; ok && len(vs) > 0 {
-				raws, present = vs, true
+			if p.hasMultiQuery {
+				if vs, ok := q[s.name]; ok && len(vs) > 0 {
+					raws, present = vs, true
+				}
+			} else if v, ok := rawQueryValue(r.URL.RawQuery, s.name); ok {
+				// 栈上单值切片，与 srcPath 同法，避免 map+[]string 两次堆分配。
+				var one [1]string
+				one[0] = v
+				raws, present = one[:], true
 			}
 		case srcHeader:
 			if vs := r.Header[s.canon]; len(vs) > 0 {

@@ -1,0 +1,24 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/ggo-framework/ggo/core
+cpu: Apple M4
+BenchmarkStaticRoute-10        	 6623336	       179.0 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6942465	       177.1 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6916538	       174.2 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6910024	       174.2 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6927013	       174.2 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6810996	       176.3 ns/op	     144 B/op	       3 allocs/op
+BenchmarkBindRoute-10          	 2026372	       593.0 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 2026762	       602.5 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 2022418	       620.3 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 1756113	       647.0 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 2033100	       589.9 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 2038232	       588.4 ns/op	     787 B/op	      11 allocs/op
+BenchmarkMiddlewareChain-10    	  656706	      1858 ns/op	    1287 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  636892	      1983 ns/op	    1287 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  635620	      1953 ns/op	    1288 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  651278	      1867 ns/op	    1288 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  653324	      1904 ns/op	    1288 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  528124	      2548 ns/op	    1287 B/op	      18 allocs/op
+PASS
+ok  	github.com/ggo-framework/ggo/core	22.824s

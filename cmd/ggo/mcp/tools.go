@@ -64,17 +64,29 @@ func toolDefinitions() []toolDef {
 				"required": []string{"target"},
 			},
 		},
+		{
+			Name:        "ggo_contract_snapshot",
+			Description: "Read a same-instance exported OpenAPI snapshot (written by the app own test via httptest) and list exact endpoint paths, auth scheme and required perms. Read-only: never executes the app or visits a running server. Reports stale snapshots (older than sources) and truncation explicitly instead of guessing.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"snapshot": map[string]any{"type": "string", "description": "path to the exported openapi.json snapshot"},
+				},
+				"required": []string{"snapshot"},
+			},
+		},
 	}
 }
 
 // runTool 分发工具调用；错误以工具结果（isError）而非协议错误返回。
 func (s *Server) runTool(name string, args json.RawMessage) (string, error) {
 	var a struct {
-		Depth  int    `json:"depth"`
-		Filter string `json:"filter"`
-		Mode   string `json:"mode"`
-		Base   string `json:"base"`
-		Target string `json:"target"`
+		Depth    int    `json:"depth"`
+		Filter   string `json:"filter"`
+		Mode     string `json:"mode"`
+		Base     string `json:"base"`
+		Target   string `json:"target"`
+		Snapshot string `json:"snapshot"`
 	}
 	if len(args) > 0 {
 		if err := json.Unmarshal(args, &a); err != nil {
@@ -90,6 +102,8 @@ func (s *Server) runTool(name string, args json.RawMessage) (string, error) {
 		return s.checkDiff(a.Mode, a.Base)
 	case "ggo_run_behavior_test":
 		return s.runBehaviorTest(a.Target)
+	case "ggo_contract_snapshot":
+		return s.contractSnapshot(a.Snapshot)
 	default:
 		return "", fmt.Errorf("unknown tool %q", name)
 	}
@@ -166,12 +180,13 @@ func buildTree(dir, name string, depth int) *treeNode {
 }
 
 type endpoint struct {
-	Method  string `json:"method"`
-	Pattern string `json:"pattern"`
-	Auth    string `json:"auth,omitempty"`
-	Handler string `json:"handler,omitempty"`
-	File    string `json:"file"`
-	Line    int    `json:"line"`
+	Method     string `json:"method"`
+	Pattern    string `json:"pattern"`
+	Auth       string `json:"auth,omitempty"`
+	Handler    string `json:"handler,omitempty"`
+	File       string `json:"file"`
+	Line       int    `json:"line"`
+	Incomplete string `json:"incomplete,omitempty"`
 }
 
 // endpointInspect 用 go/ast 扫描 core.{Get,Post,Put,Delete,Route,Patch} 调用，
@@ -197,13 +212,14 @@ func (s *Server) endpointInspect(filter string) (string, error) {
 		if perr != nil {
 			return nil
 		}
+		groups, dynamic := collectGroups(f)
 		ast.Inspect(f, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
 				return true
 			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok {
+			sel := selFromFun(call.Fun)
+			if sel == nil {
 				return true
 			}
 			fn := sel.Sel.Name
@@ -224,17 +240,25 @@ func (s *Server) endpointInspect(filter string) (string, error) {
 			if patternIdx < 0 {
 				return true
 			}
-			if fn == "Route" && patternIdx > 0 {
-				ep.Method = strings.ToUpper(strLit(call.Args[0]))
+			if (fn == "Route" || fn == "Raw") && patternIdx > 0 {
+				// method 恒在 pattern 前一位实参：方法形态 r.Route("GET","/p",…)
+				// 在 Args[patternIdx-1]；包级 core.Raw(r,"GET","/p",h) 的 router
+				// 实参占 Args[0]，method 仍在 pattern 前一位。
+				ep.Method = strings.ToUpper(strLit(call.Args[patternIdx-1]))
 			}
 			if hi := patternIdx + 1; hi < len(call.Args) {
 				ep.Handler = exprString(call.Args[hi])
 			}
-			for _, arg := range call.Args[patternIdx+1:] {
-				if s := exprString(arg); strings.Contains(s, "Require") || strings.Contains(s, "Public") || strings.Contains(s, "Auth") {
-					ep.Auth = s
+			// 组前缀：仅当接收者是同文件字面量 Group 变量时拼接；动态前缀
+			// 不补猜，显式标注不完整（docs/roadmap-2027.md 契约的输入边界）。
+			if id, ok := sel.X.(*ast.Ident); ok {
+				if pfx, lit := groups[id.Name]; lit {
+					ep.Pattern = pathJoinPrefix(pfx, ep.Pattern)
+				} else if dynamic[id.Name] {
+					ep.Incomplete = "group prefix is dynamic; full path not inferable from AST"
 				}
 			}
+			ep.Auth = authString(call.Args[patternIdx+1:])
 			if filter == "" || strings.Contains(strings.ToLower(ep.Pattern+ep.Handler), strings.ToLower(filter)) {
 				ep.Line = fset.Position(call.Pos()).Line
 				eps = append(eps, ep)
@@ -258,7 +282,7 @@ func (s *Server) endpointInspect(filter string) (string, error) {
 
 func isRouteFn(name string) bool {
 	switch name {
-	case "Get", "Post", "Put", "Delete", "Patch", "Route":
+	case "Get", "Post", "Put", "Delete", "Patch", "Route", "Raw":
 		return true
 	}
 	return false
@@ -296,6 +320,103 @@ func relPath(root, path string) string {
 		return path
 	}
 	return filepath.ToSlash(r)
+}
+
+// selFromFun 解包显式泛型实例化（core.Route[T](…) 在 AST 里是
+// IndexExpr/IndexListExpr 包住 SelectorExpr），返回内层 SelectorExpr。
+func selFromFun(e ast.Expr) *ast.SelectorExpr {
+	switch v := e.(type) {
+	case *ast.SelectorExpr:
+		return v
+	case *ast.IndexExpr:
+		return selFromFun(v.X)
+	case *ast.IndexListExpr:
+		return selFromFun(v.X)
+	}
+	return nil
+}
+
+// collectGroups 收集同文件 r.Group("字面量") 形态：变量名→前缀与动态
+// 前缀集合；前缀非字面量时不推断，只登记 dynamic。
+func collectGroups(f *ast.File) (map[string]string, map[string]bool) {
+	groups := map[string]string{}
+	dynamic := map[string]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || len(assign.Rhs) != 1 {
+			return true
+		}
+		call, ok := assign.Rhs[0].(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel := selFromFun(call.Fun)
+		if sel == nil || sel.Sel.Name != "Group" || len(call.Args) == 0 {
+			return true
+		}
+		pfx := strLit(call.Args[0])
+		for _, lhs := range assign.Lhs {
+			if id, ok := lhs.(*ast.Ident); ok {
+				if pfx != "" {
+					groups[id.Name] = pfx
+				} else {
+					dynamic[id.Name] = true
+				}
+			}
+		}
+		return true
+	})
+	return groups, dynamic
+}
+
+// authString 从端点选项实参里无损提取策略名与权限字面量；
+// 非字面量实参显式标 dynamic，不补猜。
+func authString(args []ast.Expr) string {
+	for _, arg := range args {
+		call, ok := arg.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		name := exprString(call.Fun)
+		if !strings.Contains(name, "Require") && !strings.Contains(name, "Public") && !strings.Contains(name, "Auth") {
+			continue
+		}
+		base := name
+		if i := strings.LastIndex(base, "."); i >= 0 {
+			base = base[i+1:]
+		}
+		if base == "Public" {
+			return "Public"
+		}
+		parts := make([]string, 0, len(call.Args))
+		dynamicArg := false
+		for _, a := range call.Args {
+			if s := strLit(a); s != "" {
+				parts = append(parts, s)
+			} else {
+				dynamicArg = true
+			}
+		}
+		if dynamicArg {
+			return base + "(<dynamic>)"
+		}
+		return base + "(" + strings.Join(parts, ",") + ")"
+	}
+	return ""
+}
+
+// pathJoinPrefix 拼接组前缀与路由 pattern（斜杠有无均可）。
+func pathJoinPrefix(prefix, pattern string) string {
+	if prefix == "" {
+		return pattern
+	}
+	if !strings.HasSuffix(prefix, "/") && !strings.HasPrefix(pattern, "/") {
+		return prefix + "/" + pattern
+	}
+	if strings.HasSuffix(prefix, "/") && strings.HasPrefix(pattern, "/") {
+		return prefix + pattern[1:]
+	}
+	return prefix + pattern
 }
 
 // checkDiff 复用 analyzer.Run 输出门禁 JSON。
@@ -338,6 +459,131 @@ func (s *Server) runBehaviorTest(target string) (string, error) {
 	summary := fmt.Sprintf("$ go test -race -count=1 %s\nexit=%v\n\n%s",
 		target, exitString(err), truncate(string(out), s.opts.MaxChars))
 	return summary, nil
+}
+
+// contractSnapshot 读取应用自有测试经 httptest 导出的同一实例 OpenAPI
+// 快照（契约的输入边界：只读文件，不执行业务程序、不访问运行中的服务），
+// 映射完整路径与精确权限；快照早于源码时显式报 stale，不补猜。
+func (s *Server) contractSnapshot(snapshot string) (string, error) {
+	if snapshot == "" {
+		return "", fmt.Errorf("snapshot path is required")
+	}
+	b, err := os.ReadFile(snapshot)
+	if err != nil {
+		return "", fmt.Errorf("read snapshot: %w", err)
+	}
+	var doc struct {
+		Openapi string `json:"openapi"`
+		Info    struct {
+			Title   string `json:"title"`
+			Version string `json:"version"`
+		} `json:"info"`
+		Paths map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return "", fmt.Errorf("parse snapshot: %w", err)
+	}
+	out := struct {
+		Source    string          `json:"source"`
+		Openapi   string          `json:"openapi,omitempty"`
+		Title     string          `json:"title,omitempty"`
+		Version   string          `json:"version,omitempty"`
+		Stale     bool            `json:"stale"`
+		StaleNote string          `json:"stale_note,omitempty"`
+		Truncated bool            `json:"truncated"`
+		Endpoints []snapshotEntry `json:"endpoints"`
+	}{Source: snapshot, Openapi: doc.Openapi, Title: doc.Info.Title, Version: doc.Info.Version, Endpoints: []snapshotEntry{}}
+	for path, methods := range doc.Paths {
+		for m, raw := range methods {
+			if m == "parameters" || m == "summary" || m == "description" || strings.HasPrefix(m, "x-") {
+				continue
+			}
+			var op struct {
+				Security  []map[string]any `json:"security"`
+				Responses map[string]any   `json:"responses"`
+			}
+			_ = json.Unmarshal(raw, &op)
+			e := snapshotEntry{Method: strings.ToUpper(m), Path: path, Perms: []string{}}
+			if len(op.Security) == 1 {
+				for scheme, v := range op.Security[0] {
+					e.Scheme = scheme
+					if arr, ok := v.([]any); ok {
+						for _, p := range arr {
+							if ps, ok := p.(string); ok {
+								e.Perms = append(e.Perms, ps)
+							}
+						}
+					}
+				}
+				sort.Strings(e.Perms)
+			} else if len(op.Security) > 1 {
+				e.Incomplete = "multiple security requirements; cannot decide one scheme"
+			}
+			for code := range op.Responses {
+				e.SuccessCodes = append(e.SuccessCodes, code)
+			}
+			sort.Strings(e.SuccessCodes)
+			out.Endpoints = append(out.Endpoints, e)
+		}
+	}
+	sort.Slice(out.Endpoints, func(i, j int) bool {
+		if out.Endpoints[i].Path != out.Endpoints[j].Path {
+			return out.Endpoints[i].Path < out.Endpoints[j].Path
+		}
+		return out.Endpoints[i].Method < out.Endpoints[j].Method
+	})
+	if fi, err := os.Stat(snapshot); err == nil {
+		if newest, ok := newestSourceMod(s.opts.Root); ok && newest.After(fi.ModTime()) {
+			out.Stale = true
+			out.StaleNote = "snapshot is older than source files; treat the endpoint list as an expired summary (incomplete)"
+		}
+	}
+	b2, _ := json.MarshalIndent(out, "", " ")
+	res := string(b2)
+	if len(res) > s.opts.MaxChars {
+		out.Truncated = true
+		if b3, err := json.MarshalIndent(out, "", " "); err == nil {
+			res = string(b3)
+		}
+		res = truncate(res, s.opts.MaxChars)
+	}
+	return res, nil
+}
+
+type snapshotEntry struct {
+	Method       string   `json:"method"`
+	Path         string   `json:"path"`
+	Scheme       string   `json:"scheme,omitempty"`
+	Perms        []string `json:"perms,omitempty"`
+	SuccessCodes []string `json:"success_codes,omitempty"`
+	Incomplete   string   `json:"incomplete,omitempty"`
+}
+
+// newestSourceMod 返回 root 下最新 .go 源文件修改时间（测试数据目录除外）。
+func newestSourceMod(root string) (time.Time, bool) {
+	var newest time.Time
+	ok := false
+	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", "testdata", ".gomodcache", "node_modules":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		if fi, err := d.Info(); err == nil && fi.ModTime().After(newest) {
+			newest = fi.ModTime()
+			ok = true
+		}
+		return nil
+	})
+	return newest, ok
 }
 
 func exitString(err error) string {

@@ -1,0 +1,13 @@
+== ggo check audit (clean tree) ==
+passed= True total= 0
+== MCP stdio tools/list ==
+      19
+MCP-TOOLS: NOT-FOUND
+MCP-TOOLS: NOT-FOUND
+INIT-OK: True
+MCP-TOOLS: ['ggo_check_diff', 'ggo_contract_snapshot', 'ggo_endpoint_inspect', 'ggo_project_map', 'ggo_run_behavior_test']
+== MCP 结论（修正前两轮误判）==
+进程组级探针（start_new_session+killpg 防孤儿）：initialize 握手 INIT-OK=True，tools/list 返回 5 工具（ggo_check_diff/ggo_contract_snapshot/ggo_endpoint_inspect/ggo_project_map/ggo_run_behavior_test）。
+Serve() 对 stdin EOF 正常退出（cmd/ggo/mcp/server.go:84-85：err == io.EOF 时 return nil）。
+误判留痕：此前「EOF 不退出」结论作废——根因是探针方法缺陷：kill 只杀 go run 包装进程，编译出的子进程存活，其 stdout 重定向文件被孤儿子进程继续写入（parse-error 回环窗口），非服务端缺陷。膨胀的 /tmp/acc-mcp-all.txt（2GB/411MB）两份均已删除。
+补记 2026-12-14 00:55 · lead

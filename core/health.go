@@ -55,7 +55,22 @@ func (a *App) mountSystemRoutes() {
 		writeJSONOK(w, map[string]any{"endpoints": a.Endpoints()})
 	})
 	a.mux.HandleFunc("GET /docs/openapi.json", func(w http.ResponseWriter, r *http.Request) {
-		writeJSONOK(w, openAPIDocument(a.endpoints, a.serviceTitle, a.serviceVersion, a.addr))
+		doc, err := openAPIDocument(a.endpoints, a.securitySchemes, a.serviceTitle, a.serviceVersion, a.addr)
+		if err != nil {
+			// fail-closed：无法如实描述安全语义时拒绝发布契约体（docs/roadmap-2027.md 决策 2-B）。
+			a.logger.Error("openapi generation refused", "error", err.Error())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{
+					"kind":    "internal",
+					"code":    "DOCS_GENERATION_REFUSED",
+					"message": err.Error(),
+				},
+			})
+			return
+		}
+		writeJSONOK(w, doc)
 	})
 }
 

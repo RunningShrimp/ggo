@@ -37,7 +37,6 @@ type AuthVerifier interface {
 // 私有 Context Key 规范（docs/design/01 §6.2）：未导出空结构体类型杜绝字符串 Key 冲突，
 // 仅用于跨边界请求元数据（RequestID、Principal），严禁传递业务函数参数。
 type ctxKeyRequestID struct{}
-type ctxKeyPrincipal struct{}
 
 // Context 是 gGo 的请求上下文：封装标准库请求能力与身份/追踪快捷入口，
 // 由 sync.Pool 复用并在请求结束时清空引用防止内存泄漏与脏读。
@@ -117,10 +116,6 @@ func bindContext(c *Context, w http.ResponseWriter, r *http.Request) {
 	c.w = w
 	c.requestID = requestIDFromContext(r.Context())
 	c.traceID = traceIDFromRequest(r)
-	if p, ok := r.Context().Value(ctxKeyPrincipal{}).(Principal); ok {
-		c.principal = p
-		c.hasPrincipal = true
-	}
 }
 
 // newRequestID 生成不可伪造的请求 ID：crypto/rand 而非 math/rand（安全基线 S 类）。
@@ -130,7 +125,10 @@ func newRequestID() string {
 		// crypto/rand 失败属于环境级异常；退化为不可预测性更弱的占位并让上层日志暴露。
 		return "req_fallback"
 	}
-	return "req_" + hex.EncodeToString(b[:])
+	var buf [4 + 24]byte // "req_" + 12 字节 hex
+	copy(buf[:], "req_")
+	hex.Encode(buf[4:], b[:])
+	return string(buf[:]) // 单次分配替代 EncodeToString+拼接的两次
 }
 
 func requestIDFromContext(ctx context.Context) string {
@@ -145,10 +143,6 @@ func requestIDFromContext(ctx context.Context) string {
 
 func contextWithRequestID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, ctxKeyRequestID{}, id)
-}
-
-func contextWithPrincipal(ctx context.Context, p Principal) context.Context {
-	return context.WithValue(ctx, ctxKeyPrincipal{}, p)
 }
 
 // traceIDFromRequest 解析 W3C TraceContext 的 traceparent 头，提取 32 位十六进制 TraceID。
