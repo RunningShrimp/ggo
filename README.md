@@ -6,7 +6,16 @@ gGo 是一个基于 `net/http` 的 Go Web 框架。写一个接口时，你在�
 
 ## 快速开始
 
+本仓库公开托管在 [RunningShrimp/ggo](https://github.com/RunningShrimp/ggo)，先克隆到本地：
+
+```sh
+git clone https://github.com/RunningShrimp/ggo.git
+cd ggo
+```
+
 本仓库需要 [Go 1.26.0 或更高版本](go.mod)。先在仓库根目录启动[订单示例](examples/order/)，再用 `curl` 发送请求。
+
+> [go.mod](go.mod) 里的模块路径还是 `github.com/ggo-framework/ggo`，和托管地址不一致，`go get` 暂时装不到这个框架。想在自己的项目里引用，请用上面克隆的本仓库，在自己的 `go.mod` 里加一行 `replace github.com/ggo-framework/ggo => <本仓库本地路径>`。
 
 ```sh
 go run ./examples/order
@@ -161,6 +170,7 @@ go test -race -count=1 ./...
 go vet ./...
 test -z "$(gofmt -l . | grep -v -e testdata -e '.gomodcache')"
 go run ./cmd/ggo check --mode=audit --format=json
+bash scripts/check_vuln.sh
 ```
 
 `ggo check` 会检查跨模块导入、重复处理错误、遗漏鉴权策略等问题。开发时可以用 `go run ./cmd/ggo check --mode=diff --format=json` 只检查相对 `HEAD` 有改动的文件。全部七条规则见 [analyzer/rules.go](analyzer/rules.go)。
@@ -183,3 +193,4 @@ go run ./cmd/ggo mcp --root .
 - [Core 与 Kit API 规范](docs/core-api-spec.md)
 - [测试、静态分析和 MCP 工具](docs/harness-and-boundaries.md)
 - [开发路线图](docs/roadmap.md)
+- [贡献指南](CONTRIBUTING.md) 和 [变更记录](CHANGELOG.md)
