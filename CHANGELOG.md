@@ -1,0 +1,16 @@
+# Changelog
+
+本文件记录面向用户的可见变更。版本遵循[决策 1 兼容策略](docs/roadmap-2027.md)：补丁版本保持兼容；破坏性变更仅进次版本，并提前声明弃用与迁移说明。
+
+## v0.1.0 (2026-12-14)
+
+首个版本（本地预演标签；对外发布与公开模块安装另待授权，见 docs/agent-queue.md X-01/X-PUB）。
+
+- **core 微内核**：app 生命周期、路由（显式鉴权策略）、请求绑定与编译期校验计划、统一错误体系、有界上下文与连接池、中间件链（Recover/RequestID/MaxBody/AccessLog/Auth Gate）、健康探针、OTel 追踪导出。运行时零第三方依赖（Go 1.24+ 标准库）。
+- **kit 企业套件**：config、obs、resilience（限流/重试/熔断/超时）、auth（JWT 验证器与权限）、data（database/sql 事务六行为）、jobs（任务队列，OnStop 排空缓冲）。仅依赖 core 与标准库。
+- **analyzer**：GGO001–GGO007 七条静态规则；GGO003 覆盖模块内 `_test.go`，行注释 `ggo:allow` 豁免留痕。
+- **cmd/ggo**：`check --mode=diff|audit` 门禁、契约快照、端点检查、项目地图、行为验证、`mcp` stdio 服务（五工具）。
+- **testkit** 与示例：examples/order（教学）、examples/orderkit（生产级全链路）、examples/ruoyi（八子系统 E2E，含官方前端对接）。
+- **evals**：十题任务集、runner（Anthropic/OpenAI 兼容双通道）、summarizer 与六维基线（evals/baseline.md）。
+- **独立验收**：13 份验收报告与证据落盘 docs/acceptance/（四问终裁 A=PASS；B 项 D-SEC-01 已于 Go 1.27.5 复扫归零，D-SEC-02 待修复）。
+- **性能**：干净窗口基准 StaticRoute 175.3 ns/3 allocs、BindRoute 597.8 ns/11、MiddlewareChain 1928.5 ns/18，预算 6/6 达标（evidence/stage4-bench.txt）。
