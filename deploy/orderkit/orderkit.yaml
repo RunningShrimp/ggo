@@ -1,0 +1,83 @@
+# orderkit 生产部署清单（模板）。演示头认证不在本清单内：只接受 JWT。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orderkit
+  labels:
+    app: orderkit
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: orderkit
+  template:
+    metadata:
+      labels:
+        app: orderkit
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: orderkit
+          image: example.com/orderkit:0.2.0 # 由 examples/orderkit 构建，替换为实际镜像
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: ORDERKIT_LISTEN
+              value: ":8080"
+            - name: ORDERKIT_ENV
+              value: "prod"
+            - name: ORDERKIT_JWT_ISSUER
+              value: "https://issuer.example.com"
+            - name: ORDERKIT_JWT_AUDIENCE
+              value: "orderkit"
+            - name: ORDERKIT_JWT_HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: orderkit-jwt
+                  key: hmacSecret
+            - name: ORDERKIT_JOBS_CONCURRENCY
+              value: "4"
+            - name: ORDERKIT_JOBS_QUEUE_SIZE
+              value: "256"
+            - name: GGO_PPROF_ENABLED
+              value: "false"
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orderkit
+spec:
+  selector:
+    app: orderkit
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

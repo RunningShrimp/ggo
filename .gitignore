@@ -16,7 +16,7 @@ bench-*.txt
 .ggo-baseline.json.bak
 /.gocache/
 /.gomodcache/
-orderkit
+/orderkit
 bench-current.txt
 bench-baseline.txt
 evals/results/
