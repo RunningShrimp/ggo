@@ -1,0 +1,134 @@
+# promtool 规则单测：覆盖未在送达演练中触发的两条规则（5xx 占比、p99）
+# 以及两条已触发的规则的正反例。运行：
+#   podman run --rm --entrypoint promtool -v "$PWD/deploy/orderkit:/rules:ro" \
+#     docker.m.daocloud.io/prom/prometheus:v2.55.1 test rules /rules/alerts_test.yml
+rule_files:
+  - alerts.yml
+evaluation_interval: 1m
+
+tests:
+  # 1) 5xx 占比 10/110 ≈ 9% > 0.5%，持续 2m 后触发
+  - interval: 1m
+    input_series:
+      - series: 'ggo_http_requests_total{method="POST",route="/v1/orders",status_class="5xx"}'
+        values: '0+10x12'
+      - series: 'ggo_http_requests_total{method="POST",route="/v1/orders",status_class="2xx"}'
+        values: '0+100x12'
+      - series: 'ggo_build_info{service="orderkit",version="1.0.0",job="orderkit-admin"}'
+        values: '1x12'
+      - series: 'up{job="orderkit-admin"}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: OrderkitErrorRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              service: orderkit
+            exp_annotations:
+              summary: "orderkit 5xx 占比超过 0.5%"
+              runbook: "deploy/orderkit/runbook.md#错误率与延迟"
+  # 2) 全 2xx：不得误报
+  - interval: 1m
+    input_series:
+      - series: 'ggo_http_requests_total{method="POST",route="/v1/orders",status_class="2xx"}'
+        values: '0+100x12'
+      - series: 'ggo_build_info{service="orderkit",version="1.0.0",job="orderkit-admin"}'
+        values: '1x12'
+      - series: 'up{job="orderkit-admin"}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: OrderkitErrorRateHigh
+        exp_alerts: []
+  # 3) 全部观测落在 (2.5,5] 秒桶：p99 > 1s，持续 5m 后触发
+  - interval: 1m
+    input_series:
+      - series: 'ggo_http_request_duration_seconds_bucket{method="GET",route="/v1/orders",le="0.005"}'
+        values: '0x12'
+      - series: 'ggo_http_request_duration_seconds_bucket{method="GET",route="/v1/orders",le="0.01"}'
+        values: '0x12'
+      - series: 'ggo_http_request_duration_seconds_bucket{method="GET",route="/v1/orders",le="0.025"}'
+        values: '0x12'
+      - series: 'ggo_http_request_duration_seconds_bucket{method="GET",route="/v1/orders",le="0.05"}'
+        values: '0x12'
+      - series: 'ggo_http_request_duration_seconds_bucket{method="GET",route="/v1/orders",le="0.1"}'
+        values: '0x12'
+      - series: 'ggo_http_request_duration_seconds_bucket{method="GET",route="/v1/orders",le="0.25"}'
+        values: '0x12'
+      - series: 'ggo_http_request_duration_seconds_bucket{method="GET",route="/v1/orders",le="0.5"}'
+        values: '0x12'
+      - series: 'ggo_http_request_duration_seconds_bucket{method="GET",route="/v1/orders",le="1"}'
+        values: '0x12'
+      - series: 'ggo_http_request_duration_seconds_bucket{method="GET",route="/v1/orders",le="2.5"}'
+        values: '0x12'
+      - series: 'ggo_http_request_duration_seconds_bucket{method="GET",route="/v1/orders",le="5"}'
+        values: '0+10x12'
+      - series: 'ggo_http_request_duration_seconds_bucket{method="GET",route="/v1/orders",le="+Inf"}'
+        values: '0+10x12'
+      - series: 'ggo_http_requests_total{method="GET",route="/v1/orders",status_class="2xx"}'
+        values: '0+10x12'
+      - series: 'ggo_build_info{service="orderkit",version="1.0.0",job="orderkit-admin"}'
+        values: '1x12'
+      - series: 'up{job="orderkit-admin"}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: OrderkitLatencyP99High
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              service: orderkit
+            exp_annotations:
+              summary: "orderkit p99 超过 1s"
+              runbook: "deploy/orderkit/runbook.md#错误率与延迟"
+      - eval_time: 10m
+        alertname: OrderkitErrorRateHigh
+        exp_alerts: []
+  # 4) 抓取失败 1m 后触发 OrderkitDown
+  - interval: 1m
+    input_series:
+      - series: 'up{job="orderkit-admin"}'
+        values: '1 0 0 0 0'
+      - series: 'ggo_build_info{service="orderkit",version="1.0.0",job="orderkit-admin"}'
+        values: '1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: OrderkitDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              service: orderkit
+              job: orderkit-admin
+            exp_annotations:
+              summary: "orderkit 管理面抓取失败（实例不可用或遥测中断）"
+              runbook: "deploy/orderkit/runbook.md#遥测中断"
+  # 5) 指标消失 1m 后触发 OrderkitTelemetryStale；有 build_info 时不得误报
+  - interval: 1m
+    input_series:
+      - series: 'up{job="orderkit-admin"}'
+        values: '1x6'
+      - series: 'ggo_build_info{service="orderkit",version="1.0.0"}' # 无 job 标签 → 期望 job=... 的 absent 成立
+        values: '1x6'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: OrderkitTelemetryStale
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              service: orderkit
+              job: orderkit-admin
+            exp_annotations:
+              summary: "orderkit 指标消失（进程在但未上报）"
+              runbook: "deploy/orderkit/runbook.md#遥测中断"
+  # 6) build_info 带 job 标签在报：不得触发遥测中断
+  - interval: 1m
+    input_series:
+      - series: 'up{job="orderkit-admin"}'
+        values: '1x6'
+      - series: 'ggo_build_info{service="orderkit",version="1.0.0",job="orderkit-admin"}'
+        values: '1x6'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: OrderkitTelemetryStale
+        exp_alerts: []

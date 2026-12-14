@@ -28,7 +28,7 @@
 | B2 容量与长稳 | **UNKNOWN** | 无业务容量 P、无发压端、无 60min/1.5P/2P/72h 数据 |
 | B3 真实依赖与故障 | **部分 PASS** | 分布式五组 15/15 已过；但 18/18 事务跑在 SQLite，真实驱动未验 |
 | B4 回退与灾备 | **UNKNOWN** | 无回滚、备份恢复、RTO/RPO 演练 |
-| B5 值班可操作性 | **部分 PASS** | 入口指标 + 四条规则 + `runbook.md`；真实 Prometheus/Alertmanager 三轮送达 71.5/72.3/72.0s，实例与遥测两条告警均送达并解析（`evidence/r3-b5-alerts.txt`）。值班人 ≤10min 确认、逐笔 10/10 关联、5xx 与 p99 规则触发仍 UNKNOWN |
+| B5 值班可操作性 | **部分 PASS** | 入口指标 + 四条规则 + `runbook.md`；真实 Prometheus/Alertmanager 三轮送达 71.5/72.3/72.0s，实例与遥测两条告警均送达并解析（`evidence/r3-b5-alerts.txt`）。4 条规则语义另有 promtool 单测 6 组正反例（`evidence/r3-b5-rules-test.txt`）。值班人 ≤10min 确认、逐笔 10/10 关联（消费端 ctx 不带 trace）与 5xx/p99 端到端送达仍 UNKNOWN |
 
 B1 有 FAIL、B2/B4/B5 有 UNKNOWN，按方案「任一适用项 FAIL 即拒绝推进」→ B 不得判 PASS。
 

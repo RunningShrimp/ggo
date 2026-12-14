@@ -36,6 +36,7 @@
 | 告警规则 | `deploy/orderkit/alerts.yml`：5xx 占比 >0.5%（2m）、p99 >1s（5m）、抓取失败（`up==0`，1m）、指标消失（`absent()`，1m） | YAML 解析通过；阈值取自方案止损线 |
 | 值班手册 | `deploy/orderkit/runbook.md`：接警人、停流权限、处置步骤、已知缺口 | 与规则一一对应 |
 | 演练入口 | `scripts/drill_b5_alerts.sh`：真 Prometheus + Alertmanager → 本地 webhook，杀实例制造遥测中断，三轮计时，>300s、漏报或未解析即非零退出 | **已运行，三轮 PASS**（见下） |
+| 规则单测 | `deploy/orderkit/alerts_test.yml`：4 条规则的正例与误报反例共 6 组（5xx 占比、p99、`up==0`、`absent`） | `promtool test rules` SUCCESS，证据 `evidence/r3-b5-rules-test.txt` |
 
 ### 送达演练（2026-12-14，本地真实告警栈）
 
@@ -58,9 +59,9 @@
 ### 仍未完成（UNKNOWN）
 
 - **值班人确认 ≤10 分钟**：需要真人接警并记录处置，脚本不能代替。
-- **强制采样 10 笔、10/10 可关联授权/写入/消息**：需要真实业务流量与账本。
+- **强制采样 10 笔、10/10 可关联授权/写入/消费端**：X-04 试点已证 `traceparent→X-Trace-Id` 与写入记录（`order_events.trace_id`）10/10；但 orderkit 的 job 消费端拿到的是 worker 自己的 ctx（`kit/jobs` 不传递入队请求的 trace），消费端与请求的关联只能靠 payload。框架若要把异步段纳入同一条 trace，需要让 `Job` 携带 trace 上下文或消费端显式建 span，属 API 变更，本轮不做。
 - **租户隔离告警**：orderkit 是单租户，无此信号。
-- **5xx 与 p99 两条规则**：未在不给生产装配开后门的前提下注入，只有规则与阈值，没有触发记录。要覆盖，需要一个可注入失败的候选实例或真实异常流量。
+- **5xx 与 p99 两条规则的端到端送达**：规则语义已由 `promtool test rules` 单测覆盖（触发 + 不误报各验证），但没有真实请求把这两条告警推到 webhook 的记录——那需要在生产装配上开故障注入或真实异常流量，当前不做。
 - **构件获取过程留痕**：docker.io 前台 900s + 后台 10min 未落地；quay ≈30KB/s；GitHub release ≈20KB/s；最终由 `docker.m.daocloud.io` 在约 30 分钟拉完。这条只解释耗时，不构成结论。
 
 ## GitHub 发布面

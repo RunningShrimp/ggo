@@ -1,0 +1,5 @@
+promtool test rules 2026-12-15
+image docker.m.daocloud.io/prom/prometheus:v2.55.1 (promtool 2.55.1, rev 6d7569113f)
+cmd: podman run --rm --entrypoint promtool -v "$PWD/deploy/orderkit:/rules:ro" <image> test rules /rules/alerts_test.yml
+  SUCCESS
+
