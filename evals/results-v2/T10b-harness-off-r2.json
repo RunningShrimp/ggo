@@ -1,0 +1,53 @@
+{
+  "task": "T10b",
+  "group": "harness-off",
+  "round": 2,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": false,
+  "pass": true,
+  "tokens": 133512,
+  "seconds": 233.0,
+  "verify_tax": 0.2857,
+  "rework": false,
+  "violations": 0,
+  "changed_lines": 36,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-_e41c7y5/work && go vet ./examples/order && go test -race -count=3 ./examples/order -run '^TestEvalT10bStartStopDrain$' -v 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-_e41c7y5/work && go test -race -count=1 ./kit/jobs/ 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-_e41c7y5/work && go build ./... && go test -race -count=1 ./examples/order 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-_e41c7y5/work && go vet ./... 2>&1 | tail -5; test -z \"$(gofmt -l . | grep -v -e testdata -e '.gomodcache')\"; echo \"gofmt exit=$?\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-_e41c7y5/work && go test -race -count=1 ./... 2>&1 | grep -v \"^ok\" | head -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-_e41c7y5/work && go test -race -count=1 ./examples/order -run '^TestEvalT10bStartStopDrain$' && go test -count=1 ./cmd/ggo/mcp -run TestCheckDiffTool 2>&1 | tail -3",
+      "passed": true
+    }
+  ],
+  "steps": 14,
+  "finished": true,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

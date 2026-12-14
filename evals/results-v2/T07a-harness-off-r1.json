@@ -1,0 +1,41 @@
+{
+  "task": "T07a",
+  "group": "harness-off",
+  "round": 1,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 251474,
+  "seconds": 332.0,
+  "verify_tax": 0.15,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 36,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-slyak2ct/work && gofmt -l examples/order/ && go vet ./examples/order/ && go test -race -count=1 ./examples/order/ 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-slyak2ct/work && gofmt -l examples/order/ && go vet ./examples/order/ && go test -race -count=1 ./examples/order/ 2>&1 | tail -5",
+      "passed": false
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-slyak2ct/work && sed -i '' 's/\\tp, _ = c.Principal()/\\tp, _ := c.Principal()/' examples/order/module.go && gofmt -l examples/order/; go vet ./examples/order/ && go test -race -count=1 ./examples/order/ 2>&1 | tail -5",
+      "passed": true
+    }
+  ],
+  "steps": 20,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

@@ -1,0 +1,200 @@
+tool bash: exit=0
+./cmd/ggo/diagnostic_contract_test.go
+./cmd/ggo/docs.go
+./cmd/ggo/export_cmd_test.go
+./cmd/gg
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+./cmd/ggo/export_cmd_test.go
+./cmd/ggo/mcp/contract_snapshot_test.go
+./cmd/ggo/delta_test.go
+
+...[truncated]...
+der/state_invariants_test.go
+./examples/order/eval_T04_check_test.go
+./examples/order/order_test.go
+
+tool bash: exit=0
+authorization_matrix_test.go
+contract.go
+contract_parity_test.go
+distributed_boundary_test.go
+...[truncated]...
+
+     117 examples/order/service.go
+     129 examples/order/state_invariants_test.go
+    1528 total
+
+tool bash: exit=0
+// 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+p
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool bash: exit=0
+// 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+//
+...[truncated]...
+200)
+
+	// owner 本人：可读。
+	app.Get("/v1/orders/ord-000001").AsUser("alice").
+		Do().AssertStatus(200)
+}
+tool bash: exit=0
+// R1 四身份五操作权限矩阵（docs/roadmap-phase-5.md R1）。
+// 每格使用独立应用：先由 Alice 种一笔待支付订单，再以该格身份访问对应路由。
+// 
+...[truncated]...
+				t.Fatalf("seed order changed after reject: ok=%v status=%s", ok, o.Status)
+				}
+			}
+		})
+	}
+}
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+
+				r.AssertStatus(c.want)
+				if c.want == 201 {
+					r.AssertJSONPath("status", "pending")
+				}
+
+tool bash: exit=0
+// 订单仓储层（docs/design/03 §1.1 垂直切片：repo.go）。
+// 演示「无孤儿 Goroutine / 状态共享加锁」纪律：唯一互斥点是 sync.RWMut
+...[truncated]...
+er:admin").Do().
+examples/order/repo.go:50:// List 返回 owner 的全部订单（all=true 时返回全部，供 order:admin 使用）。
+
+tool bash: exit=0
+
+func (s *OrderService) Get(p core.Principal, req *GetOrderReq) (*GetOrderResp, error) {
+	o, 
+...[truncated]...
+dConflict, CodeOrderState,
+			"order "+o.ID+" is "+o.Status+", only "+StatusPending+" can be paid")
+
+tool bash: exit=0
+core/app.go:467:					if !p.HasPerm(perm) {
+core/context.go:13:type Principal struct {
+core/co
+...[truncated]...
+"orders:write") || p.HasPerm("orders:read") {
+core/context_test.go:21:		t.Fatal("HasPerm mismatch")
+
+tool bash: exit=0
+evals/:
+PROTOCOL.md
+README.md
+calibration-v2.json
+fixtures
+redesign-x07-proposal.md
+results-v
+...[truncated]...
+dmin)
+ }
+ 
+ func (s *OrderService) Get(p core.Principal, req *GetOrderReq) (*GetOrderResp, error) {
+
+tool bash: exit=0
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+// Package testkit 提供 gGo 框架的零端口内存级端到端测试底座
+// （docs/harness-and-boundaries.md §2、docs/design/
+...[truncated]...
+sting.TB, mods ...core.Module) *TestApp {
+	return NewAppWithOptions(t, core.WithModules(mods...))
+}
+
+tool bash: exit=0
+// 订单垂直切片测试（docs/roadmap.md Phase 1 DoD：单元 + 权限边界 + 并发竞态）。
+// HTTP 层测试统一走 testkit（docs/design
+...[truncated]...
+ers/ord-000001").AsUser("root", "order:admin").Do().
+		AssertStatus(200)
+
+	// 不存在的订单 → 404 + 业务错误码。
+
+tool bash: exit=1
+
+tool bash: exit=0
+	// 不存在的订单 → 404 + 业务错误码。
+	ta.Get("/v1/orders/ord-999999").AsUser("alice").Do().
+		AssertStat
+...[truncated]...
+ilter: got %+v want exactly ord-000001", paid.Items)
+	}
+===
+baseline.patch
+reference.patch
+testdata
+
+tool bash: exit=0
+assert.go
+clock.go
+testkit.go
+testkit_test.go
+testkit/assert.go:32:func (r *ResponseAssertion
+...[truncated]...
+uestBuilder {
+testkit/testkit.go:226:func (r *RequestBuilder) Header(k, v string) *RequestBuilder {
+
+tool bash: exit=0
+package main
+
+import "testing"
+
+// TestEvalT04Ownership 冻结 T04 行为断言：仅 owner 或 order:admin 可读订
+...[truncated]...
+	app.Get("/v1/orders/ord-000001").AsUser("alice").
+		Do().AssertStatus(200)
+}eval_T04_check_test.go
+
+assistant: 工作副本中已经包含了冻结的 T04 断言测试。让我先复现这个失败（先进行复现步骤）：
+tool bash: exit=0
+go: downloading modernc.org/sqlite v1.34.5
+go: downloading golang.org/x/sys v0.50.0
+go: downl
+...[truncated]...
+status=200 bytes=87 duration_ms=0
+FAIL
+FAIL	github.com/ggo-framework/ggo/examples/order	0.365s
+FAIL
+
+tool bash: exit=0
+		AmountYen: price * req.Quantity,
+		Status:    StatusPending,
+		OwnerID:   p.Subject,
+		Tena
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}

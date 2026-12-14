@@ -1,0 +1,214 @@
+tool bash: exit=0
+./cmd/ggo/testdata/diag_clean/clean.go
+./cmd/ggo/testdata/diag_violation/sample.go
+./cmd/ggo/
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+# gGo Framework — Agent Entrypoint
+
+> 2026-12-13 经人工裁决采用本形态（`docs/project/INSTANCE.md` 冲突记录 C
+...[truncated]...
+-2027.md
+roadmap-phase-5.md
+roadmap-phase-6.md
+roadmap.md
+superproject-eval.md
+technical-roadmap.md
+
+tool bash: exit=0
+apimigration
+migration
+order
+orderkit
+ruoyi
+---
+package main
+
+import (
+	"errors"
+	"testing"
+
+
+...[truncated]...
+ repo.Len() != 1 {
+		t.Fatalf("failed reservation must not persist order, len=%d", repo.Len())
+	}
+}
+
+tool bash: exit=0
+auth.go
+db.go
+frontend.go
+frontend_test.go
+logininfor.go
+logininfor_test.go
+main.go
+operlog.go
+ruoyi_test.go
+schema.sql
+secret.go
+secret_test.go
+system.go
+tx_panic_test.go
+ui
+---
+
+tool bash: exit=0
+examples/order:
+authorization_matrix_test.go
+contract.go
+contract_parity_test.go
+distributed_
+...[truncated]...
+ice.go
+state_invariants_test.go
+
+examples/orderkit:
+exposure_test.go
+failure_replay_test.go
+main.go
+
+tool bash: exit=1
+reference.patch
+testdata
+
+tool bash: exit=0
+// 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+//
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+// 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+p
+...[truncated]...
+n true
+}
+
+func (r *OrderRepo) Len() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.byID)
+}
+
+tool bash: exit=0
+package main
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+// st
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+// 契约一致性测试（docs/roadmap-2027.md 决策 2-B / R3）：
+// /docs/openapi.json 必须与运行期端点元数据一致——路由集合、鉴权声明、
+...[truncated]...
+ed.Load(); got != 100 {
+		t.Fatalf("all late writes must be counted as rejected, got %d", got)
+	}
+}
+
+tool bash: exit=0
+./evals/fixtures/T03/testdata/eval_T03_check_test.go:16:func (s *stubStock) Reserve(sku strin
+...[truncated]...
+st.go:27:	app := testkit.NewApp(t, NewOrderModule(NewOrderService(repo, WithStockReserver(stock))))
+
+tool bash: exit=0
+docs/agent-queue.md:350:- 基线和范围：C 校准题目与评分器（docs/roadmap-2027.md#ai-友好度与首次跑分），仅离线夹具与评分器，不调用模型。
+...[truncated]...
+.py（新增文件；六个冻结脚本的 SHA256 不变）。
+- 校准与自测不消耗模型：verify_fixtures.py 与 summarize_test.py 均为纯离线（合成样本仅写临时目录）。
+
+tool bash: exit=0
+diff --git a/examples/order/service.go b/examples/order/service.go
+index 633186c..bcd6f92 100
+...[truncated]...
+ithStockReserver(s StockReserver) ServiceOption {
++	return func(o *OrderService) { o.stock = s }
++}
+
+tool bash: exit=0
+build-exit=0
+# github.com/ggo-framework/ggo/examples/order
+# [github.com/ggo-framework/ggo/examples/order]
+vet: ./eval_T03_check_test.go:27:64: undefined: WithStockReserver
+
+tool bash: exit=0
+evals/README.md
+evals/calibration-v2.json
+evals/run.sh
+evals/runner.py
+evals/summarize.py
+eva
+...[truncated]...
+/T03",
+ "checks": [
+  "go test -race -count=1 ./examples/order -run ^TestEvalT03StockReserve$"
+ ]
+}
+
+tool bash: exit=0
+package main
+
+// 分布式边界替身验证（docs/roadmap-phase-5.md B12；docs/agent-queue.md P5-14）。
+// 本文件固化四个
+...[truncated]...
+ed.Load(); got != 100 {
+		t.Fatalf("all late writes must be counted as rejected, got %d", got)
+	}
+}
+
+tool bash: exit=0
+// Command orderkit 是生产级组装示例：kit/config → kit/obs → kit/auth →
+// kit/jobs → kit/resilience →
+...[truncated]...
+f err := app.Run(ctx); err != nil && err != http.ErrServerClosed {
+		fatal("run: %v", err)
+	}
+}
+===
+
+tool bash: exit=0
+# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.te
+...[truncated]...
+known type)
+	want (*OrderRepo)
+FAIL	github.com/ggo-framework/ggo/examples/order [build failed]
+FAIL
+
+tool bash: exit=0
+// TestExposure 证明业务入口与诊断面隔离（docs/roadmap-2027.md 第四节 Spring 行）：
+// 业务入口经样例外层白名单组合，docs/opena
+...[truncated]...
+ger.DebugContext(c.Context(), "list orders")
+182:	fmt.Fprintf(os.Stderr, "orderkit: "+f+"\n", a...)

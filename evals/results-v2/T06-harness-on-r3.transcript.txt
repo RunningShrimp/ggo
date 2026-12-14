@@ -1,0 +1,313 @@
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T06-lo6aofvn/work/cmd/ggo/testdata/diag
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	golan
+...[truncated]...
+a
+jobs
+obs
+resilience
+breaker.go
+maxinflight.go
+options.go
+ratelimit.go
+resilience_test.go
+retry.go
+
+tool read_file: package resilience
+
+import (
+	"container/list"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/ggo-
+...[truncated]...
+测试用）。
+func (rl *rateLimiter) Len() int {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	return rl.lru.Len()
+}
+
+tool read_file: package resilience
+
+import (
+	"time"
+)
+
+// BreakerOption 定制 BreakerConfig。
+type BreakerOption func(*
+...[truncated]...
+hIsFailure(f func(error) bool) BreakerOption {
+	return func(c *BreakerConfig) { c.IsFailure = f }
+}
+
+tool bash: exit=0
+./cmd/ggo/export_cmd_test.go:46:			"/v1/orders":             map[string]any{"post": op(sec("d
+...[truncated]...
+est.go:92:	ta.Post("/v1/orders/ord-000001/pay").AsUser("alice", "order:pay").Do().AssertStatus(200)
+
+tool bash: exit=0
+./core/error.go:24:	KindRateLimited
+./core/error.go:42:	case KindRateLimited:
+./core/error.go
+...[truncated]...
+d:
+./examples/orderkit/main.go:81:	limiter, err := resilience.RateLimit(resilience.RateLimitConfig{
+
+tool bash: exit=0
+apimigration
+migration
+order
+orderkit
+ruoyi
+---
+examples/order:
+authorization_matrix_test.go
+
+...[truncated]...
+ice.go
+state_invariants_test.go
+
+examples/orderkit:
+exposure_test.go
+failure_replay_test.go
+main.go
+
+tool read_file: // Command orderkit 是生产级组装示例：kit/config → kit/obs → kit/auth →
+// kit/jobs → kit/resilience → core.A
+...[truncated]...
+
+
+func fatal(f string, a ...any) {
+	fmt.Fprintf(os.Stderr, "orderkit: "+f+"\n", a...)
+	os.Exit(2)
+}
+
+tool read_file: // 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层：
+// 端点
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool read_file: // examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务；
+// 演示
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+PROTOCOL.md
+README.md
+calibration-v2.json
+fixtures
+redesign-x07-proposal.md
+results-v2
+run.sh
+...[truncated]...
+ /v1/orders 不在限流范围。
+	app.Get("/v1/orders").AsUser("alice", "order:create").Do().AssertStatus(200)
+}
+
+tool bash: exit=0
+acceptance
+acceptance-baseline.md
+acceptance-record.md
+agent-index.md
+agent-queue.md
+ai-frien
+...[truncated]...
+al-roadmap.md:155:| 24 资源上限报告 | 候选 Phase 8 | 汇总 HTTP、连接池、队列和限流桶上限。配置上限、理论估值、实测峰值分开显示，不能从连接数推断精确内存 |
+
+tool bash: exit=0
+// 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+p
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool bash: exit=0
+reference.patch
+testdata
+---
+evals/fixtures/T06/testdata/eval_T06_check_test.go
+evals/fixtures/T06/reference.patch
+---
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+	"time"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+func Te
+...[truncated]...
+dex 0000000..868ddeb
+--- /dev/null
++++ b/examples/order/ratelimit.go
+@@ -0,0 +1,28 @@
++package main
+
+tool bash: exit=0
+./evals/fixtures/T06/testdata/eval_T06_check_test.go:11:	app := testkit.NewApp(t, NewOrderMod
+...[truncated]...
+OrderModule(NewOrderService(NewOrderRepo()), WithCreateRateLimiter(orderCreateRateLimiter(10, 5))))
+
+tool bash: exit=0
++package main
++
++import (
++	"net/http"
++
++	"github.com/ggo-framework/ggo/core"
++	"github.com/
+...[truncated]...
+v1/orders" {
++				lim(next).ServeHTTP(w, r)
++				return
++			}
++			next.ServeHTTP(w, r)
++		})
++	}
++}
+
+tool bash: exit=0
+# github.com/ggo-framework/ggo/examples/order
+# [github.com/ggo-framework/ggo/examples/order]
+vet: examples/order/eval_T06_check_test.go:11:75: undefined: WithCreateRateLimiter
+
+tool bash: exit=0
+package resilience
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"
+...[truncated]...
+eaker(
+		WithName("downstream"),
+		WithFailureThreshold(2),
+		WithOpenTimeout(30*time.Millisecond),
+
+tool bash: exit=0
+{"id": "T01", "category": "new-endpoint", "title": "新增 GET /v1/stats 端点", "prompt": "在 exampl
+...[truncated]...
+T10", "checks": ["go test -race -count=1 ./examples/order -run ^TestEvalT10JobsBackpressure$"]}
+---
+
+tool bash: exit=0
+package core
+
+import (
+	"fmt"
+	"net/http"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+)
+
+// AuthP
+...[truncated]...
+r 是 EndpointOption 的内部应用接口。
+type routeApplier func(*endpoint) error
+
+// EndpointOption 是泛型端点的注册期选项。
+
+tool bash: exit=0
+assert.go
+clock.go
+testkit.go
+testkit_test.go
+testkit/testkit.go:118:func NewApp(t testing.TB
+...[truncated]...
+e.Millisecond,
+		Idempotent:  true,
+	}, func(ctx context.Context, attempt int) error {
+		attempts++
+
+tool bash: exit=128
+fatal: not a git repository (or any of the parent directories): .git
+---
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+core/router.go:71:	mws    []Middleware // 组中间件（在 dispatch 外层执行）
+core/router.go:86:	groupMws [
+...[truncated]...
+:= strings.HasSuffix(p, "/")
+	p = strings.TrimRight(p, "/")
+	if p == "" && !trailing {
+		return nil
+
+tool bash: exit=0
+core/middleware.go:16:type Middleware func(http.Handler) http.Handler
+./examples/order/contra
+...[truncated]...
+ervice(repo))),
+./examples/order/module.go:15:func NewOrderModule(svc *OrderService) *OrderModule {
+
+tool bash: exit=0
+package core
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"runtime/deb
+...[truncated]...
+r/main.go:49:func buildApp() (*core.App, error) {
+examples/order/main.go:63:	app, err := buildApp()
+
+tool bash: exit=0
+// 契约一致性测试（docs/roadmap-2027.md 决策 2-B / R3）：
+// /docs/openapi.json 必须与运行期端点元数据一致——路由集合、鉴权声明、
+...[truncated]...
+ntext.Background(), "INSERT INTO accounts (id, balance) VALUES (?, ?)", "alice", 100); err != nil {

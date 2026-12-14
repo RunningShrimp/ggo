@@ -1,0 +1,255 @@
+assistant: I'll start by exploring the repository structure to understand the codebase.
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T01-tzcathq2/work/cmd/ggo/testdata/diag
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+total 144
+drwxr-xr-x@ 14 rs  staff    448 Dec 14 10:28 .
+drwxr-xr-x@  7 rs  staff    224 Dec 
+...[truncated]...
+ 3761 Dec 13 20:03 service.go
+-rw-r--r--@  1 rs  staff   4377 Dec 13 20:06 state_invariants_test.go
+
+assistant: Let me read the key files in the order example module.
+tool read_file: // examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务；
+// 演示
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool read_file: // 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层：
+// 端点
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool read_file: package main
+
+import (
+	"testing"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+// TestEvalT01Stats 冻结
+...[truncated]...
+policy (non-empty security)")
+	}
+}
+
+// 防止 testkit 导入在裁剪时被误删（matrixApp 的类型依赖）。
+var _ = testkit.NewApp
+assistant: There's already a test expecting `GET /v1/stats`. Let me examine the service, repo, contract, and test files.
+tool read_file: // 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+package 
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool read_file: // 订单仓储层（docs/design/03 §1.1 垂直切片：repo.go）。
+// 演示「无孤儿 Goroutine / 状态共享加锁」纪律：唯一互斥点是 sync.RWMutex，
+// 
+...[truncated]...
+n true
+}
+
+func (r *OrderRepo) Len() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.byID)
+}
+
+tool read_file: // 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+// 权限策略在 
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+assistant: Now let me look at the test helpers and the core router/auth policy APIs.
+tool read_file: // R1 四身份五操作权限矩阵（docs/roadmap-phase-5.md R1）。
+// 每格使用独立应用：先由 Alice 种一笔待支付订单，再以该格身份访问对应路由。
+// 拒绝格复查总笔
+...[truncated]...
+				t.Fatalf("seed order changed after reject: ok=%v status=%s", ok, o.Status)
+				}
+			}
+		})
+	}
+}
+
+tool read_file: // 契约一致性测试（docs/roadmap-2027.md 决策 2-B / R3）：
+// /docs/openapi.json 必须与运行期端点元数据一致——路由集合、鉴权声明、
+// 权限列
+...[truncated]...
+
+	}
+	if err := os.WriteFile(out, b, 0o644); err != nil {
+		t.Fatalf("write snapshot: %v", err)
+	}
+}
+
+assistant: Note that `TestContractParity` asserts exactly 5 endpoints — I'll need to update that. Let me check the core router API for auth policies.
+tool bash: exit=0
+core/app.go:177:// WithAuthVerifier 注册身份校验器；声明了 RequireAuth/RequirePerm 端点时必填。
+core/app.go:26
+...[truncated]...
+go:186:		switch e.meta.AuthPolicy {
+core/schema.go:197:				if e.meta.AuthPolicy == "require_perm" {
+
+tool bash: exit=0
+./evals/tasks_v2.json:8:      "title": "新增 GET /v1/stats 端点",
+./evals/tasks_v2.json:9:      "
+...[truncated]...
+1_check_test.go:35:		t.Fatal("/v1/stats must declare an explicit auth policy (non-empty security)")
+
+tool bash: exit=0
+examples/order/contract_parity_test.go:78:	if len(metas) != 5 {
+examples/order/contract_parit
+...[truncated]...
+ge3-mutation-probe.txt
+docs/harness-and-boundaries.md
+docs/api-freeze.md
+cmd/ggo/export_cmd_test.go
+
+tool bash: exit=0
+		return normalizePatternPath(path)
+	}
+	if path == "" || path == "/" {
+		return normalizePatt
+...[truncated]...
+ndpoint) error {
+		e.meta.DeclaredErrors = append(e.meta.DeclaredErrors, codes...)
+		return nil
+	}}
+
+tool bash: exit=0
+package main
+
+// 分布式边界替身验证（docs/roadmap-phase-5.md B12；docs/agent-queue.md P5-14）。
+// 本文件固化四个
+...[truncated]...
+sting.T) {
+examples/order/state_invariants_test.go:76:func TestOrderCompetingWrites(t *testing.T) {
+
+tool bash: exit=0
+cmd/ggo/export_cmd_test.go:26:// orderSnapshot returns the trusted post-migration shape: five
+...[truncated]...
+/ggo/mcp/contract_snapshot_test.go
+./cmd/ggo/delta_test.go
+./examples/order/contract_parity_test.go
+
+tool bash: exit=0
+cmd/ggo/mcp/contract_snapshot_test.go:184:	snap := filepath.Join(repoRoot, "docs", "api-freez
+...[truncated]...
+the trusted post-migration shape: five order routes, a Raw healthz route and a grouped users route.
+
+tool bash: exit=0
+docs/api-freeze/openapi-post-migration.json:19:    "/v1/orders": {
+docs/api-freeze/openapi-po
+...[truncated]...
+iption":"OK"}},"security":[{}],"summary":"pay order"}}}}
+=== snapshot references in Makefile/CI ===
+
+tool bash: exit=0
+	if !strings.Contains(content, `"stale": true`) {
+		t.Fatalf("snapshot older than sources mus
+...[truncated]...
+tains(joined, "demo-user") {
+		t.Fatalf("repo snapshot missing demo-user scheme: %s", content)
+	}
+}
+
+tool bash: exit=0
+	if fs, err := contractDelta(oldP, wideP); err != nil || !strings.Contains(fs[0].Detail, "ord
+...[truncated]...
+blems (five protected endpoints without credential mapping), got %d: %+v", problems, findings)
+	}
+}
+
+tool bash: exit=0
+./cmd/ggo/export_cmd_test.go
+./cmd/ggo/mcp/tools.go
+./cmd/ggo/mcp/contract_snapshot_test.go
+.
+...[truncated]...
+.md
+./docs/api-migration.md
+./docs/agent-queue.md
+./docs/acceptance/02-requirements-traceability.md
+
+tool bash: exit=0
+# gGo Framework — Agent Entrypoint
+
+> 2026-12-13 经人工裁决采用本形态（`docs/project/INSTANCE.md` 冲突记录 C
+...[truncated]...
+..` proxy.
+- AI-friendliness evidence: `docs/ai-friendly-deep-test.md`.
+
+## 适用技能（Applicable Skills）
+
+assistant: Let me check whether any test compares live docs against the frozen post-migration snapshot, and read the api-freeze doc.
+tool bash: exit=0
+./cmd/ggo/export_cmd_test.go:26:// orderSnapshot returns the trusted post-migration shape: fi
+...[truncated]...
+rror + errorMapper 单点映射（core/app.go:452-462）；GGO002 单次处理规则由 analyzer 保证。
+
+## 4. HTTP 契约快照（决策 2 输入）
+
+
+tool bash: exit=0
+{
+    "components": {
+        "securitySchemes": {
+            "demo-user": {
+               
+...[truncated]...
+                                    },
+                                            "type": "array"
+
+
+assistant: Now I understand the full picture. The frozen snapshots in `docs/api-freeze/` are historical baselines (used by tests that read the JSON files directly), so I won't touch those. I'll implement the new endpoint. Let me check testkit's `AsUser` and the analyzer rule first:
+tool bash: exit=0
+testkit/testkit.go:207:// AsUser 模拟已认证主体（无需伪造 JWT 字符串）。
+testkit/testkit.go:208:func (r *Reque
+...[truncated]...
+r:
+		return f
+	case *ast.IndexExpr:
+		if sel, ok := f.X.(*ast.SelectorExpr); ok {
+			return sel
+		}
+
+tool bash: exit=0
+examples/order/contract_parity_test.go:79:		t.Fatalf("order endpoints = %d, want 5", len(metas))

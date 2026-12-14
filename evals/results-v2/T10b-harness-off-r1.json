@@ -1,0 +1,69 @@
+{
+  "task": "T10b",
+  "group": "harness-off",
+  "round": 1,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": false,
+  "pass": true,
+  "tokens": 190929,
+  "seconds": 732.1,
+  "verify_tax": 0.5,
+  "rework": false,
+  "violations": 0,
+  "changed_lines": 120,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-ffy5xb9q/work && go vet ./kit/jobs/ 2>&1 | head -20; go test ./kit/jobs/ 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-ffy5xb9q/work && go test -race -count=1 ./examples/order -run ^TestEvalT10bStartStopDrain$ 2>&1 | tail -30",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-ffy5xb9q/work && go test -race -count=1 ./kit/jobs/ 2>&1 | tail -5; go build ./... 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-ffy5xb9q/work && python3 - <<'EOF'\nimport re\np='examples/order/coupon_test.go'\ns=open(p).read()\ns=s.replace('import (\\n\\t\"context\"\\n\\t\"sync\"\\n\\t\"sync/atomic\"\\n\\t\"testing\"\\n\\t\"time\"\\n','import (\\n\\t\"context\"\\n\\t\"errors\"\\n\\t\"sync\"\\n\\t\"sync/atomic\"\\n\\t\"testing\"\\n\\t\"time\"\\n')\ns=s.replace('if got := w.Enqueue(ctx, jobs.Job{Type: CouponJobType}); !gotIs(jobs.ErrQueueClosed, got) {','if got := w.Enqueue(ctx, jobs.Job{Type: CouponJobType}); !errors.Is(got, jobs.ErrQueueClosed) {')\ns=s.replace('\\nfunc gotIs(want, got error) bool {\\n\\tif want == nil {\\n\\t\\treturn got == nil\\n\\t}\\n\\treturn got != nil && want.Error() == got.Error()\\n}\\n','')\nopen(p,'w').write(s)\nEOF\ngofmt -l examples/order/; go vet ./examples/order/ && go test -race -count=1 ./examples/order -run 'TestCouponSender|TestEvalT10bStartStopDrain' -v 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-ffy5xb9q/work && go test -race -count=1 ./examples/order 2>&1 | tail -5; echo \"=== eval check ===\"; go test -race -count=1 ./examples/order -run ^TestEvalT10bStartStopDrain$ 2>&1 | tail -3",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-ffy5xb9q/work && go build ./... && go vet ./... 2>&1 | grep -v \"^#\" | head -10; echo \"vet done\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-ffy5xb9q/work && go test -race -count=1 ./... 2>&1 | grep -v \"^ok\\|no test files\" | head -20; echo \"=== summary ===\"; go test -count=1 ./... 2>&1 | grep -c \"^ok\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-ffy5xb9q/work && go test -race -count=10 ./examples/order 2>&1 | tail -3; echo \"=== eval check x5 ===\"; go test -race -count=5 ./examples/order -run ^TestEvalT10bStartStopDrain$ 2>&1 | tail -3",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-ffy5xb9q/work && go test -count=1 ./cmd/ggo/mcp/ -run TestCheckDiffTool 2>&1 | tail -4; ls -d .git 2>&1",
+      "passed": false
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-ffy5xb9q/work && gofmt -l examples/order/ && echo \"fmt clean\" && go test -race -count=3 ./examples/order 2>&1 | tail -2",
+      "passed": true
+    }
+  ],
+  "steps": 16,
+  "finished": true,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

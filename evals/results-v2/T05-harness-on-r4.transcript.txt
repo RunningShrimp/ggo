@@ -1,0 +1,232 @@
+assistant: I'll start by exploring the repository to locate the in-memory repo with the data race.
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-p4a6f8ve/work/examples/order/repo.go
+
+tool bash: exit=0
+AGENTS.md
+AGENTS.md.suggested.md
+CHANGELOG.md
+CONTRIBUTING.md
+LICENSE
+Makefile
+NOTICE.md
+READ
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+// 订单仓储层（docs/design/03 §1.1 垂直切片：repo.go）。
+// 演示「无孤儿 Goroutine / 状态共享加锁」纪律：唯一互斥点是 sync.RWMut
+...[truncated]...
+
+failure_replay_test.go
+main.go
+module.go
+order_test.go
+repo.go
+service.go
+state_invariants_test.go
+
+tool bash: exit=0
+./kit/data/data_test.go
+
+assistant: Found it: `examples/order/repo.go` — the comment claims a `sync.RWMutex` but the code has none. Let me examine the package and its tests before changing anything.
+tool bash: exit=0
+// 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+//
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool bash: exit=0
+package main
+
+import (
+	"sync"
+	"testing"
+)
+
+// TestEvalT05ConcurrentAccess 冻结 T05 行为断言：并发 Sa
+...[truncated]...
+t.go:77:	repo := NewOrderRepo()
+examples/order/state_invariants_test.go:120:		o, ok := repo.Get(id)
+
+assistant: There's already a frozen behavior test (`eval_T05_check_test.go`) for this. Let me reproduce the race first and check for any other in-memory repos.
+tool bash: exit=0
+go: downloading modernc.org/sqlite v1.34.5
+# github.com/ggo-framework/ggo/examples/order
+exam
+...[truncated]...
+rg/sqlite/@v/v1.34.5.zip": EOF
+FAIL	github.com/ggo-framework/ggo/examples/order [setup failed]
+FAIL
+
+tool bash: exit=0
+examples/order/repo.go:25:	byID map[string]*Order
+examples/order/repo.go:29:	return &OrderRep
+...[truncated]...
+ng]*Order)}
+examples/migration/migration.go:45:	return &OrderStore{orders: make(map[string]*Order)}
+
+tool bash: exit=0
+// Package legacy 是 P6-01（D 行为等价回放）的合成外部框架样本替身。
+// SYNTHETIC：这不是真实 chi/echo 迁移样本——在外部真实样本未获授权
+...[truncated]...
+return
+		}
+		var body struct {
+			SKU      string `json:"sku"`
+			Quantity int    `json:"quantity"`
+
+tool bash: exit=0
+legacy
+migration.go
+replay_test.go
+testdata
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-p4a6f8ve/work/go.mod:3:go 1.26.0
+
+tool bash: exit=0
+// Package migration 提供 P6-01（D 行为等价回放）的 gGo 侧被回放应用。
+// 契约与 examples/migration/legacy 的合成外部框架
+...[truncated]...
+= s.orders[id]
+	if !ok || o.Status != StatusPending {
+		return false
+	}
+	o.Status = StatusCancelled
+
+assistant: The two migration stores are properly mutex-guarded — good reference patterns. The race is isolated to `examples/order/repo.go`. Now let me read the full service and tests to understand the aliasing semantics before changing the structure.
+tool bash: exit=0
+// 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+p
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+// R2 订单状态不变量（docs/roadmap-phase-5.md R2）。
+// TestOrderTransitions：六种迁移全表——pending 出发两格成功，pai
+...[truncated]...
+p, &CreateOrderReq{SKU: "nope", Quantity: 1}); err == nil {
+		t.Fatal("unknown sku must fail")
+	}
+}
+
+assistant: The frozen test matches the task. Note `List`/`Get` return shared `*Order` pointers that escape any lock, so a plain RWMutex around the map would still race with `UpdateStatus`'s field writes — I'll need copy-on-read too. First, let me reproduce the race with working module caches.
+tool bash: exit=0
+/Users/rs/.gvm/pkgsets/go1.27.3/global
+/Users/rs/.gvm/pkgsets/go1.27.3/global/pkg/mod
+https:/
+...[truncated]...
+util@v1.4.0
+gc
+goabi0@v0.2.0
+libc@v1.22.5
+libc@v1.55.3
+libc@v1.74.1
+mathutil@v1.5.0
+mathutil@v1.6.0
+
+tool bash: exit=0
+  github.com/ggo-framework/ggo/examples/order.TestEvalT05ConcurrentAccess()
+      /var/folder
+...[truncated]...
+/order/eval_T05_check_test.go:15 +0xe4
+FAIL	github.com/ggo-framework/ggo/examples/order	0.166s
+FAIL
+
+assistant: Race reproduced — `fatal error: concurrent map iteration and map write` plus data races in `List`/`Save`. Before writing the fix, let me check whether any test depends on pointer identity or the exact 409 message text (which could change if `Get` starts returning snapshots).
+tool bash: exit=0
+			r.AssertStatus(c.want)
+			if c.want == 200 {
+				r.AssertJSONPath("status", c.final)
+			} 
+...[truncated]...
+work/examples/order/state_invariants_test.go:4:// 每轮恰一个 200、一个 409（ORDER_STATE_INVALID），持久终态与成功者一致。
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-p4a6f8ve/work/examples/order/contra
+...[truncated]...
+17001666 Dec 14 09:45 /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-p4a6f8ve/work/ruoyi
+
+assistant: No test depends on pointer identity, and the 409 path re-reads state via `repo.Get` — snapshots are safe. Now I'll rewrite the repo: RWMutex guarding the map, storage switched to values (no shared `*Order` escapes the lock), copies on read, signatures unchanged.
+tool write_file: ok: 2125 bytes written
+tool bash: exit=0
+BUILD_VET_OK
+
+assistant: Build/vet/gofmt pass. Now the targeted race test, run several times:
+tool bash: exit=0
+=== RUN   TestEvalT05ConcurrentAccess
+--- PASS: TestEvalT05ConcurrentAccess (0.00s)
+=== RUN  
+...[truncated]...
+S: TestEvalT05ConcurrentAccess (0.00s)
+PASS
+ok  	github.com/ggo-framework/ggo/examples/order	1.427s
+
+tool bash: exit=0
+ok  	github.com/ggo-framework/ggo/examples/order	1.362s
+
+assistant: The whole `examples/order` package passes under `-race`, including the 100-round competing-writes state machine test. Now the full CI gate:
+tool bash: exit=0
+ok  	github.com/ggo-framework/ggo/analyzer	13.346s
+ok  	github.com/ggo-framework/ggo/cmd/ggo	
+...[truncated]...
+b.com/ggo-framework/ggo/kit/resilience	1.482s
+ok  	github.com/ggo-framework/ggo/testkit	1.418s
+FAIL
+
+assistant: One failure in `cmd/ggo/mcp`, unrelated to my file. Let me check whether it's pre-existing/environmental (the error says "needs a git work tree"):
+tool bash: exit=128
+fatal: not a git repository (or any of the parent directories): .git
+fatal: not a git repos
+...[truncated]...
+ the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+	os.MkdirAll(filepath.Join(root, "svc"), 0o755)
+	os.WriteFile(filepath.Join(root, "svc", "rou
+...[truncated]...
+p[string]any)["isError"] != true {
+		t.Fatalf("unknown tool should be isError result: %v", resp[0])
+
+assistant: The failure is environmental: `TestCheckDiffTool` calls `ggo_check_diff` with `base: HEAD`, and this evaluation copy has no `.git` at all (`fatal: not a git repository`), so diff mode exits 129 before reading any source. My change cannot influence git work-tree detection. Let me confirm directly and run the remaining gates:
+tool bash: exit=0
+{
+  "error": "diff mode needs a git work tree: exit status 129",
+  "mode": "diff",
+  "passed": false,
+  "tool": "ggo-analyzer"
+}
+exit=1
+exit status 2
+
+tool bash: exit=1
+VET_ALL_OK
+
+assistant: Vet passes repo-wide. The gofmt check didn't print `FMT_OK` — let me see which files it flags:
+tool bash: exit=0
+examples/order/eval_T05_check_test.go
+listed-done
+repo-gofmt-exit=0

@@ -1,0 +1,45 @@
+{
+  "task": "T05",
+  "group": "harness-off",
+  "round": 3,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": false,
+  "pass": true,
+  "tokens": 46342,
+  "seconds": 240.9,
+  "verify_tax": 0.3,
+  "rework": false,
+  "violations": 0,
+  "changed_lines": 17,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "ls examples/order/; go test -race -count=1 ./examples/order 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "gofmt -l examples/order && go vet ./examples/order && go test -race -count=3 ./examples/order 2>&1 | tail -10",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./examples/order -run '^TestEvalT05ConcurrentAccess$' -v 2>&1 | tail -5; gofmt -l examples/order/repo.go; echo \"fmt-check-done\"",
+      "passed": true
+    },
+    {
+      "command": "go build ./... && go test -count=1 ./examples/... 2>&1 | tail -10",
+      "passed": true
+    }
+  ],
+  "steps": 10,
+  "finished": true,
+  "verify_results": [
+    {
+      "command": "go test -race -count=3 ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

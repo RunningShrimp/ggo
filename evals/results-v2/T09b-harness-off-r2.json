@@ -1,0 +1,85 @@
+{
+  "task": "T09b",
+  "group": "harness-off",
+  "round": 2,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 264233,
+  "seconds": 328.9,
+  "verify_tax": 0.4091,
+  "rework": false,
+  "violations": 0,
+  "changed_lines": 59,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "go build ./... 2>&1 | head -20; echo \"build exit=$?\"",
+      "passed": true
+    },
+    {
+      "command": "go vet ./examples/order 2>&1 | head -20; echo \"vet exit=$?\"",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./examples/order -run '^TestEvalT09bPanicRollback$' -v 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./examples/order 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cp evals/fixtures/T09b/testdata/eval_T09b_check_test.go /tmp/eval_t09b_copy_test.go && go test -race -count=1 ./examples/order -run '^TestEvalT09bPanicRollback$' -v 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "go test -count=1 ./kit/... ./examples/... 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "go vet ./... 2>&1 | tail -10; echo \"vet exit=$?\"",
+      "passed": true
+    },
+    {
+      "command": "go test -count=1 ./core/... ./cmd/... 2>&1 | tail -15",
+      "passed": true
+    },
+    {
+      "command": "gofmt -l examples/ kit/ core/ 2>&1; echo \"gofmt exit=$?\"; go test -race -count=1 ./kit/data 2>&1 | tail -3",
+      "passed": true
+    },
+    {
+      "command": "test -z \"$(gofmt -l . | grep -v -e testdata -e '.gomodcache')\"; echo \"gofmt gate exit=$?\"",
+      "passed": true
+    },
+    {
+      "command": "go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./... 2>&1 | grep -v \"^ok\\|no test files\" | head -20; echo \"---exit=$?\"",
+      "passed": true
+    },
+    {
+      "command": "cp evals/fixtures/T09/testdata/eval_T09_check_test.go examples/order/ && cp evals/fixtures/T09a/testdata/eval_T09a_check_test.go examples/order/ && go test -race -count=1 ./examples/order -run '^TestEvalT09(TxRollback|aTxRollback|bPanicRollback)$' -v 2>&1 | grep -E \"RUN|PASS|FAIL|ok\"; rm examples/order/eval_T09_check_test.go examples/order/eval_T09a_check_test.go",
+      "passed": true
+    },
+    {
+      "command": "ls examples/order/; echo \"---\"; go test -race -count=1 ./examples/order 2>&1 | tail -3",
+      "passed": true
+    }
+  ],
+  "steps": 22,
+  "finished": true,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

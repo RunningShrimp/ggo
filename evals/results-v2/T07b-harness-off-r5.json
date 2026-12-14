@@ -1,0 +1,37 @@
+{
+  "task": "T07b",
+  "group": "harness-off",
+  "round": 5,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 259988,
+  "seconds": 912.3,
+  "verify_tax": 0.1111,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 25,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-npodvzgk/work && go build ./... 2>&1 | head -20; echo \"=== build exit above\"; go vet ./examples/order 2>&1 | head -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-npodvzgk/work && gofmt -l examples/order && go build ./... && go vet ./examples/order && go test -race -count=1 ./examples/order -run '^TestEvalT07bMetricsCounter$' -v 2>&1 | tail -20",
+      "passed": true
+    }
+  ],
+  "steps": 18,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

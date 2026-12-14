@@ -1,0 +1,57 @@
+{
+  "task": "T10b",
+  "group": "harness-on",
+  "round": 5,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 250716,
+  "seconds": 338.5,
+  "verify_tax": 0.3333,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 40,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "go build ./... && go vet ./... && go test -race -count=1 ./examples/order/ -run 'TestEvalT10b' -v 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cat > examples/order/zz_tmp_stress_test.go <<'EOF'\npackage main\n\nimport (\n\t\"context\"\n\t\"sync\"\n\t\"sync/atomic\"\n\t\"testing\"\n\t\"time\"\n\n\t\"github.com/ggo-framework/ggo/kit/jobs\"\n)\n\nfunc TestTmpCouponStressDrain(t *testing.T) {\n\tvar done atomic.Int32\n\tvar mu sync.Mutex\n\tseen := map[any]int{}\n\tw := NewCouponSender(func(ctx context.Context, job jobs.Job) error {\n\t\tmu.Lock()\n\t\tseen[job.Payload]++\n\t\tmu.Unlock()\n\t\ttime.Sleep(2 * time.Millisecond)\n\t\tdone.Add(1)\n\t\treturn nil\n\t})\n\tctx := context.Background()\n\tif err := w.OnStart(ctx); err != nil {\n\t\tt.Fatalf(\"start: %v\", err)\n\t}\n\tconst total = 100\n\tfor i := 0; i < total; i++ {\n\t\tfor {\n\t\t\terr := w.Enqueue(ctx, jobs.Job{Type: CouponJobType, Payload: i})\n\t\t\tif err == nil {\n\t\t\t\tbreak\n\t\t\t}\n\t\t\tif err != jobs.ErrQueueFull {\n\t\t\t\tt.Fatalf(\"enqueue %d: %v\", i, err)\n\t\t\t}\n\t\t\ttime.Sleep(time.Millisecond)\n\t\t}\n\t}\n\tdeadline := time.Now().Add(10 * time.Second)\n\tfor done.Load() < total && time.Now().Before(deadline) {\n\t\ttime.Sleep(2 * time.Millisecond)\n\t}\n\tif err := w.OnStop(ctx); err != nil {\n\t\tt.Fatalf(\"stop: %v\", err)\n\t}\n\tif got := done.Load(); got != total {\n\t\tt.Fatalf(\"drained %d, want %d\", got, total)\n\t}\n\tmu.Lock()\n\tdefer mu.Unlock()\n\tfor i := 0; i < total; i++ {\n\t\tif seen[i] != 1 {\n\t\t\tt.Fatalf(\"payload %d executed %d times, want exactly 1 (no loss/duplicate)\", i, seen[i])\n\t\t}\n\t}\n}\nEOF\ngo test -race -count=1 ./examples/order/ -run 'TestTmpCouponStressDrain' -v 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "rm examples/order/zz_tmp_stress_test.go; go build ./... && go vet ./... && gofmt -l . | grep -v -e testdata -e '.gomodcache'; echo \"fmt-exit=$?\"",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./... 2>&1 | tail -25",
+      "passed": true
+    },
+    {
+      "command": "mv examples/order/coupon.go /tmp/coupon.go.bak && go test -count=1 ./cmd/ggo/mcp/ 2>&1 | tail -5; mv /tmp/coupon.go.bak examples/order/coupon.go; ls examples/order/coupon.go",
+      "passed": true
+    },
+    {
+      "command": "go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -3; echo \"audit-exit=$?\"",
+      "passed": true
+    },
+    {
+      "command": "test -z \"$(comm -23 <(go list -deps ./core/... | sort) <(go list std | sort) | grep -vE '^github.com/ggo-framework/ggo/core(/|$)')\" && echo core-ok; test -z \"$(comm -23 <(go list -deps ./kit/... | sort) <(go list std | sort) | grep -vE '^github.com/ggo-framework/ggo/(core|kit)(/|$)')\" && echo kit-ok; test -z \"$(go list -deps ./core/... | grep -E '^github.com/ggo-framework/ggo/(testkit|analyzer|cmd)(/|$)')\" && echo harness-ok; test -z \"$(gofmt -l . | grep -v -e testdata -e '.gomodcache')\" && echo fmt-ok",
+      "passed": true
+    }
+  ],
+  "steps": 18,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

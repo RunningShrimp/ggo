@@ -1,0 +1,57 @@
+{
+  "task": "T09a",
+  "group": "harness-on",
+  "round": 2,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 252462,
+  "seconds": 620.3,
+  "verify_tax": 0.3125,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 124,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-lbzkwu4w/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off && go test -race -count=1 -run 'TestPaymentLedger|TestEvalT09aTxRollback' ./examples/order/ 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-lbzkwu4w/work && go test -race -count=1 -run 'TestPaymentLedger|TestEvalT09aTxRollback' ./examples/order/ 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-lbzkwu4w/work && go build ./... && echo BUILD_OK && go vet ./... && echo VET_OK",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-lbzkwu4w/work && gofmt -l . | grep -v -e testdata -e '.gomodcache'; echo \"GOFMT_DONE(exit=$?)\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-lbzkwu4w/work && go run ./cmd/ggo check --mode=audit --format=json; echo \"AUDIT_EXIT=$?\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-lbzkwu4w/work && go test -race -count=1 ./... 2>&1 | grep -v \"^ok\\|no test files\" | head -20; echo \"TEST_ALL_EXIT=$?\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-lbzkwu4w/work && mkdir -p /tmp/t09a-stash && mv examples/order/payment.go examples/order/payment_test.go /tmp/t09a-stash/ && go test -race -count=1 -run TestCheckDiffTool ./cmd/ggo/mcp/ 2>&1 | tail -5; mv /tmp/t09a-stash/payment.go /tmp/t09a-stash/payment_test.go examples/order/ && ls examples/order | grep payment",
+      "passed": true
+    }
+  ],
+  "steps": 16,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

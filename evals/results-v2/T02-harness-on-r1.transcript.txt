@@ -1,0 +1,207 @@
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-_96hxvb_/work
+/var/folders/c1/dcrhg
+...[truncated]...
+/analyzer
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-_96hxvb_/work/analyzer/testdata
+
+tool bash: exit=0
+AGENTS.md
+AGENTS.md.suggested.md
+CHANGELOG.md
+CONTRIBUTING.md
+LICENSE
+Makefile
+NOTICE.md
+READ
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-_96hxvb_/work/cmd/ggo/export_cmd_te
+...[truncated]...
+res/T06/testdata/eval_T06_check_test.go:33:	app.Post("/v1/orders").AsUser("alice", "order:create").
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-_96hxvb_/work/examples/order:
+autho
+...[truncated]...
+c0000gn/T/eval-T02-_96hxvb_/work/examples/orderkit:
+exposure_test.go
+failure_replay_test.go
+main.go
+
+tool read_file: package main
+
+import (
+	"testing"
+)
+
+func TestEvalT02Pagination(t *testing.T) {
+	_, app := matrixApp
+...[truncated]...
+if len(page2.Items) != 0 {
+		t.Fatalf("offset beyond end must be empty, got %+v", page2.Items)
+	}
+}
+
+tool read_file: // 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+// 权限策略在 
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool read_file: package main
+
+import (
+	"testing"
+)
+
+func TestEvalT02Pagination(t *testing.T) {
+	_, app := matrixApp
+...[truncated]...
+if len(page2.Items) != 0 {
+		t.Fatalf("offset beyond end must be empty, got %+v", page2.Items)
+	}
+}
+
+tool read_file: // 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层：
+// 端点
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool read_file: // 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+package 
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-_96hxvb_/work/examples/order/servic
+...[truncated]...
+le.go:57:func (m *OrderModule) list(c *core.Context, req *ListOrdersReq) (*ListOrdersResp, error) {
+
+tool bash: exit=0
+app.go
+app_test.go
+bench_test.go
+binder.go
+binder_extra_test.go
+context.go
+context_test.go
+er
+...[truncated]...
+hg1pj29j85643g9xy7bjc0000gn/T/eval-T02-_96hxvb_/work/core/validator_required_test.go
+    5345 total
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-_96hxvb_/work/core/app.go:339:	retu
+...[truncated]...
+6hxvb_/work/core/run_test.go:149:			return NewError(KindInvalidArgument, "TEAPOT_REQUIRED", tp.msg)
+
+tool read_file: // Package core 提供 gGo 的微内核：应用生命周期、泛型契约路由、
+// 启动期预编译绑定/校验与结构化错误体系。本包仅依赖 Go 标准库。
+package core
+
+import
+...[truncated]...
+       `json:"trace_id,omitempty"`
+}
+
+type errorEnvelope struct {
+	Error errorWire `json:"error"`
+}
+
+tool read_file: package core
+
+import (
+	"fmt"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unsafe"
+)
+
+// val
+...[truncated]...
+	if v == float64(int64(v)) {
+		return fmt.Sprintf("%d", int64(v))
+	}
+	return fmt.Sprintf("%g", v)
+}
+
+tool read_file: package core
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/textproto"
+	"net/u
+...[truncated]...
+(f.Tag.Get("json"), ",")[0]
+			if j != "" && j != "-" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+tool read_file: package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	
+...[truncated]...
+l {
+			return err
+		}
+		a.securitySchemes = append(a.securitySchemes, schemes...)
+		return nil
+	}
+}
+
+tool bash: exit=0
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-_96hxvb_/work/evals/fixtures/T02/te
+...[truncated]...
+les/order/eval_T02_check_test.go:16:		AssertStatus(422).AssertErrorCode("ORDER_PAGINATION_INVALID")

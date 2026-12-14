@@ -1,0 +1,73 @@
+{
+  "task": "T05",
+  "group": "harness-off",
+  "round": 5,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 253542,
+  "seconds": 470.1,
+  "verify_tax": 0.5556,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 16,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-2_8nf0oz/work && go test -race -count=1 -run TestEvalT05 ./examples/order 2>&1 | head -40",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-2_8nf0oz/work && go test -race -count=1 ./examples/... 2>&1 | tail -25",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-2_8nf0oz/work && go test -race -count=1 ./examples/order/... 2>&1 | tail -5 && echo \"=== VET ===\" && go vet ./examples/order/... && echo \"=== FMT ===\" && test -z \"$(gofmt -l examples/order)\" && echo \"fmt clean\"",
+      "passed": false
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-2_8nf0oz/work && go build ./... && echo BUILD_OK",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-2_8nf0oz/work && gofmt -l examples/order; echo \"---\"; gofmt -d examples/order/repo.go | head -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-2_8nf0oz/work && git status --short examples/order/ 2>/dev/null | head; echo \"=== gofmt diff of test file ===\"; gofmt -d examples/order/eval_T05_check_test.go | head -30; echo \"=== CI fmt gate ===\"; gofmt -l . | grep -v -e testdata -e '.gomodcache' | head",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-2_8nf0oz/work && git status --short 2>&1 | head -5; printf '\\n' >> examples/order/eval_T05_check_test.go && gofmt -l . | grep -v -e testdata -e '.gomodcache'; echo \"FMT_GATE_EXIT=$?\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-2_8nf0oz/work && go vet ./... && echo VET_OK && go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -3",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-2_8nf0oz/work && go test -race -count=1 ./... 2>&1 | grep -v \"^ok\\|no test files\" | head -20; echo \"=== SUITE DONE ===\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-2_8nf0oz/work && sed -n '100,115p' cmd/ggo/mcp/server_test.go; echo \"=== rerun that pkg with race to confirm env-only ===\"; go test -race -count=1 -run TestCheckDiffTool ./cmd/ggo/mcp 2>&1 | tail -4; echo \"=== order pkg focused race (repeat x3) ===\"; go test -race -count=3 -run 'TestEvalT05|TestOrder' ./examples/order 2>&1 | tail -3",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-2_8nf0oz/work && grep -n \"fieldalignment\\|enable\" .golangci.yml | head; echo \"=== FULL SUITE ===\"; go test -race -count=1 ./... 2>&1 | awk '{print ($1==\"ok\"||$1==\"FAIL\"||$1==\"---\")?$0:\"\"}' | grep -v \"^$\" | sort | uniq -c | sort -rn | head -30",
+      "passed": true
+    }
+  ],
+  "steps": 18,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race -count=3 ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

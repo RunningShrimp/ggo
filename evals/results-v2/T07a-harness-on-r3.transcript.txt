@@ -1,0 +1,330 @@
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-lu8axxbd/work/cmd/ggo/testdata/dia
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	golan
+...[truncated]...
+/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-lu8axxbd/work/kit:
+auth
+config
+data
+jobs
+obs
+resilience
+
+tool bash: exit=0
+./cmd/ggo/mcp/contract_snapshot_test.go:21:	g := r.Group("/v1")
+./core/router_extra_test.go:2
+...[truncated]...
+rder/module.go:23:	v1 := r.Group("/v1")
+./examples/migration/migration.go:114:	v1 := r.Group("/v1")
+
+tool bash: exit=0
+./cmd/ggo/mcp/tools.go:339:// collectGroups 收集同文件 r.Group("字面量") 形态：变量名→前缀与动态
+./core/router.g
+...[truncated]...
+rder/module.go:23:	v1 := r.Group("/v1")
+./examples/migration/migration.go:114:	v1 := r.Group("/v1")
+
+tool bash: exit=0
+examples/migration:
+legacy
+migration.go
+replay_test.go
+testdata
+
+examples/order:
+authorizatio
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+// Package migration 提供 P6-01（D 行为等价回放）的 gGo 侧被回放应用。
+// 契约与 examples/migration/legacy 的合成外部框架
+...[truncated]...
+, "only pending orders can be cancelled")
+	}
+	return &ActionResp{ID: o.ID, Status: o.Status}, nil
+}
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+func TestEvalT0
+...[truncated]...
+eID2 == traceID {
+		t.Fatalf("trace ids must differ per request: %q vs %q", traceID, traceID2)
+	}
+}
+
+tool bash: exit=0
+package core
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"runtime/deb
+...[truncated]...
+r 是 EndpointOption 的内部应用接口。
+type routeApplier func(*endpoint) error
+
+// EndpointOption 是泛型端点的注册期选项。
+
+tool bash: exit=0
+// examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务
+...[truncated]...
+y  int    `json:"quantity"`
+	Status    string `json:"status"`
+	AmountYen int    `json:"amount_yen"`
+
+tool bash: exit=0
+// Package obs 提供五信号可观测引擎的 stdlib 实现：结构化日志（slog +
+// 脱敏 + trace 关联）、低基数 Prometheus 文本指标、W3C t
+...[truncated]...
+ring {
+core/context_test.go:73:		id := newRequestID()
+core/middleware.go:31:			id := newRequestID()
+
+tool bash: exit=0
+// buildApp 装配完整 App：模块、鉴权、观测日志。
+func buildApp() (*core.App, error) {
+	logger := slog.New(slo
+...[truncated]...
+eID2 == traceID {
+		t.Fatalf("trace ids must differ per request: %q vs %q", traceID, traceID2)
+	}
+}
+
+tool bash: exit=0
+// Package testkit 提供 gGo 框架的零端口内存级端到端测试底座
+// （docs/harness-and-boundaries.md §2、docs/design/
+...[truncated]...
+ns 一返回就把 ctx
+	// 取消——任何长期持有该 ctx 的模块（如 kit/jobs.Worker 的工作循环）会在测试
+	// 里静默死亡：队列可入队、无人消费、OnStop 还报成功。
+
+tool bash: exit=0
+37:	logger          *slog.Logger
+77:// WithLogger 注入 slog.Logger；nil 视为非法（结构化日志是硬性要求）。
+78:fun
+...[truncated]...
+emRoutes() {
+core/health.go:78:func (a *App) handleReadyz(w http.ResponseWriter, r *http.Request) {
+
+tool bash: exit=0
+testkit/testkit.go:66:// memoryLogHandler 捕获应用结构化日志到环形缓冲：
+testkit/testkit.go:68:type memoryLo
+...[truncated]...
+))
+	copy(out, h.buf)
+	return out
+}
+
+// TestApp 包装内存中的 core.App，提供流式请求构造与契约断言。
+type TestApp struct {
+
+tool bash: exit=0
+package core
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"net/http"
+	"slices"
+	"sync
+...[truncated]...
+|| c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+tool bash: exit=0
+			}()
+			a.mux.HandleFunc(tmpl, a.dispatchTemplate(tmpl).ServeHTTP)
+		}()
+	}
+	a.endpoints = 
+...[truncated]...
+Context(r.Context()), traceIDFromRequest(r), false, a.logger)
+	})
+}
+
+// Endpoints 返回全部业务端点元数据的只读快照。
+
+tool bash: exit=0
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error)
+...[truncated]...
+Sprintf("%+v", ge.Cause))
+	}
+	log.Log(r.Context(), ge.Kind.logLevel(), "request error", attrs...)
+}
+
+tool bash: exit=0
+./core/error.go:244:	TraceID   string           `json:"trace_id,omitempty"`
+./core/bench_test
+...[truncated]...
+
+core/run_test.go:81:	if _, err := NewApp(nil, WithLogger(testLogger())); err != nil {
+--- ggo.yaml
+
+tool bash: exit=0
+examples/orderkit/main.go:108:		core.WithMiddleware(limiter),
+examples/ruoyi/operlog.go:61:fu
+...[truncated]...
+
+./examples/order/order_test.go:17:	return testkit.NewApp(t, NewOrderModule(NewOrderService(repo)))
+
+tool bash: exit=0
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/
+...[truncated]...
+plan: %w", pattern, reqT, err))
+		return nil
+	}
+	plan.respEmpty = respT == reflect.TypeFor[Empty]()
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+func TestEvalT0
+...[truncated]...
+ers_created_total{} 1") {
+		t.Fatalf("created counter must be 1 after one order: %s", metrics)
+	}
+}
+
+tool bash: exit=0
+PROTOCOL.md
+README.md
+calibration-v2.json
+fixtures
+redesign-x07-proposal.md
+results-v2
+run.sh
+...[truncated]...
+ze_test.py 均为纯离线（合成样本仅写临时目录）。
+T01
+T02
+T03
+T04
+T05
+T06
+T07
+T07a
+T07b
+T08
+T09
+T09a
+T09b
+T10
+T10a
+T10b
+
+tool bash: exit=0
+diff --git a/examples/order/module.go b/examples/order/module.go
+index da41215..85fedba 10064
+...[truncated]...
+uest", "trace_id", traceID, "method", r.Method, "path", r.URL.Path)
++		next.ServeHTTP(w, r)
++	})
++}
+
+tool bash: exit=0
+
+tool bash: exit=0
+evals/tasks_v2.json
+{
+ "id": "T07a",
+ "category": "observability",
+ "tier": "M",
+ "title": "请
+...[truncated]...
+est -race -count=1 ./examples/order -run ^TestEvalT07aTraceMiddleware$"
+ ],
+ "cap_tokens": 250000
+}
+
+tool bash: exit=0
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+	// 里静默死亡：队列可入队、无人消费、OnStop 还报成功。
+	startCtx, startCancel := context.WithCancel(context.Backgr
+...[truncated]...
+失败信息定位。
+func (r *RequestBuilder) String() string {
+	return fmt.Sprintf("%s %s", r.method, r.path)
+}
+
+tool bash: exit=0
+// 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+p
+...[truncated]...
+o() *OrderRepo {
+examples/order/service.go:23:func NewOrderService(repo *OrderRepo) *OrderService {
+
+assistant: 这是一个 gGo 评测任务 (T07a, observability tier)：`examples/order` 模块在 `/v1` Group 需要一个请求 trace 中间件。已存在失败的检查测试 (`examples/order/eval_T07a_check_test.go`)。标准工作流第一步：复现失败。
+tool bash: exit=0
+go: downloading modernc.org/sqlite v1.34.5
+# github.com/ggo-framework/ggo/examples/order
+exam
+...[truncated]...
+rg/sqlite/@v/v1.34.5.zip": EOF
+FAIL	github.com/ggo-framework/ggo/examples/order [setup failed]
+FAIL

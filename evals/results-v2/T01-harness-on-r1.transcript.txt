@@ -1,0 +1,189 @@
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T01-gve8pgz2/work/examples/order
+/var/f
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+total 0
+drwxr-xr-x@  7 rs  staff  224 Dec 13 23:22 .
+drwxr-xr-x@ 28 rs  staff  896 Dec 14 09:
+...[truncated]...
+rwxr-xr-x@  5 rs  staff  160 Dec 13 23:07 orderkit
+drwxr-xr-x@ 17 rs  staff  544 Dec 14 09:45 ruoyi
+
+tool bash: exit=1
+total 144
+drwxr-xr-x@ 14 rs  staff    448 Dec 14 10:43 .
+drwxr-xr-x@  7 rs  staff    224 Dec 
+...[truncated]...
+1 Dec 13 20:03 service.go
+-rw-r--r--@  1 rs  staff   4377 Dec 13 20:06 state_invariants_test.go
+---
+
+tool read_file: // 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层：
+// 端点
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool read_file: // examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务；
+// 演示
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool read_file: // 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+// 权限策略在 
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool read_file: // 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+package 
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool read_file: // 订单仓储层（docs/design/03 §1.1 垂直切片：repo.go）。
+// 演示「无孤儿 Goroutine / 状态共享加锁」纪律：唯一互斥点是 sync.RWMutex，
+// 
+...[truncated]...
+n true
+}
+
+func (r *OrderRepo) Len() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.byID)
+}
+
+tool read_file: // 订单垂直切片测试（docs/roadmap.md Phase 1 DoD：单元 + 权限边界 + 并发竞态）。
+// HTTP 层测试统一走 testkit（docs/design/03 §1.
+...[truncated]...
+p, &CreateOrderReq{SKU: "nope", Quantity: 1}); err == nil {
+		t.Fatal("unknown sku must fail")
+	}
+}
+
+tool read_file: // R1 四身份五操作权限矩阵（docs/roadmap-phase-5.md R1）。
+// 每格使用独立应用：先由 Alice 种一笔待支付订单，再以该格身份访问对应路由。
+// 拒绝格复查总笔
+...[truncated]...
+				t.Fatalf("seed order changed after reject: ok=%v status=%s", ok, o.Status)
+				}
+			}
+		})
+	}
+}
+
+tool read_file: // 契约一致性测试（docs/roadmap-2027.md 决策 2-B / R3）：
+// /docs/openapi.json 必须与运行期端点元数据一致——路由集合、鉴权声明、
+// 权限列
+...[truncated]...
+
+	}
+	if err := os.WriteFile(out, b, 0o644); err != nil {
+		t.Fatalf("write snapshot: %v", err)
+	}
+}
+
+tool read_file: package main
+
+import (
+	"testing"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+// TestEvalT01Stats 冻结
+...[truncated]...
+policy (non-empty security)")
+	}
+}
+
+// 防止 testkit 导入在裁剪时被误删（matrixApp 的类型依赖）。
+var _ = testkit.NewApp
+tool read_file: package main
+
+// 分布式边界替身验证（docs/roadmap-phase-5.md B12；docs/agent-queue.md P5-14）。
+// 本文件固化四个场景的正常与失
+...[truncated]...
+ed.Load(); got != 100 {
+		t.Fatalf("all late writes must be counted as rejected, got %d", got)
+	}
+}
+
+tool read_file: // R2 订单状态不变量（docs/roadmap-phase-5.md R2）。
+// TestOrderTransitions：六种迁移全表——pending 出发两格成功，paid/cance
+...[truncated]...
+on)
+		}
+	}
+	if repo.Len() != rounds {
+		t.Fatalf("repo len = %d, want %d", repo.Len(), rounds)
+	}
+}
+
+tool read_file: package main
+
+// R5 本地故障回放（docs/roadmap-phase-6.md）：调用方取消写入与支付后取消重放两例。
+// 事务语义三例（返回错误/panic/提交后队列满）在
+...[truncated]...
+|| o.Status != "paid" {
+			t.Fatalf("order status = %q (ok=%v), want paid", o.Status, ok)
+		}
+	})
+}
+
+tool bash: exit=0
+go: downloading modernc.org/sqlite v1.34.5
+# github.com/ggo-framework/ggo/examples/order
+exam
+...[truncated]...
+rg/sqlite/@v/v1.34.5.zip": EOF
+FAIL	github.com/ggo-framework/ggo/examples/order [setup failed]
+FAIL
+
+tool bash: exit=0
+https://goproxy.cn,https://mirrors.aliyun.com/goproxy/,direct
+/Users/rs/.gvm/pkgsets/go1.27.3
+...[truncated]...
+util@v1.4.0
+gc
+goabi0@v0.2.0
+libc@v1.22.5
+libc@v1.55.3
+libc@v1.74.1
+mathutil@v1.5.0
+mathutil@v1.6.0

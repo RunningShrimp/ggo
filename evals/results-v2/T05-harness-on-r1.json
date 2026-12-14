@@ -1,0 +1,65 @@
+{
+  "task": "T05",
+  "group": "harness-on",
+  "round": 1,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 268763,
+  "seconds": 412.8,
+  "verify_tax": 0.3684,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 38,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; go test -race -count=1 ./examples/order/ 2>&1 | tail -40",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./examples/order/ 2>&1 | tail -60",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./... 2>&1 | grep -E \"^(ok|FAIL|---)|DATA RACE|fatal error\" | head -40",
+      "passed": true
+    },
+    {
+      "command": "go test -count=1 -run TestCheckDiffTool ./cmd/ggo/mcp/ 2>&1 | head -30",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./examples/order/ 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=5 -run 'TestEvalT05ConcurrentAccess|TestConcurrentCreateAndPay|TestOrderCompetingWrites' ./examples/order/ 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 -run TestEvalT05ConcurrentAccess ./examples/order/ -cpu 1,2,8 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "go build ./... && go vet ./... && echo VET_OK",
+      "passed": true
+    },
+    {
+      "command": "test -z \"$(gofmt -l . | grep -v -e testdata -e '.gomodcache')\"; echo \"GOFMT_EXIT=$?\"",
+      "passed": true
+    }
+  ],
+  "steps": 19,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race -count=3 ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

@@ -1,0 +1,406 @@
+assistant: I'll start by exploring the repository structure to understand the codebase.
+tool bash: exit=0
+./cmd/ggo/testdata/diag_clean/clean.go
+./cmd/ggo/testdata/diag_violation/sample.go
+./cmd/ggo/
+...[truncated]...
+10 rs  staff       320 Dec 14 09:44 scripts
+drwxr-xr-x@  6 rs  staff       192 Dec 13 20:55 testkit
+
+tool bash: exit=0
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	golan
+...[truncated]...
+.0 // indirect
+)
+---
+./kit
+---
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+core/:
+total 400
+drwxr-xr-x@ 20 rs  staff    640 Dec 14 00:11 .
+drwxr-xr-x@ 28 rs  staff    8
+...[truncated]...
+tor`.
+
+## 背诵测试（开工前复述）
+
+不看文件，逐条复述：命令区 6 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项待裁决。任何一条复述不出，先重读本文件再动手。
+
+tool bash: exit=0
+./evals/fixtures/T06/testdata/eval_T06_check_test.go
+./core/error.go
+./core/error_test.go
+./C
+...[truncated]...
+er/eval_T06_check_test.go
+./examples/orderkit/main.go
+./examples/apimigration/api_migration_test.go
+
+tool bash: exit=0
+package resilience
+
+import (
+	"container/list"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.c
+...[truncated]...
+hIsFailure(f func(error) bool) BreakerOption {
+	return func(c *BreakerConfig) { c.IsFailure = f }
+}
+
+tool bash: exit=0
+total 144
+drwxr-xr-x@ 14 rs  staff    448 Dec 14 12:03 .
+drwxr-xr-x@  7 rs  staff    224 Dec 
+...[truncated]...
+ /v1/orders 不在限流范围。
+	app.Get("/v1/orders").AsUser("alice", "order:create").Do().AssertStatus(200)
+}
+
+tool bash: exit=0
+./evals/fixtures/T06/testdata/eval_T06_check_test.go:11:	app := testkit.NewApp(t, NewOrderMod
+...[truncated]...
+OrderModule(NewOrderService(NewOrderRepo()), WithCreateRateLimiter(orderCreateRateLimiter(10, 5))))
+
+tool bash: exit=0
+// examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+	"time"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+func Te
+...[truncated]...
+Flash，Anthropic 兼容端点（.env LLM_*）。
+- 冻结含义：摘要内容、来源文档版本与工具集合在首次实测（X-02）前不得变更；实测中严禁中途换工具或补文档。
+
+## 成本上限
+
+
+tool bash: exit=0
+breaker.go
+maxinflight.go
+options.go
+ratelimit.go
+resilience_test.go
+retry.go
+===
+
+tool bash: exit=0
+package resilience
+
+import (
+	"container/list"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.c
+...[truncated]...
+测试用）。
+func (rl *rateLimiter) Len() int {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	return rl.lru.Len()
+}
+
+tool bash: exit=0
+// 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+p
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool bash: exit=0
+	RetryAfter time.Duration
+}
+
+// BucketSpec 是单个令牌桶规格：Rate 每秒补充令牌数；Burst 桶容量。
+// Burst 必须 >= 1；
+...[truncated]...
+ket {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if el, ok := rl.keys[key]; ok {
+		rl.lru.MoveToFront(el)
+
+tool bash: exit=0
+// 订单仓储层（docs/design/03 §1.1 垂直切片：repo.go）。
+// 演示「无孤儿 Goroutine / 状态共享加锁」纪律：唯一互斥点是 sync.RWMut
+...[truncated]...
+r != nil {
+		r.a.Fatalf("Decode: body is not valid JSON: %v; body: %.512s", err, r.body)
+		return r
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+assert.go
+clock.go
+testkit.go
+testkit_test.go
+
+tool bash: exit=0
+// Package testkit 提供 gGo 框架的零端口内存级端到端测试底座
+// （docs/harness-and-boundaries.md §2、docs/design/
+...[truncated]...
+失败信息定位。
+func (r *RequestBuilder) String() string {
+	return fmt.Sprintf("%s %s", r.method, r.path)
+}
+
+tool bash: exit=0
+			}
+		}
+	}
+	return p, nil
+}
+
+// memoryLogHandler 捕获应用结构化日志到环形缓冲：
+// 测试通过时静默；失败时经 t.Log 回放全部日
+...[truncated]...
+...core.Module) *TestApp {
+124:func NewAppWithOptions(t testing.TB, opts ...core.Option) *TestApp {
+
+tool bash: exit=0
+71:	mws    []Middleware // 组中间件（在 dispatch 外层执行）
+86:	groupMws []Middleware
+89:// Group 返回挂载于 prefix、附加中间件的子路由组。
+91:func (r *Router) Group(prefix string, mws ...Middleware) *Router {
+
+tool bash: exit=0
+package core
+
+import (
+	"fmt"
+	"net/http"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+)
+
+// AuthP
+...[truncated]...
+if s != "" {
+			out = append(out, s)
+		}
+	}
+	if trailing {
+		out = append(out, "")
+	}
+	return out
+}
+
+tool bash: exit=0
+	RespType       string         `json:"resp_type,omitempty"`
+	ReqSchema      map[string]any `j
+...[truncated]...
+ndpoint) error {
+		e.meta.DeclaredErrors = append(e.meta.DeclaredErrors, codes...)
+		return nil
+	}}
+
+tool bash: exit=0
+{"$schema": "https://ggo-framework.dev/schemas/eval-tasks-v1.json", "description": "Phase 4 量
+...[truncated]...
+nce", "title": "接入限流", "prompt": "给 POST /v1/orders 挂 kit/resilience RateLimit（10 rps，突发 5），超限 429；
+
+tool bash: exit=0
+T01
+T02
+T03
+T04
+T05
+T06
+T07
+T07a
+T07b
+T08
+T09
+T09a
+T09b
+T10
+T10a
+T10b
+reference.patch
+testdata
+
+tool bash: exit=0
+reference.patch
+testdata
+diff --git a/examples/order/module.go b/examples/order/module.go
+ind
+...[truncated]...
+v1/orders" {
++				lim(next).ServeHTTP(w, r)
++				return
++			}
++			next.ServeHTTP(w, r)
++		})
++	}
++}
+
+tool bash: exit=0
+{
+  "id": "T06",
+  "category": "resilience",
+  "title": "接入限流",
+  "prompt": "给 POST /v1/order
+...[truncated]...
+T06",
+  "checks": [
+    "go test -race -count=1 ./examples/order -run ^TestEvalT06RateLimit$"
+  ]
+}
+
+tool bash: exit=0
+# gGo Framework — Agent Entrypoint
+
+> 2026-12-13 经人工裁决采用本形态（`docs/project/INSTANCE.md` 冲突记录 C
+...[truncated]...
+tor`.
+
+## 背诵测试（开工前复述）
+
+不看文件，逐条复述：命令区 6 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项待裁决。任何一条复述不出，先重读本文件再动手。
+
+tool bash: exit=0
+package resilience
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"
+...[truncated]...
+tCircuitBreakerTransitions(t *testing.T) {
+191:func TestRetryBackoffAndCancellation(t *testing.T) {
+
+tool bash: exit=0
+# gGo Framework — Agent Entrypoint
+
+> 2026-12-13 经人工裁决采用本形态（`docs/project/INSTANCE.md` 冲突记录 C
+...[truncated]...
+tor`.
+
+## 背诵测试（开工前复述）
+
+不看文件，逐条复述：命令区 6 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项待裁决。任何一条复述不出，先重读本文件再动手。
+
+tool bash: exit=0
+func TestRateLimitGlobalAndKey(t *testing.T) {
+	// 全局桶：Burst=2，Rate 极低 ⇒ 第三发立即 429。
+	mw, err 
+...[truncated]...
+eaker(
+		WithName("downstream"),
+		WithFailureThreshold(2),
+		WithOpenTimeout(30*time.Millisecond),
+
+tool bash: exit=0
+127:	return EndpointOption{route: func(e *endpoint) error {
+135:	return EndpointOption{route:
+...[truncated]...
+te: func(e *endpoint) error {
+core/middleware.go:16:type Middleware func(http.Handler) http.Handler
+
+tool bash: exit=0
+45:	userMws         []Middleware
+153:// WithMiddleware 追加全局中间件（在内置 Recover/RequestID/MaxBody/
+...[truncated]...
+.Middleware) Option {
+158:				return errors.New("core: WithMiddleware requires non-nil middleware")
+
+tool bash: exit=0
+	}}
+}
+
+// callerLocation 捕获跳过 core 内部帧后的第一个用户注册调用点。
+// core 目录下的 _test.go 注册点（testkit/fnModul
+...[truncated]...
+nc Delete[Req, Resp any](r *Router, pattern string, h Handler[Req, Resp], opts ...EndpointOption) {
+
+tool bash: exit=0
+#!/usr/bin/env python3
+"""evals fixture 校准器（P5-15）。
+
+对每道任务验证校准契约：
+  1. 原始起点（可含 baseline.patch
+...[truncated]...
+.com/ggo-framework/ggo/testkit"
+)
+
+func TestEvalT06RateLimit(t *testing.T) {
+eval_T06_check_test.go
+
+tool bash: exit=0
+./examples/order/contract_parity_test.go:121:		core.WithModules(NewOrderModule(NewOrderServic
+...[truncated]...
+ervice(repo))),
+./examples/order/module.go:15:func NewOrderModule(svc *OrderService) *OrderModule {
+
+tool bash: exit=0
+// 订单垂直切片测试（docs/roadmap.md Phase 1 DoD：单元 + 权限边界 + 并发竞态）。
+// HTTP 层测试统一走 testkit（docs/design
+...[truncated]...
+ 404 + 业务错误码。
+====
+examples/orderkit/main.go:91:		return nil, nil, fmt.Errorf("ratelimit: %w", err)
+
+tool bash: exit=0
+}
+
+// buildOrderkit 装配生产级全链路（config → obs → jobs → resilience → auth → core.App），
+// 供 main 与
+...[truncated]...
+:"sku" validate:"required,min=1,max=64"`
+	Qty int    `json:"qty" validate:"required,min=1,max=100"`
+
+tool bash: exit=0
+docs/core-api-spec.md:176:	KindRateLimited     // 429
+====
+docs/design/02-kit-enterprise-modu
+...[truncated]...
+*：支持全局、按路由模板或按租户/IP 令牌桶限流；按 Key 限流时强制使用**有界 LRU 桶表**（默认上限 `100,000` 个活跃 Key），防止攻击者伪造海量 IP 导致内存 OOM。

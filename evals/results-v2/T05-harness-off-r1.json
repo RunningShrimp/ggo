@@ -1,0 +1,33 @@
+{
+  "task": "T05",
+  "group": "harness-off",
+  "round": 1,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": false,
+  "pass": false,
+  "tokens": 227865,
+  "seconds": 921.6,
+  "verify_tax": 0.0588,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 0,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-am74i33p/work/examples/order && go test -race -run 'TestEvalT05ConcurrentAccess' -count=2 ./... 2>&1 | head -60",
+      "passed": true
+    }
+  ],
+  "steps": 17,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race -count=3 ./examples/order",
+      "passed": false,
+      "fail_tail": "{\"time\":\"2026-12-14T11:53:41.641041+08:00\",\"level\":\"INFO\",\"msg\":\"module routes\",\"module\":\"order\"}\n{\"time\":\"2026-12-14T11:53:41.641937+08:00\",\"level\":\"INFO\",\"msg\":\"request\",\"request_id\":\"req_4fdf5787a1799f817f259b15\",\"method\":\"GET\",\"path\":\"/docs/openapi.json\",\"status\":200,\"bytes\":3041,\"duration_ms\":0}\n{\"time\":\"2026-12-14T11:53:41.643477+08:00\",\"level\":\"INFO\",\"msg\":\"request error\",\"request_id\":\"req_885bbdae6eb01e2f7f593d2b\",\"method\":\"GET\",\"path\":\"/v1/orders\",\"status\":401,\"code\":\"UNAUTHENTICATED\",\"error\":\"UNAUTHENTICATED: missing X-Demo-User header\"}\n{\"time\":\"2026-12-14T11:53:41.643514+08:00\",\"level\":\"INFO\",\"msg\":\"request\",\"request_id\":\"req_885bbdae6eb01e2f7f593d2b\",\"method\":\"GET\",\"path\":\"/v1/orders\",\"status\":401,\"bytes\":120,\"duration_ms\":0}\n{\n...[truncated]...\n20?)\n\t/Users/rs/.gvm/gos/go1.27.3/src/internal/runtime/maps/table.go:882 +0x94\ngithub.com/ggo-framework/ggo/examples/order.(*OrderRepo).List(...)\n\t/private/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-am74i33p/work/examples/order/repo.go:47\ngithub.com/ggo-framework/ggo/examples/order.TestEvalT05ConcurrentAccess.func1()\n\t/private/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-am74i33p/work/examples/order/eval_T05_check_test.go:20 +0x2fc\ncreated by github.com/ggo-framework/ggo/examples/order.TestEvalT05ConcurrentAccess in goroutine 69\n\t/private/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-am74i33p/work/examples/order/eval_T05_check_test.go:15 +0xe4\nFAIL\tgithub.com/ggo-framework/ggo/examples/order\t0.490s\nFAIL\n"
+    }
+  ],
+  "agent_error": null
+}

@@ -1,0 +1,314 @@
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-q4bv9foj/work
+/var/folders/c1/dcrh
+...[truncated]...
+analyzer
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-q4bv9foj/work/analyzer/testdata
+
+tool bash: exit=0
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	golan
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-q4bv9foj/work/examples/order:
+auth
+...[truncated]...
+1pj29j85643g9xy7bjc0000gn/T/eval-T09a-q4bv9foj/work/kit/data:
+data.go
+data_test.go
+options.go
+sqltx
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-q4bv9foj/work/kit/data/sqltx/sqltx
+...[truncated]...
+folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-q4bv9foj/work/examples/ruoyi/tx_panic_test.go
+
+tool read_file: // Package sqltx 提供事务 ctx 传递：Repository 层通过 Executor(ctx, db)
+// 一行获取当前执行器（事务内返回 *sql.Tx，否则 *sql.DB）
+...[truncated]...
+
+func Current(ctx context.Context) *sql.Tx {
+	tx, _ := ctx.Value(sqlTxKey{}).(*sql.Tx)
+	return tx
+}
+
+tool read_file: // Package data 提供 ORM 中立的透明事务与连接池有界校验（docs/design/02 §5）。
+package data
+
+import (
+	"context"
+	"datab
+...[truncated]...
+l.DB }
+
+// OnStop 优雅关闭连接池。
+func (s dbStopper) OnStop(context.Context) error { return s.db.Close() }
+
+tool read_file: // 订单仓储层（docs/design/03 §1.1 垂直切片：repo.go）。
+// 演示「无孤儿 Goroutine / 状态共享加锁」纪律：唯一互斥点是 sync.RWMutex，
+// 
+...[truncated]...
+n true
+}
+
+func (r *OrderRepo) Len() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.byID)
+}
+
+tool read_file: // 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层：
+// 端点
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool read_file: // 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+package 
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool read_file: // 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+// 权限策略在 
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool read_file: package main
+
+// R5 本地故障回放（docs/roadmap-phase-6.md）：调用方取消写入与支付后取消重放两例。
+// 事务语义三例（返回错误/panic/提交后队列满）在
+...[truncated]...
+|| o.Status != "paid" {
+			t.Fatalf("order status = %q (ok=%v), want paid", o.Status, ok)
+		}
+	})
+}
+
+tool read_file: package main
+
+import (
+	"context"
+	"errors"
+	"testing"
+)
+
+func TestEvalT09aTxRollback(t *testing.T) 
+...[truncated]...
+if n, _ := ledger.Count(ctx, "ord-t09a-a"); n != 1 {
+		t.Fatalf("duplicate rollback: n=%d", n)
+	}
+}
+
+tool bash: exit=128
+./evals/fixtures/T09b/testdata/eval_T09b_check_test.go:9:	db, err := openMemoryDB("eval_t09
+...[truncated]...
+ the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+
+tool read_file: // examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务；
+// 演示
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+package main
+
+import (
+	"context"
+	"errors"
+	"testing"
+)
+
+func TestEvalT09TxRollback(t *testi
+...[truncated]...
+r4.json
+T01-harness-off-r4.transcript.txt
+T01-harness-off-r5.json
+T01-harness-off-r5.transcript.txt
+
+tool bash: exit=0
+package data
+
+import (
+	"database/sql"
+	"time"
+)
+
+// TxManagerOption 定制 TxConfig。
+type TxMana
+...[truncated]...
+thPingTimeout(d time.Duration) DBOption { return func(c *DBConfig) { c.PingTimeout = d } }
+sqltx.go
+
+tool read_file: // 订单垂直切片测试（docs/roadmap.md Phase 1 DoD：单元 + 权限边界 + 并发竞态）。
+// HTTP 层测试统一走 testkit（docs/design/03 §1.
+...[truncated]...
+p, &CreateOrderReq{SKU: "nope", Quantity: 1}); err == nil {
+		t.Fatal("unknown sku must fail")
+	}
+}
+
+tool read_file: package main
+
+// R5 本地故障回放（docs/roadmap-phase-6.md）：五类故障中的事务语义三例在本包回放，
+// 调用方取消与支付后取消在 examples/orde
+...[truncated]...
+ice"); got != 90 {
+			t.Fatalf("alice = %d, want exactly one committed debit of 10", got)
+		}
+	})
+}
+
+tool bash: exit=0
+===
+// Package main 是 gGo 框架的若依（RuoYi-Vue）企业级复刻：
+// 系统管理后端（用户/角色/菜单/部门/字典/参数/操作日志 + JWT 登录鉴权）
+...[truncated]...
+rgs ...any) (int64, error) {
+	var v int64
+	err := db.QueryRow(q, args...).Scan(&v)
+	return v, err
+}
+
+tool bash: exit=0
+package main
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+
+	"github.com/ggo-framework/ggo
+...[truncated]...
+ NL + text[-(n // 2):]
+
+
+def load_env(path):
+    env = {}
+    p = Path(path)
+    if not p.exists():
+
+tool bash: exit=0
+evals/tasks.json:112:      "id": "T09",
+evals/tasks.json:119:      "fixture": "evals/fixtures
+...[truncated]...
+"checks": [
+        "go test -race -count=1 ./examples/order -run ^TestEvalT03StockReserve$"
+      ]
+tool bash: exit=0
+evals/calibration-v2.json:85:      "id": "T09a",
+evals/calibration-v2.json:88:      "raw_firs
+...[truncated]...
+），各拆 2 子题：T07a（trace 中间件）/T07b（metrics 计数器）、T09a（事务回滚+主键冲突）/T09b（panic 回滚）、T10a（有界队列背压）/T10b（启停排空）。
+
+tool bash: exit=0
+{
+  "id": "T09a",
+  "category": "transaction",
+  "tier": "M",
+  "title": "支付台账事务回滚",
+  "promp
+...[truncated]...
+est -race -count=1 ./examples/order -run ^TestEvalT09bPanicRollback$"
+  ],
+  "cap_tokens": 250000
+}
+
+assistant: Now I understand the task: this is eval task **T09a** — the failing check test `examples/order/eval_T09a_check_test.go` is already present and needs `openMemoryDB` and `PaymentLedger` implemented. Let me check the design docs and environment before writing code.
+tool bash: exit=0
+docs/design/02-kit-enterprise-modules.md:138:### 5.1 透明事务管理器（`TxManager`）
+docs/design/02-kit-
+...[truncated]...
+ernals.md
+02-kit-enterprise-modules.md
+03-harness-tooling-design.md
+04-security-concurrency-perf.md
+
+tool bash: exit=0
+/Users/rs/Library/Caches/go-build
+/Users/rs/.gvm/pkgsets/go1.27.3/global/pkg/mod
+
+/Users/rs/.gvm/pkgsets/go1.27.3/global
+go version go1.27.3 darwin/arm64
+
+tool bash: exit=1
+
+// GGO003 — no init() / package-level stateful dependencies ----------------
+
+var ggo003 = &
+...[truncated]...
+f vs.Type != nil {
+						t = pass.TypesInfo.TypeOf(vs.Type)
+					} else if i < len(vs.Values) {
+===
+
+tool bash: exit=0
+go: downloading golang.org/x/tools v0.53.0
+analyzer/rules.go:12:2: golang.org/x/tools@v0.53.0
+...[truncated]...
+nc.org/sqlite@v1.34.5: Get "https://goproxy.cn/modernc.org/sqlite/@v/v1.34.5.zip": EOF
+BUILD_EXIT=0
+
+tool bash: exit=0
+4d63.com
+cache
+charm.land
+cloud.google.com
+codeberg.org
+dario.cat
+dev.gaijin.team
+github.com
+
+...[truncated]...
+util@v1.4.0
+gc
+goabi0@v0.2.0
+libc@v1.22.5
+libc@v1.55.3
+libc@v1.74.1
+mathutil@v1.5.0
+mathutil@v1.6.0
+
+tool bash: exit=0
+EXIT=0

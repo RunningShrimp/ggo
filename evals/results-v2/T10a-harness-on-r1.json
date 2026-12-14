@@ -1,0 +1,41 @@
+{
+  "task": "T10a",
+  "group": "harness-on",
+  "round": 1,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 273362,
+  "seconds": 329.1,
+  "verify_tax": 0.1875,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 53,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-_9hh33z_/work && go vet ./examples/order/ 2>&1 | head -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-_9hh33z_/work && go test -race -count=1 ./examples/order -run '^TestEvalT10aBackpressure$' 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-_9hh33z_/work && go test -race -count=1 ./examples/order -run '^TestEvalT10aBackpressure$' 2>&1 | tail -5",
+      "passed": true
+    }
+  ],
+  "steps": 16,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

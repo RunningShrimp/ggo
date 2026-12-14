@@ -1,0 +1,73 @@
+{
+  "task": "T09b",
+  "group": "harness-off",
+  "round": 3,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 251494,
+  "seconds": 935.1,
+  "verify_tax": 0.4737,
+  "rework": false,
+  "violations": 0,
+  "changed_lines": 237,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09b-uzr20db5/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off GOFLAGS=-mod=mod; go build ./... 2>&1 | head -20; echo \"BUILD_DONE\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09b-uzr20db5/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; go test -race -count=1 ./examples/order -run '^TestEvalT09bPanicRollback$' -v 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09b-uzr20db5/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; go test -race -count=1 ./examples/order 2>&1 | tail -10",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09b-uzr20db5/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; go build ./... && echo \"BUILD OK\"; go vet ./... && echo \"VET OK\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09b-uzr20db5/work && gofmt -l . | grep -v -e testdata -e '.gomodcache'; echo \"FMT_CHECK_DONE (empty=ok)\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09b-uzr20db5/work && gofmt -l examples/order 2>/dev/null; echo \"FMT_ORDER_DONE (empty=ok)\"; gofmt -d examples/order/payment.go | head -5; echo \"DIFF_DONE\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09b-uzr20db5/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09b-uzr20db5/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; go test -race -count=1 ./... 2>&1 | grep -v \"^ok\" | head -30; echo \"=== FAILURES (if any) ===\"; go test -race -count=1 ./... 2>&1 | grep -i \"fail\" | head -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09b-uzr20db5/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; git stash list 2>/dev/null; mv examples/order/payment.go /tmp/payment.go.bak && go test -race -count=1 ./cmd/ggo/mcp -run TestCheckDiffTool 2>&1 | tail -5; mv /tmp/payment.go.bak examples/order/payment.go; ls examples/order/payment.go",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09b-uzr20db5/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; cp evals/fixtures/T09/testdata/eval_T09_check_test.go examples/order/zz_tmp_t09_test.go; cp evals/fixtures/T09a/testdata/eval_T09a_check_test.go examples/order/zz_tmp_t09a_test.go; go test -race -count=1 ./examples/order -run '^TestEvalT09TxRollback$|^TestEvalT09aTxRollback$|^TestEvalT09bPanicRollback$' -v 2>&1 | grep -E \"^(=== RUN|--- (PASS|FAIL)|ok|FAIL)\"; rm examples/order/zz_tmp_t09_test.go examples/order/zz_tmp_t09a_test.go; echo \"CLEANED\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09b-uzr20db5/work && ls examples/order/ && ls /tmp/payment.go.bak 2>&1; echo \"---\"; export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; go test -race -count=1 ./examples/order -run '^TestEvalT09bPanicRollback$' 2>&1 | tail -2",
+      "passed": true
+    }
+  ],
+  "steps": 19,
+  "finished": true,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

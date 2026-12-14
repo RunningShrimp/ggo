@@ -1,0 +1,192 @@
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T04-3i9jei23/work/examples/order/failur
+...[truncated]...
+5643g9xy7bjc0000gn/T/eval-T04-3i9jei23/work/analyzer/testdata/src/ggo/internal/modules/order/dep.go
+
+tool bash: exit=0
+AGENTS.md
+AGENTS.md.suggested.md
+CHANGELOG.md
+CONTRIBUTING.md
+LICENSE
+Makefile
+NOTICE.md
+READ
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+// 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+//
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool bash: exit=0
+// 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+p
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool bash: exit=0
+// R1 四身份五操作权限矩阵（docs/roadmap-phase-5.md R1）。
+// 每格使用独立应用：先由 Alice 种一笔待支付订单，再以该格身份访问对应路由。
+// 
+...[truncated]...
+				t.Fatalf("seed order changed after reject: ok=%v status=%s", ok, o.Status)
+				}
+			}
+		})
+	}
+}
+
+tool bash: exit=0
+		{row: "anonymous", col: "create", anon: true, want: 401, count: -1},
+		{row: "anonymous", c
+...[truncated]...
+-000001/cancel")
+				if !c.anon {
+					req = req.AsUser(c.user, c.perms...)
+				}
+				r := req.Do()
+
+tool bash: exit=0
+examples/order/eval_T04_check_test.go:5:// TestEvalT04Ownership 冻结 T04 行为断言：仅 owner 或 order:a
+...[truncated]...
+admin := p.HasPerm(PermAdmin)
+examples/order/service.go:71:	orders := s.repo.List(p.Subject, admin)
+
+tool bash: exit=0
+package main
+
+import "testing"
+
+// TestEvalT04Ownership 冻结 T04 行为断言：仅 owner 或 order:admin 可读订
+...[truncated]...
+p, &CreateOrderReq{SKU: "nope", Quantity: 1}); err == nil {
+		t.Fatal("unknown sku must fail")
+	}
+}
+
+tool bash: exit=0
+PROTOCOL.md
+README.md
+calibration-v2.json
+fixtures
+redesign-x07-proposal.md
+results-v2
+run.sh
+...[truncated]...
+r1.transcript.txt
+./evals/results-v2/T04-harness-on-r1.json
+./examples/order/eval_T04_check_test.go
+
+tool bash: exit=0
+./evals/tasks_v2.json:56:      "prompt": "GET /v1/orders/{id} 当前任意登录用户可读任意订单；改为仅 owner 或 admi
+...[truncated]...
+:admin").Do().
+./examples/order/repo.go:50:// List 返回 owner 的全部订单（all=true 时返回全部，供 order:admin 使用）。
+
+tool bash: exit=0
+package main
+
+import "testing"
+
+// TestEvalT04Ownership 冻结 T04 行为断言：仅 owner 或 order:admin 可读订
+...[truncated]...
+("alice").
+		Do().AssertStatus(200)
+}baseline.patch
+reference.patch
+testdata
+eval_T04_check_test.go
+
+tool bash: exit=0
+diff --git a/examples/order/service.go b/examples/order/service.go
+index 633186c..7e70974 100
+...[truncated]...
+dmin)
+ }
+ 
+ func (s *OrderService) Get(p core.Principal, req *GetOrderReq) (*GetOrderResp, error) {
+
+tool bash: exit=0
+go: downloading modernc.org/sqlite v1.34.5
+# github.com/ggo-framework/ggo/examples/order
+exam
+...[truncated]...
+rg/sqlite/@v/v1.34.5.zip": EOF
+FAIL	github.com/ggo-framework/ggo/examples/order [setup failed]
+FAIL
+
+tool bash: exit=0
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	golan
+...[truncated]...
+.org/libc v1.55.3 // indirect
+https://goproxy.cn,https://mirrors.aliyun.com/goproxy/,direct
+
+
+cache
+
+tool bash: exit=0
+/Users/rs/.gvm/pkgsets/go1.27.3/global/pkg/mod
+4d63.com
+cache
+charm.land
+cloud.google.com
+cod
+...[truncated]...
+util@v1.4.0
+gc
+goabi0@v0.2.0
+libc@v1.22.5
+libc@v1.55.3
+libc@v1.74.1
+mathutil@v1.5.0
+mathutil@v1.6.0
+
+tool bash: exit=0
+libc
+mathutil
+memory
+sqlite
+116K	/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T04-3i9jei23/work/.gomodcache

@@ -1,0 +1,73 @@
+{
+  "task": "T10b",
+  "group": "harness-on",
+  "round": 2,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 262117,
+  "seconds": 744.6,
+  "verify_tax": 0.4211,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 970,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-t9ju_04l/work && go vet ./examples/order/ 2>&1 | head -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-t9ju_04l/work && go test -race -count=3 -run 'TestEvalT10bStartStopDrain' ./examples/order/ 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-t9ju_04l/work && go build ./... && echo BUILD-OK",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-t9ju_04l/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off && go test -race -count=1 ./... 2>&1 | tail -25",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-t9ju_04l/work && go vet ./... && echo VET-OK",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-t9ju_04l/work && rm -rf .gocache .gomodcache && go test -race -count=1 ./... 2>&1 | tail -25",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-t9ju_04l/work && git init -q && git add -A && git -c user.email=agent@local -c user.name=agent commit -qm \"sandbox baseline: coupon worker (T10b)\" && echo GIT-OK && go test -race -count=1 ./cmd/ggo/mcp/ 2>&1 | tail -3",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-t9ju_04l/work && go test -race -count=1 ./... 2>&1 | grep -v \"^ok\\|no test files\" ; echo \"SUITE-EXIT=$?\"; go test -race -count=1 ./... 2>&1 | grep -c \"^ok\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-t9ju_04l/work && test -z \"$(gofmt -l . | grep -v -e testdata -e '.gomodcache')\" && echo FMT-CLEAN || gofmt -l . | grep -v -e testdata -e '.gomodcache'",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-t9ju_04l/work && go test -race -count=1 ./... 2>&1 | grep -E \"^(FAIL|---)\" ; echo \"FAILCOUNT=$(go test -race -count=1 ./... 2>&1 | grep -c FAIL)\"; go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -3; echo \"AUDIT-EXIT=$?\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-t9ju_04l/work && go test -race -count=1 ./... 2>&1 | grep \"FAIL\" ",
+      "passed": false
+    }
+  ],
+  "steps": 19,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

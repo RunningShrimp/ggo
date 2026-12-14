@@ -1,0 +1,65 @@
+{
+  "task": "T05",
+  "group": "harness-off",
+  "round": 4,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 264835,
+  "seconds": 321.3,
+  "verify_tax": 0.3333,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 196,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-xxwdauwc/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; go test -race -count=1 -run TestEvalT05ConcurrentAccess ./examples/order/ 2>&1 | head -60",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-xxwdauwc/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; go test -race -count=1 -run TestEvalT05ConcurrentAccess ./examples/order/ 2>&1 | head -70",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-xxwdauwc/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; go build ./... && go vet ./examples/order/ && go test -race -count=1 -run 'TestEvalT05ConcurrentAccess' -v ./examples/order/ 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-xxwdauwc/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; go test -race -count=1 ./examples/order/ 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-xxwdauwc/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; test -z \"$(gofmt -l examples/order/)\" && echo \"GOFMT CLEAN\"",
+      "passed": false
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-xxwdauwc/work && gofmt -l examples/order/; echo \"exit=$?\"; gofmt -d examples/order/repo.go | head -30",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-xxwdauwc/work && gofmt -d examples/order/eval_T05_check_test.go; echo \"=== also check whole repo excluding testdata/gomodcache ===\"; gofmt -l . | grep -v -e testdata -e '.gomodcache'; echo \"gate-exit=$?\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-xxwdauwc/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; gofmt -l $(git ls-files 2>/dev/null || find . -name '*.go' -not -path './.gomodcache/*' -not -path '*/testdata/*') 2>/dev/null | grep -v eval_T05_check_test.go; echo \"repo-gofmt (excl frozen fixture): CLEAN=$?\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-xxwdauwc/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -5",
+      "passed": true
+    }
+  ],
+  "steps": 21,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race -count=3 ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

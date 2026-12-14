@@ -1,0 +1,57 @@
+{
+  "task": "T09a",
+  "group": "harness-off",
+  "round": 1,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": false,
+  "pass": true,
+  "tokens": 249579,
+  "seconds": 335.1,
+  "verify_tax": 0.3684,
+  "rework": false,
+  "violations": 0,
+  "changed_lines": 237,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-29t9o_c6/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off 2>/dev/null; go build ./... 2>&1 | tail -5; echo \"BUILD=$?\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-29t9o_c6/work && go test -race -count=1 ./examples/order -run ^TestEvalT09aTxRollback$ 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-29t9o_c6/work && go vet ./examples/order/... 2>&1 | tail -5; echo \"VET=$?\"; gofmt -l examples/order; echo \"FMT=$?\"; go test -race -count=1 ./examples/order 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-29t9o_c6/work && go test -race -count=1 ./... 2>&1 | grep -v \"^ok\\|no test files\" | head -20; echo \"FULLTEST_DONE=$?\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-29t9o_c6/work && go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -5; echo \"AUDIT=$?\"; test -z \"$(gofmt -l . | grep -v -e testdata -e '.gomodcache')\"; echo \"GOFMT_GATE=$?\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-29t9o_c6/work && mv examples/order/payment.go /tmp/payment.go.bak && go test -count=1 ./cmd/ggo/mcp -run ^TestCheckDiffTool$ 2>&1 | tail -4; mv /tmp/payment.go.bak examples/order/payment.go; ls examples/order/payment.go",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09a-29t9o_c6/work && go vet ./... 2>&1 | tail -3; echo \"VET_ALL=$?\"; go test -race -count=3 ./examples/order 2>&1 | tail -3; gofmt -l examples/order/payment.go; echo \"FMT_MINE=$?\"",
+      "passed": true
+    }
+  ],
+  "steps": 19,
+  "finished": true,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

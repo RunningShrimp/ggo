@@ -1,0 +1,273 @@
+assistant: I'll start by exploring the repository structure.
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-slyak2ct/work/cmd/ggo/testdata/dia
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	golan
+...[truncated]...
+p("/v1")
+core.Post(v1, "/orders", m.create, core.RequirePerm("order:create"), core.StatusCode(201))
+
+tool bash: exit=0
+./cmd/ggo/mcp/contract_snapshot_test.go:21:	g := r.Group("/v1")
+./examples/order/module.go:23:	v1 := r.Group("/v1")
+./examples/migration/migration.go:114:	v1 := r.Group("/v1")
+
+tool bash: exit=0
+package core
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"runtime/deb
+...[truncated]...
+Sprintf("%+v", ge.Cause))
+	}
+	log.Log(r.Context(), ge.Kind.logLevel(), "request error", attrs...)
+}
+
+tool bash: exit=0
+package core
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"runtime/deb
+...[truncated]...
+*statusWriter) WriteHeader(code int) {
+	if !w.committed {
+		w.status = code
+		w.committed = true
+	}
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+r "+req.ID+" is not owned by "+p.Subject)
+	}
+	return &ActionResp{ID: o.ID, Status: o.Status}, nil
+}
+
+tool bash: exit=0
+evals/:
+PROTOCOL.md
+README.md
+calibration-v2.json
+fixtures
+redesign-x07-proposal.md
+results-v
+...[truncated]...
+tor`.
+
+## 背诵测试（开工前复述）
+
+不看文件，逐条复述：命令区 6 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项待裁决。任何一条复述不出，先重读本文件再动手。
+
+tool bash: exit=0
+package core
+
+import (
+	"fmt"
+	"net/http"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+)
+
+// AuthP
+...[truncated]...
+if s != "" {
+			out = append(out, s)
+		}
+	}
+	if trailing {
+		out = append(out, "")
+	}
+	return out
+}
+
+tool bash: exit=0
+./core/error.go:244:	TraceID   string           `json:"trace_id,omitempty"`
+./core/app.go:428
+...[truncated]...
+obs/obs.go:50:			r.AddAttrs(slog.String("trace_id", sc.TraceID), slog.String("span_id", sc.SpanID))
+
+tool bash: exit=0
+evals/tasks_v2.json:116:      "title": "请求 trace 中间件",
+evals/tasks_v2.json:117:      "prompt"
+...[truncated]...
+race_id，业务计数器 ggo_orders_created_total；不得打印 secret。",
+---
+T01
+T02
+T03
+T04
+T05
+T06
+T07
+T07a
+T07b
+T08
+
+tool bash: exit=0
+total 8
+drwxr-xr-x@  4 rs  staff   128 Dec 14 09:53 .
+drwxr-xr-x@ 18 rs  staff   576 Dec 14 0
+...[truncated]...
+est -race -count=1 ./examples/order -run ^TestEvalT07aTraceMiddleware$"
+ ],
+ "cap_tokens": 250000
+}
+
+tool bash: exit=0
+diff --git a/examples/order/module.go b/examples/order/module.go
+index da41215..85fedba 10064
+...[truncated]...
+eID2 == traceID {
+		t.Fatalf("trace ids must differ per request: %q vs %q", traceID, traceID2)
+	}
+}
+
+tool bash: exit=0
+91:func (r *Router) Group(prefix string, mws ...Middleware) *Router {
+---
+core/router.go:91:func (r *Router) Group(prefix string, mws ...Middleware) *Router {
+
+tool bash: exit=0
+authorization_matrix_test.go
+contract.go
+contract_parity_test.go
+distributed_boundary_test.go
+...[truncated]...
+failed", "err", err)
+examples/order/main.go:69:		slog.Error("server exited with error", "err", err)
+
+tool bash: exit=0
+	handle handleFunc
+	mws    []Middleware // 组中间件（在 dispatch 外层执行）
+	serve  http.Handler // 注册期预
+...[truncated]...
+eID2 == traceID {
+		t.Fatalf("trace ids must differ per request: %q vs %q", traceID, traceID2)
+	}
+}
+
+assistant: 检查测试已经存在于 `examples/order/eval_T07a_check_test.go` 中。现在我来看一下完整的 `module.go` 并实现中间件：
+tool read_file: // 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层：
+// 端点
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=128
+
+tool bash: exit=0
+core/context.go:121:// newRequestID 生成不可伪造的请求 ID：crypto/rand 而非 math/rand（安全基线 S 类）。
+core/con
+...[truncated]...
+])
+			start = i + 1
+			if len(out) > 4 {
+				return nil
+			}
+		}
+	}
+	return append(out, tp[start:])
+
+tool bash: exit=0
+// examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务
+...[truncated]...
+MethodPatch, path) }
+testkit/testkit.go:185:func (a *TestApp) Delete(path string) *RequestBuilder {
+
+tool bash: exit=0
+
+func (h *memoryLogHandler) snapshot() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := m
+...[truncated]...
+newRequest(a *TestApp, method, path string) *RequestBuilder {
+	return &RequestBuilder{
+		a:      a,
+
+tool bash: exit=0
+testkit/testkit.go:113:	logs *memoryLogHandler
+testkit/testkit.go:125:	logs := newMemoryLogHandler(256)
+
+tool bash: exit=0
+88:// WithShutdownTimeout 设置优雅停机总预算（Shutdown 60% + OnStop 40%）。
+579:// StartModules 按序执行模块 On
+...[truncated]...
+rr != nil {
+examples/order/distributed_boundary_test.go:259:	if err := w.OnStart(ctx); err != nil {
+
+tool bash: exit=0
+type Module interface {
+	// Name 返回模块唯一名（启动日志与诊断用）。
+	Name() string
+	// Routes 在启动期执行一次：向 Rout
+...[truncated]...
+Modules(ctx context.Context) error {
+core/app.go:630:func (a *App) Run(ctx context.Context) error {
+
+tool bash: exit=0
+core/app.go:37:	logger          *slog.Logger
+core/app.go:83:		a.logger = l
+core/app.go:230:		
+...[truncated]...
+用 slog.Default()。
+kit/obs/admin.go:31:	Logger *slog.Logger
+kit/obs/admin.go:40:	logger *slog.Logger
+
+tool bash: exit=0
+./kit/obs/admin.go:30:	// Logger 记录管理面启动/探针失败；nil 用 slog.Default()。
+./kit/obs/admin.go:61:		logger = slog.Default()
+
+assistant: 现在我来实现中间件，遵循 `module.go` 中 `/v1` Group 上的模式：
+tool write_file: ok: 3302 bytes written
+tool bash: exit=0
+ok  	github.com/ggo-framework/ggo/examples/order	1.573s
+
+assistant: 测试通过。我来优化一下实现——备用的路径比较混乱，而且会重复记录日志代码：
+tool write_file: ok: 3073 bytes written
+tool bash: exit=1
+# github.com/ggo-framework/ggo/examples/order
+# [github.com/ggo-framework/ggo/examples/order]
+vet: examples/order/module.go:92:2: undefined: p
+
+tool bash: exit=0
+ok  	github.com/ggo-framework/ggo/examples/order	1.560s

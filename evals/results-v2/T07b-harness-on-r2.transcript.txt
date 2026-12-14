@@ -1,0 +1,248 @@
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-gby_4i83/work/kit/obs/metrics.go
+/
+...[truncated]...
+643g9xy7bjc0000gn/T/eval-T07b-gby_4i83/work/analyzer/testdata/src/ggo/internal/modules/order/dep.go
+
+tool bash: exit=0
+AGENTS.md
+AGENTS.md.suggested.md
+CHANGELOG.md
+CONTRIBUTING.md
+LICENSE
+Makefile
+NOTICE.md
+READ
+...[truncated]...
+i.db-wal
+scripts
+testkit
+admin.go
+metrics.go
+metrics_test.go
+obs.go
+obs_test.go
+options.go
+trace.go
+
+tool bash: exit=0
+package obs
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+)
+
+// Registry
+...[truncated]...
+[]string, 0, len(m))
+	for n := range m {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+func
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool bash: exit=0
+package obs
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+)
+
+// Registry
+...[truncated]...
+f(&b, "%s%s %s\n", name, promLabels(g.labels, k.(string)), formatFloat(val))
+			return true
+		})
+	}
+
+tool bash: exit=0
+===
+// examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gG
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.te
+...[truncated]...
+as no field or method Metrics)
+FAIL	github.com/ggo-framework/ggo/examples/order [build failed]
+FAIL
+
+tool bash: exit=0
+121:func (r *Registry) Counter(name, help string, labelNames ...string) *Counter {
+122-	r.mu.
+...[truncated]...
+ies.Range(func(k, v any) bool {
+193-			gv := v.(*gaugeVal)
+194-			gv.mu.Lock()
+195-			val := gv.val
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-gby_4i83/work/examples/order/distr
+...[truncated]...
+})", "obs.NewAdminServer(...obs.AdminOption)", obs.NewAdminServer, optT[obs.AdminOption](), false},
+
+tool bash: exit=0
+./kit/obs/metrics.go:175:func (r *Registry) RenderMetrics() string {
+./kit/obs/admin.go:73:		
+...[truncated]...
+der/eval_T07b_check_test.go:28:	if !strings.Contains(m.Metrics(), "ggo_orders_created_total{} 2") {
+
+tool bash: exit=0
+package obs
+
+import (
+	"strings"
+	"testing"
+)
+
+// 回归：RenderMetrics 对零标签 Counter 曾 panic——prom
+...[truncated]...
+ggo_zero_label_total{} 1") {
+		t.Fatalf("expected zero-label series in output, got:\n%s", out)
+	}
+}
+
+tool bash: exit=0
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+func
+...[truncated]...
+ *CreateOrderReq) (*CreateOrderResp, error) {
+ 	p, _ := c.Principal()
+-	return m.svc.Create(p, req)
+
+tool bash: exit=128
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+diff --git a/examples/order/module.go b/examples/order/module.go
+index da41215..e73e01d 10064
+...[truncated]...
+rr
+ }
+ 
+ func (m *OrderModule) list(c *core.Context, req *ListOrdersReq) (*ListOrdersResp, error) {
+
+tool write_file: ok: 2472 bytes written
+tool bash: exit=0
+ok  	github.com/ggo-framework/ggo/examples/order	1.533s
+
+tool bash: exit=0
+BUILD_OK
+VET_OK
+
+tool bash: exit=0
+--- FAIL: TestCheckDiffTool (0.03s)
+    server_test.go:110: check diff did not return report 
+...[truncated]...
+it work tree: exit status 129
+FAIL
+FAIL	github.com/ggo-framework/ggo/cmd/ggo/mcp	0.417s
+FAIL
+EXIT=0
+
+tool bash: exit=0
+15
+--- FAIL: TestCheckDiffTool (0.05s)
+FAIL
+FAIL	github.com/ggo-framework/ggo/cmd/ggo/mcp	0.324s
+FAIL
+
+tool bash: exit=0
+FMT_OK
+  "violations": [],
+  "total": 0
+}
+
+tool bash: exit=0
+	os.MkdirAll(filepath.Join(root, "svc"), 0o755)
+	os.WriteFile(filepath.Join(root, "svc", "rou
+...[truncated]...
+p[string]any)["isError"] != true {
+		t.Fatalf("unknown tool should be isError result: %v", resp[0])
+
+tool bash: exit=0
+  "tool": "ggo-analyzer"
+}
+exit status 2
+.
+..
+.cover.out
+.github
+.gitignore
+.golangci.yml
+AGENTS.md
+AGENTS.md.suggested.md
+CHANGELOG.md
+CONTRIBUTING.md
+
+tool bash: exit=0
+31:func (s *OrderService) Create(p core.Principal, req *CreateOrderReq) (*CreateOrderResp, er
+...[truncated]...
+54-}
+55-
+56-func (s *OrderService) Get(p core.Principal, req *GetOrderReq) (*GetOrderResp, error) {
+
+tool bash: exit=0
+ok  	github.com/ggo-framework/ggo/examples/apimigration	1.164s
+ok  	github.com/ggo-framework/
+...[truncated]...
+ggo-framework/ggo/examples/orderkit	1.245s
+ok  	github.com/ggo-framework/ggo/examples/ruoyi	26.786s
+
+tool bash: exit=0
+=== RUN   TestEvalT07bMetricsCounter
+--- PASS: TestEvalT07bMetricsCounter (0.00s)
+PASS
+ok  	github.com/ggo-framework/ggo/examples/order	0.366s

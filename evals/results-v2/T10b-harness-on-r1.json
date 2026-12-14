@@ -1,0 +1,49 @@
+{
+  "task": "T10b",
+  "group": "harness-on",
+  "round": 1,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": false,
+  "pass": true,
+  "tokens": 158551,
+  "seconds": 109.7,
+  "verify_tax": 0.2857,
+  "rework": false,
+  "violations": 0,
+  "changed_lines": 38,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "gofmt -l examples/order && go build ./... && go vet ./examples/order && go test -race -count=1 ./examples/order -run 'TestEvalT10' -v 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./... 2>&1 | grep -v '^ok\\|no test files' | head -30; echo \"TEST_EXIT=$?\"",
+      "passed": true
+    },
+    {
+      "command": "go vet ./... && echo VET_OK; test -z \"$(gofmt -l . | grep -v -e testdata -e '.gomodcache')\" && echo FMT_OK; go run ./cmd/ggo check --mode=audit --format=json > /tmp/audit.json; echo \"AUDIT_EXIT=$?\"; head -c 400 /tmp/audit.json",
+      "passed": true
+    },
+    {
+      "command": "mv examples/order/coupon.go /tmp/coupon.go.bak && go test -race -count=1 ./cmd/ggo/mcp -run TestCheckDiffTool 2>&1 | tail -5; mv /tmp/coupon.go.bak examples/order/coupon.go",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./examples/order 2>&1 | tail -3",
+      "passed": true
+    }
+  ],
+  "steps": 14,
+  "finished": true,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

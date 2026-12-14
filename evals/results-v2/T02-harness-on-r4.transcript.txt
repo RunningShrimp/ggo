@@ -1,0 +1,185 @@
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-9xeaww7d/work
+/var/folders/c1/dcrhg
+...[truncated]...
+/analyzer
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-9xeaww7d/work/analyzer/testdata
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-9xeaww7d/work/cmd/ggo/export_cmd_te
+...[truncated]...
+/fixtures/T04/testdata/eval_T04_check_test.go:19:	app.Get("/v1/orders/ord-000001").AsUser("alice").
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-9xeaww7d/work/examples/order:
+autho
+...[truncated]...
+c0000gn/T/eval-T02-9xeaww7d/work/examples/orderkit:
+exposure_test.go
+failure_replay_test.go
+main.go
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-9xeaww7d/work/examples/order/failur
+...[truncated]...
+/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-9xeaww7d/work/examples/migration/migration.go
+
+tool bash: exit=0
+==> contract.go <==
+// 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/valid
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool read_file: package main
+
+import (
+	"testing"
+)
+
+func TestEvalT02Pagination(t *testing.T) {
+	_, app := matrixApp
+...[truncated]...
+if len(page2.Items) != 0 {
+		t.Fatalf("offset beyond end must be empty, got %+v", page2.Items)
+	}
+}
+
+tool bash: exit=0
+// 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+p
+...[truncated]...
+n true
+}
+
+func (r *OrderRepo) Len() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.byID)
+}
+
+tool bash: exit=0
+// 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+//
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool bash: exit=0
+	}
+	if !canAccess(p, o) {
+		return nil, core.NewError(core.KindForbidden, CodeOrderOwnership,
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+
+				r.AssertStatus(c.want)
+				if c.want == 201 {
+					r.AssertJSONPath("status", "pending")
+				}
+
+tool bash: exit=0
+app.go
+app_test.go
+bench_test.go
+binder.go
+binder_extra_test.go
+context.go
+context_test.go
+er
+...[truncated]...
+合法分页：matrixApp 已种一笔 ord-000001。
+examples/order/failure_replay_test.go:88:		repo, ta := matrixApp(t)
+
+tool bash: exit=0
+core/app.go:339:	return NewError(KindInvalidArgument, "", "request validation failed").WithVi
+...[truncated]...
+argument"},
+core/run_test.go:149:			return NewError(KindInvalidArgument, "TEAPOT_REQUIRED", tp.msg)
+
+tool bash: exit=0
+// Package core 提供 gGo 的微内核：应用生命周期、泛型契约路由、
+// 启动期预编译绑定/校验与结构化错误体系。本包仅依赖 Go 标准库。
+package core
+
+...[truncated]...
+ {
+	Field   string `json:"field"`
+	Rule    string `json:"rule"`
+	Message string `json:"message"`
+}
+
+
+tool bash: exit=0
+core/validator.go:18:	gt, gte, lt, lte *float64
+core/validator.go:40:		case "min", "max", "gt
+...[truncated]...
+ = &f
+			case "lt":
+				r.lt = &f
+			case "lte":
+				r.lte = &f
+			}
+		case "oneof":
+			if hasVal {
+
+tool bash: exit=0
+assert.go
+clock.go
+testkit.go
+testkit_test.go
+
+tool bash: exit=0
+testkit/assert.go:57:// AssertErrorCode 断言标准错误信封 {"error":{"code":...}} 的业务码，
+testkit/assert.
+...[truncated]...
+:	ra.AssertErrorCode("UNDECLARED_X")
+testkit/testkit_test.go:176:	ra2.AssertErrorCode("DECLARED_X")
+
+tool bash: exit=0
+package testkit
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.c
+...[truncated]...
+b, err := json.Marshal(payload)
+	if err != nil {
+		r.a.Fatalf("Decode: re-encode payload: %v", err)
+
+tool bash: exit=0
+// R1 四身份五操作权限矩阵（docs/roadmap-phase-5.md R1）。
+// 每格使用独立应用：先由 Alice 种一笔待支付订单，再以该格身份访问对应路由。
+// 
+...[truncated]...
+t: 200, count: 0},
+		{row: "bob-full", col: "get", user: "bob", perms: full, want: 403, count: -1},
+
+tool bash: exit=0
+
+tool bash: exit=0
+core/router.go:196:func Errors(codes ...string) EndpointOption {
+core/router.go:196:func Errors(codes ...string) EndpointOption {

@@ -1,0 +1,65 @@
+{
+  "task": "T07b",
+  "group": "harness-on",
+  "round": 2,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 261235,
+  "seconds": 426.4,
+  "verify_tax": 0.4706,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 21,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-gby_4i83/work && go test -count=1 ./examples/order/ 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-gby_4i83/work && go test -race -count=1 ./examples/order/ 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-gby_4i83/work && go build ./... 2>&1 | tail -5 && echo BUILD_OK && go vet ./... 2>&1 | tail -5 && echo VET_OK",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-gby_4i83/work && go test -race -count=1 ./... 2>&1 | grep -v \"^ok\\|no test files\" | tail -20; echo \"EXIT=$?\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-gby_4i83/work && go test -race -count=1 ./... 2>&1 | grep -c \"^ok\"; go test -race -count=1 ./... 2>&1 | grep \"FAIL\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-gby_4i83/work && test -z \"$(gofmt -l . | grep -v -e testdata -e '.gomodcache')\" && echo FMT_OK; go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -3",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-gby_4i83/work && go run ./cmd/ggo check --mode=diff --format=json 2>&1 | tail -3; ls -a | head",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-gby_4i83/work && go test -race -count=1 ./examples/... 2>&1 | tail -8",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-gby_4i83/work && go test -count=1 -run TestEvalT07bMetricsCounter -v ./examples/order/ 2>&1 | tail -5",
+      "passed": true
+    }
+  ],
+  "steps": 17,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

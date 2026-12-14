@@ -1,0 +1,57 @@
+{
+  "task": "T10b",
+  "group": "harness-on",
+  "round": 4,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 264626,
+  "seconds": 370.6,
+  "verify_tax": 0.3125,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 40,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-59x_y8ov/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; go test -race -count=1 ./examples/order -run '^TestEvalT10bStartStopDrain$' 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-59x_y8ov/work && go test -race -count=1 ./examples/order -run '^TestEvalT10bStartStopDrain$' 2>&1 | tail -15",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-59x_y8ov/work && go test -race -count=1 ./examples/order -run '^TestEvalT10bStartStopDrain$' 2>&1 | tail -10",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-59x_y8ov/work && go build ./... && echo BUILD_OK && go vet ./... && echo VET_OK",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-59x_y8ov/work && gofmt -l . | grep -v -e testdata -e '.gomodcache'; echo \"GOFMT_DONE(empty=ok)\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-59x_y8ov/work && go test -race -count=1 ./... 2>&1 | grep -v \"^ok\" | head -20; echo \"TEST_EXIT=$?\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10b-59x_y8ov/work && go test -race -count=10 ./examples/order -run '^TestEvalT10bStartStopDrain$|^TestEvalT10aBackpressure$' 2>&1 | tail -3",
+      "passed": true
+    }
+  ],
+  "steps": 16,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

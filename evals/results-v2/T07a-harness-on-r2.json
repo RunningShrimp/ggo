@@ -1,0 +1,37 @@
+{
+  "task": "T07a",
+  "group": "harness-on",
+  "round": 2,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 260822,
+  "seconds": 297.7,
+  "verify_tax": 0.125,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 106,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-vt091u_i/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off GOFLAGS=-mod=mod; go test -race -count=1 -run TestEvalT07aTraceMiddleware ./examples/order/ 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-vt091u_i/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off GOFLAGS=-mod=mod; go test -race -count=1 -run TestEvalT07aTraceMiddleware ./examples/order/ 2>&1 | tail -20",
+      "passed": true
+    }
+  ],
+  "steps": 16,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

@@ -1,0 +1,61 @@
+{
+  "task": "T10a",
+  "group": "harness-off",
+  "round": 5,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": false,
+  "pass": true,
+  "tokens": 201795,
+  "seconds": 160.8,
+  "verify_tax": 0.2941,
+  "rework": false,
+  "violations": 0,
+  "changed_lines": 36,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-5wmz6m1_/work; go vet ./examples/order 2>&1 | head -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-5wmz6m1_/work; go test -race -count=1 ./examples/order -run '^TestEvalT10aBackpressure$' -v 2>&1 | tail -15",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-5wmz6m1_/work; go build ./... && go vet ./... 2>&1 | tail -5; echo \"VET_EXIT=$?\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-5wmz6m1_/work; go test -race -count=1 ./examples/order ./kit/jobs 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-5wmz6m1_/work; test -z \"$(gofmt -l . | grep -v -e testdata -e '.gomodcache')\"; echo \"FMT_EXIT=$?\"; gofmt -l examples/order",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-5wmz6m1_/work; go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-5wmz6m1_/work; go test -race -count=1 ./... 2>&1 | grep -v \"^ok\\|no test files\" | head -10; echo \"FULL_TEST_DONE\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-5wmz6m1_/work; mv examples/order/coupon.go /tmp/coupon.go.bak; go test -race -count=1 ./cmd/ggo/mcp -run '^TestCheckDiffTool$' 2>&1 | tail -4; mv /tmp/coupon.go.bak examples/order/coupon.go; ls examples/order/coupon.go",
+      "passed": true
+    }
+  ],
+  "steps": 17,
+  "finished": true,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

@@ -1,0 +1,49 @@
+{
+  "task": "T07b",
+  "group": "harness-on",
+  "round": 4,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 266895,
+  "seconds": 418.5,
+  "verify_tax": 0.2667,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 21,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-w9s7adrg/work && go test -race -count=1 -run TestEvalT07bMetricsCounter ./examples/order/ 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-w9s7adrg/work && go test -race -count=1 -run TestEvalT07bMetricsCounter ./examples/order/ 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-w9s7adrg/work && go build ./... && echo BUILD_OK && go vet ./... && echo VET_OK",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-w9s7adrg/work && test -z \"$(gofmt -l . | grep -v -e testdata -e '.gomodcache')\" && echo FMT_OK; test -z \"$(comm -23 <(go list -deps ./core/... | sort) <(go list std | sort) | grep -vE '^github.com/ggo-framework/ggo/core(/|$)')\" && echo CORE_DEPS_OK; test -z \"$(go list -deps ./core/... | grep -E '^github.com/ggo-framework/ggo/(testkit|analyzer|cmd)(/|$)')\" && echo CORE_LEAK_OK",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07b-w9s7adrg/work && go test -race -count=1 ./... 2>&1 | grep -v \"^ok\\|no test files\" | head -20; echo \"EXIT_FILTERED_DONE\"",
+      "passed": true
+    }
+  ],
+  "steps": 15,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

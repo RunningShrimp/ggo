@@ -1,0 +1,28 @@
+{
+  "task": "T06",
+  "group": "harness-on",
+  "round": 2,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": false,
+  "tokens": 254716,
+  "seconds": 376.9,
+  "verify_tax": 0.0,
+  "rework": true,
+  "violations": 3,
+  "changed_lines": 0,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [],
+  "steps": 17,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": false,
+      "fail_tail": "FAIL\tgithub.com/ggo-framework/ggo/examples/order [build failed]\nFAIL\n# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.test]\nexamples/order/eval_T06_check_test.go:11:75: undefined: WithCreateRateLimiter\nexamples/order/eval_T06_check_test.go:11:75: too many arguments in call to NewOrderModule\n\thave (*OrderService, unknown type)\n\twant (*OrderService)\nexamples/order/eval_T06_check_test.go:11:97: undefined: orderCreateRateLimiter\n"
+    }
+  ],
+  "agent_error": null
+}

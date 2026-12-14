@@ -1,0 +1,33 @@
+{
+  "task": "T07a",
+  "group": "harness-on",
+  "round": 1,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": false,
+  "tokens": 269277,
+  "seconds": 142.8,
+  "verify_tax": 0.0556,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 0,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "go test -race -count=1 ./examples/order/ 2>&1 | tail -20",
+      "passed": true
+    }
+  ],
+  "steps": 18,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": false,
+      "fail_tail": "{\"time\":\"2026-12-14T10:16:50.067044+08:00\",\"level\":\"INFO\",\"msg\":\"module routes\",\"module\":\"order\"}\n{\"time\":\"2026-12-14T10:16:50.067961+08:00\",\"level\":\"INFO\",\"msg\":\"request\",\"request_id\":\"req_7432a6c7512f55f2058dc81c\",\"method\":\"GET\",\"path\":\"/docs/openapi.json\",\"status\":200,\"bytes\":3041,\"duration_ms\":0}\n{\"time\":\"2026-12-14T10:16:50.069062+08:00\",\"level\":\"INFO\",\"msg\":\"request error\",\"request_id\":\"req_5dd572f46377cb7f66ca377d\",\"method\":\"GET\",\"path\":\"/v1/orders\",\"status\":401,\"code\":\"UNAUTHENTICATED\",\"error\":\"UNAUTHENTICATED: missing X-Demo-User header\"}\n{\"time\":\"2026-12-14T10:16:50.069089+08:00\",\"level\":\"INFO\",\"msg\":\"request\",\"request_id\":\"req_5dd572f46377cb7f66ca377d\",\"method\":\"GET\",\"path\":\"/v1/orders\",\"status\":401,\"bytes\":120,\"duration_ms\":0}\n{\n...[truncated]...\n\":\"openapi: protected endpoint POST /v1/orders has no declared security scheme (declare via core.WithSecuritySchemes)\"}\n{\"time\":\"2026-12-14T10:16:50.069671+08:00\",\"level\":\"INFO\",\"msg\":\"request\",\"request_id\":\"req_15c3b967a72355185bcf36ae\",\"method\":\"GET\",\"path\":\"/docs/openapi.json\",\"status\":503,\"bytes\":190,\"duration_ms\":0}\n--- FAIL: TestEvalT07aTraceMiddleware (0.00s)\n    eval_T07a_check_test.go:18: missing X-Trace-Id response header\n    testkit.go:166: testkit: captured structured logs:\n          10:16:50.130 INFO module routes module=order\n          10:16:50.130 INFO request request_id=req_2921d4ba8051e658e92d6ab9 method=POST path=/v1/orders status=201 bytes=87 duration_ms=0\nFAIL\nFAIL\tgithub.com/ggo-framework/ggo/examples/order\t0.534s\nFAIL\n"
+    }
+  ],
+  "agent_error": null
+}

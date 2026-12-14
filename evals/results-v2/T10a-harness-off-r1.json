@@ -1,0 +1,65 @@
+{
+  "task": "T10a",
+  "group": "harness-off",
+  "round": 1,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": false,
+  "pass": true,
+  "tokens": 213425,
+  "seconds": 220.5,
+  "verify_tax": 0.4118,
+  "rework": false,
+  "violations": 0,
+  "changed_lines": 214,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-r8zw48f_/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off 2>/dev/null; go build ./... 2>&1 | tail -5 && go vet ./examples/order/ 2>&1 | tail -5 && echo \"BUILD+VET OK\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-r8zw48f_/work && gofmt -l . 2>/dev/null | grep -v -e testdata -e '.gomodcache' | grep -v \"^\\.\" ; echo \"FMT done\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-r8zw48f_/work && go test -race -count=1 ./examples/order -run '^TestEvalT10aBackpressure$' -v 2>&1 | tail -15",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-r8zw48f_/work && go test -race -count=1 ./examples/order 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-r8zw48f_/work && go vet ./... 2>&1 | tail -5 && echo \"VET ALL OK\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-r8zw48f_/work && go test -race -count=1 ./... 2>&1 | grep -v \"^ok\\|no test files\" | tail -20; echo \"EXIT=$?\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-r8zw48f_/work && go test -race -count=1 ./kit/... ./core/... ./examples/order/... ./testkit/... 2>&1 | grep -v \"no test files\" | tail -12",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-r8zw48f_/work && go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -3",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-r8zw48f_/work && gofmt -l examples/order/coupon.go; echo \"fmt-ok\"; go test -race -count=1 ./examples/order -run ^TestEvalT10aBackpressure$ 2>&1 | tail -2; go test -race -count=1 ./examples/orderkit ./examples/ruoyi 2>&1 | tail -3",
+      "passed": true
+    }
+  ],
+  "steps": 17,
+  "finished": true,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

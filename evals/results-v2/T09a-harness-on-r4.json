@@ -1,0 +1,69 @@
+{
+  "task": "T09a",
+  "group": "harness-on",
+  "round": 4,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": false,
+  "pass": true,
+  "tokens": 206398,
+  "seconds": 469.0,
+  "verify_tax": 0.4375,
+  "rework": false,
+  "violations": 0,
+  "changed_lines": 1005,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "go test -race -count=1 -run TestEvalT09aTxRollback ./examples/order/ 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd examples/order && python3 - <<'EOF'\nimport re\ns = open('payment.go').read()\ns = s.replace('''import (\n\t\"context\"\n\t\"database/sql\"\n''', '''import (\n\t\"context\"\n\t\"database/sql\"\n\t\"fmt\"\n''')\ns = s.replace('''\t\tif tx == nil {\n\t\t\t// TxManager 契约保证事务内非空；防御性短路避免误写自动提交连接。\n\t\t\treturn data.ErrNoTx\n\t\t}\n''', '''\t\tif tx == nil {\n\t\t\t// TxManager 契约保证事务内非空；防御性短路避免误写自动提交连接。\n\t\t\treturn fmt.Errorf(\"payment: no tx in context for %s\", orderID)\n\t\t}\n''')\nopen('payment.go','w').write(s)\nEOF\ngofmt -l . ; go build ./... && go test -race -count=1 -run TestEvalT09aTxRollback ./examples/order/ 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "gofmt -l examples/order; go build ./... && go test -race -count=1 -run TestEvalT09aTxRollback ./examples/order/ 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "go build ./... 2>&1 | tail -3; echo \"BUILD=$?\"; go vet ./... 2>&1 | tail -3; echo \"VET=$?\"",
+      "passed": true
+    },
+    {
+      "command": "test -z \"$(gofmt -l . | grep -v -e testdata -e '.gomodcache')\"; echo \"FMT=$?\"",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./... 2>&1 | grep -v \"^ok\\|no test files\" | head -20; echo \"---\"; go test -race -count=1 ./... 2>&1 | grep -c \"^ok\"",
+      "passed": true
+    },
+    {
+      "command": "go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "git init -q && git add -A && git -c user.email=a@b -c user.name=c commit -qm baseline && go test -race -count=1 -run TestCheckDiffTool ./cmd/ggo/mcp/ 2>&1 | tail -3",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./... 2>&1 | grep -v \"^ok\\|no test files\"; echo \"ALL_EXIT=$?\"; go test -race -count=1 ./... 2>&1 | grep -vc \"no test files\"",
+      "passed": true
+    },
+    {
+      "command": "go run ./cmd/ggo check --mode=diff --format=json 2>&1 | tail -6; gofmt -l . | grep -v -e testdata -e '.gomodcache'; echo \"FMT_CLEAN\"",
+      "passed": true
+    }
+  ],
+  "steps": 16,
+  "finished": true,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

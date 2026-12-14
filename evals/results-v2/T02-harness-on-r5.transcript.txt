@@ -1,0 +1,235 @@
+tool bash: exit=0
+./cmd/ggo/testdata/diag_clean/clean.go
+./cmd/ggo/testdata/diag_violation/sample.go
+./cmd/ggo/
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+./cmd/ggo/export_cmd_test.go:46:			"/v1/orders":             map[string]any{"post": op(sec("d
+...[truncated]...
+res/T06/testdata/eval_T06_check_test.go:33:	app.Post("/v1/orders").AsUser("alice", "order:create").
+
+tool bash: exit=1
+package main
+
+import (
+	"testing"
+)
+
+func TestEvalT02Pagination(t *testing.T) {
+	_, app := ma
+...[truncated]...
+talf("offset beyond end must be empty, got %+v", page2.Items)
+	}
+}
+===
+reference.patch
+testdata
+===
+
+tool bash: exit=0
+examples/orderkit/main.go:81:	limiter, err := resilience.RateLimit(resilience.RateLimitConfig
+...[truncated]...
+08:		core.WithMiddleware(limiter),
+---
+ruoyi
+
+examples:
+apimigration
+migration
+order
+orderkit
+ruoyi
+
+tool bash: exit=0
+PROTOCOL.md
+README.md
+calibration-v2.json
+fixtures
+redesign-x07-proposal.md
+results-v2
+run.sh
+...[truncated]...
+ize.py
+summarize_test.py
+tasks.json
+tasks_v2.json
+verify_fixtures.py
+---
+---
+eval_T02_check_test.go
+
+tool bash: exit=0
+./evals/fixtures/T04/testdata/eval_T04_check_test.go:8:	_, app := matrixApp(t)
+./evals/fixtur
+...[truncated]...
+ app := matrixApp(t)
+./examples/order/eval_T02_check_test.go:18:	// 合法分页：matrixApp 已种一笔 ord-000001。
+
+tool bash: exit=0
+authorization_matrix_test.go
+contract.go
+contract_parity_test.go
+distributed_boundary_test.go
+...[truncated]...
+if len(page2.Items) != 0 {
+		t.Fatalf("offset beyond end must be empty, got %+v", page2.Items)
+	}
+}
+
+tool bash: exit=0
+// R1 四身份五操作权限矩阵（docs/roadmap-phase-5.md R1）。
+// 每格使用独立应用：先由 Alice 种一笔待支付订单，再以该格身份访问对应路由。
+// 
+...[truncated]...
+				t.Fatalf("seed order changed after reject: ok=%v status=%s", ok, o.Status)
+				}
+			}
+		})
+	}
+}
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool bash: exit=0
+// 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+p
+...[truncated]...
+, o := range r.byID {
+		if !all && o.OwnerID != ownerID {
+			continue
+		}
+		out = append(out, o)
+	}
+
+tool bash: exit=0
+}
+
+func (m *OrderModule) create(c *core.Context, req *CreateOrderReq) (*CreateOrderResp, erro
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+core/binder.go:201:// parseBindSource 解析 bind tag："path:id"、"query:page"、"header:X-Request-Id
+...[truncated]...
+.go:48:	Status string `bind:"query:status,default=all" validate:"oneof=all|pending|paid|cancelled"`
+
+tool bash: exit=0
+package core
+
+import (
+	"fmt"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unsafe"
+)
+
+...[truncated]...
+ formatNum(lb))
+				}
+				return true, "", ""
+			})
+		}
+		if rules.max != nil {
+			ub := *rules.max
+
+tool bash: exit=0
+		var raws []string
+		var present bool
+		switch s.source {
+		case srcPath:
+			// 栈上单值切片，避免每次请
+...[truncated]...
+e {
+					out = append(out, FieldViolation{Field: "", Rule: "validate", Message: err.Error()})
+				}
+
+tool bash: exit=0
+diff --git a/examples/order/contract.go b/examples/order/contract.go
+index f15f6dc..6c25682 1
+...[truncated]...
+stOrdersResp{Items: items[offset:end]}, nil
+ }
+ 
+ // Pay 与 Cancel 是互斥的状态迁移：repo 锁内裁决，冲突返回 409 语义错误。
+
+tool bash: exit=0
+			ub := *rules.max
+			add(func(p unsafe.Pointer) (bool, string, string) {
+				v := numValue(
+...[truncated]...
+ator 返回内置格式校验函数；全部手写正则，零第三方依赖。
+func formatValidator(name string) func(string) bool {
+	switch name {
+
+tool bash: exit=0
+fatal: not a git repository (or any of the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+// Package core 提供 gGo 的微内核：应用生命周期、泛型契约路由、
+// 启动期预编译绑定/校验与结构化错误体系。本包仅依赖 Go 标准库。
+package core
+
+...[truncated]...
+ {
+	Field   string `json:"field"`
+	Rule    string `json:"rule"`
+	Message string `json:"message"`
+}
+
+
+tool bash: exit=0
+core/error.go:29:// HTTPStatus 返回该类别对应的标准 HTTP 状态码映射（docs/design/01 §7）。
+core/error.go:30:fun
+...[truncated]...
+return e.Cause }
+core/error.go:205:func resolveError(err error, mapper ErrorMapper) (*Error, int) {
+
+tool bash: exit=0
+core/error.go:30:func (k ErrorKind) HTTPStatus() int {
+core/error.go:222:		return ge, ge.Kind.HTTPStatus()
+core/error.go:229:			return mapped, mapped.Kind.HTTPStatus()
+
+tool bash: exit=0
+		return slog.LevelInfo
+	}
+}
+
+// FieldViolation 描述单个字段的参数校验失败明细。
+type FieldViolation struct {
+...[truncated]...
+ire struct {
+	Code      string           `json:"code"`
+	Message   string           `json:"message"`

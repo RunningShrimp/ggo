@@ -1,0 +1,296 @@
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T08-ukjlu7ce/work/cmd/ggo/testdata/diag
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+auth
+config
+data
+jobs
+obs
+resilience
+
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T
+...[truncated]...
+/work/kit/resilience:
+breaker.go
+maxinflight.go
+options.go
+ratelimit.go
+resilience_test.go
+retry.go
+
+tool read_file: // Package config 提供强类型分层配置加载与脱敏引擎（docs/design/02 §1）。
+// 层级从低到高：struct default 标签 → 基础文件 → 环境差异文件 →
+...[truncated]...
+imRight(string(data), "\n\r"))
+			}
+		}
+		return nil
+	}
+	return walk(reflect.ValueOf(cfg).Elem())
+}
+
+tool bash: exit=0
+apimigration
+migration
+order
+orderkit
+ruoyi
+auth.go
+db.go
+frontend.go
+frontend_test.go
+logini
+...[truncated]...
+
+main.go
+operlog.go
+ruoyi_test.go
+schema.sql
+secret.go
+secret_test.go
+system.go
+tx_panic_test.go
+ui
+
+tool bash: exit=0
+examples/order/main.go:57:		core.WithSecuritySchemes(core.SecurityScheme{Name: "demo-user", T
+...[truncated]...
+ype %q (apiKey, http, oauth2, openIdConnect)", s.Name, s.Type)
+core/schema.go:279:			case "apiKey":
+
+tool bash: exit=0
+examples/order/main.go:53:		core.WithAddr("127.0.0.1:8080"),
+examples/orderkit/main.go:28:	Li
+...[truncated]...
+:80:		core.WithAddr(*addr),
+examples/ruoyi/main.go:99:	slog.Info("ruoyi: listening", "addr", *addr)
+
+tool read_file: // Command orderkit 是生产级组装示例：kit/config → kit/obs → kit/auth →
+// kit/jobs → kit/resilience → core.A
+...[truncated]...
+
+
+func fatal(f string, a ...any) {
+	fmt.Fprintf(os.Stderr, "orderkit: "+f+"\n", a...)
+	os.Exit(2)
+}
+
+tool read_file: // examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务；
+// 演示
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+=== examples/apimigration ===
+api_migration_test.go
+=== examples/migration ===
+legacy
+migration.go
+replay_test.go
+testdata
+
+tool bash: exit=0
+===
+./kit/auth/auth_test.go:279:	v, err := NewAPIKeyVerifier(
+./kit/auth/auth_test.go:280:		W
+...[truncated]...
+, err := auth.NewAPIKeyVerifier(); return err }, "auth: APIKeyVerifier requires at least one key"},
+
+tool read_file: package main
+
+import (
+	"context"
+	"flag"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/ggo-framework/ggo/
+...[truncated]...
+pp.Run(context.Background()); err != nil {
+		slog.Error("ruoyi: run", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool read_file: package main
+
+import "fmt"
+
+// demoJWTSecret 是内置演示密钥。只能在显式 --demo 模式下使用（D-SEC-02，
+// 2026-12-14 裁决：生
+...[truncated]...
+set --jwt-secret or RUOYI_JWT_SECRET (>= 16 bytes), or pass --demo for the built-in demo secret")
+}
+
+tool read_file: package auth
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"fmt"
+	"net/htt
+...[truncated]...
+.byPrefix))
+	for p := range v.byPrefix {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+tool bash: exit=128
+===
+fatal: not a git repository (or any of the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+./core/app.go:66:// WithAddr 设置监听地址（如 ":8080"）。
+./core/app.go:569:// Addr 返回配置的监听地址。
+./kit/ob
+...[truncated]...
+缺省值，buildApp 可完整装配。
+./examples/ruoyi/main.go:34:		addr   = flag.String("addr", ":8080", "监听地址")
+===
+
+tool bash: exit=0
+docs:
+acceptance
+acceptance-baseline.md
+acceptance-record.md
+agent-index.md
+agent-queue.md
+ai
+...[truncated]...
+测试开启/关闭 `gGo Harness` 时的 Pass@1、Token 消耗与验证税变化。
+- 完整生产级示例项目与 `benchstat` CI 性能回归流水线。
+
+### 验收标准（DoD）
+
+tool read_file: package main
+
+import (
+	"testing"
+
+	"github.com/ggo-framework/ggo/kit/config"
+)
+
+func TestEvalT08Con
+...[truncated]...
+ORDER_LISTEN_ADDR", "")
+	if _, err := buildApp(); err != nil {
+		t.Fatalf("buildApp: %v", err)
+	}
+}
+
+tool bash: exit=0
+===
+authorization_matrix_test.go
+contract.go
+contract_parity_test.go
+distributed_boundary_tes
+...[truncated]...
+ults-v2
+run.sh
+runner.py
+summarize.py
+summarize_test.py
+tasks.json
+tasks_v2.json
+verify_fixtures.py
+
+tool bash: exit=0
+docs/superproject-eval.md:68:| `go test -race -count=1 ./...`（第一轮） | `AGENTS.md` 已替换、裁决已写回的工作
+...[truncated]...
+ness-on-r1.transcript.txt:266:./examples/order/eval_T08_check_test.go:25:	red := config.Redact(cfg)
+
+tool bash: exit=1
+reference.patch
+testdata
+===
+--- evals/fixtures/T08/reference.patch ---
+diff --git a/examples
+...[truncated]...
+emoVerifier{}),
+--- evals/fixtures/T08/testdata ---
+head: Error reading evals/fixtures/T08/testdata
+
+tool bash: exit=0
+evals/fixtures/T08/testdata/eval_T08_check_test.go
+===
+--- evals/fixtures/T08/testdata/eval_T
+...[truncated]...
+ORDER_LISTEN_ADDR", "")
+	if _, err := buildApp(); err != nil {
+		t.Fatalf("buildApp: %v", err)
+	}
+}
+
+tool bash: exit=0
+go version go1.27.3 darwin/arm64
+
+
+tool bash: exit=0
+# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.te
+...[truncated]...
+14: undefined: loadOrderConfig
+FAIL	github.com/ggo-framework/ggo/examples/order [build failed]
+FAIL
+
+tool bash: exit=0
+examples/order/contract_parity_test.go:62:	app, err := buildApp()
+examples/order/contract_par
+...[truncated]...
+r/main.go:49:func buildApp() (*core.App, error) {
+examples/order/main.go:63:	app, err := buildApp()
+
+tool bash: exit=0
+# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.te
+...[truncated]...
+om/ggo-framework/ggo/examples/order [build failed]
+FAIL
+===
+    }
+  ],
+  "total": 1
+}
+exit status 1
+
+tool bash: exit=0
+{
+  "tool": "ggo-analyzer",
+  "mode": "audit",
+  "passed": false,
+  "violations": [
+    {
+   
+...[truncated]...
+the compile error first; rules run on a type-checked tree."
+    }
+  ],
+  "total": 1
+}
+exit status 1

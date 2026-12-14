@@ -1,0 +1,69 @@
+{
+  "task": "T10a",
+  "group": "harness-off",
+  "round": 2,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": false,
+  "pass": true,
+  "tokens": 235408,
+  "seconds": 170.6,
+  "verify_tax": 0.4118,
+  "rework": false,
+  "violations": 0,
+  "changed_lines": 36,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd examples/order && go test -race -count=1 . 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "go build ./... && go vet ./examples/order/ && go test -race -count=1 ./examples/order -run '^TestEvalT10aBackpressure$' -v 2>&1 | tail -15",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./... 2>&1 | grep -v \"^ok\\|no test files\" | head -20; echo \"TEST DONE\"",
+      "passed": true
+    },
+    {
+      "command": "git -C . rev-parse --is-inside-work-tree 2>&1 | head -2; echo \"---\"; git stash list 2>&1 | head -2; echo \"--- run failing test on clean tree (hide my new file):\"; mv examples/order/coupon.go /tmp/coupon.go.bak && go test -count=1 ./cmd/ggo/mcp -run TestCheckDiffTool 2>&1 | tail -5; mv /tmp/coupon.go.bak examples/order/coupon.go",
+      "passed": true
+    },
+    {
+      "command": "test -z \"$(gofmt -l . | grep -v -e testdata -e '.gomodcache')\" && echo \"FMT-CLEAN\" || gofmt -l . | grep -v -e testdata -e '.gomodcache'",
+      "passed": true
+    },
+    {
+      "command": "go vet ./... 2>&1 | tail -5; echo \"VET exit: $?\"",
+      "passed": true
+    },
+    {
+      "command": "go run ./cmd/ggo check --mode=audit --format=json 2>&1 | python3 -c \"import sys,json; d=json.load(sys.stdin); print('audit passed:', d.get('passed'), 'total:', d.get('total'))\" 2>&1 | tail -3",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./examples/order ./kit/jobs -v 2>&1 | grep -E \"^(=== RUN|--- PASS|--- FAIL|ok|FAIL)\" | head -40",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./examples/order 2>&1 | tail -3; echo \"=== targeted check\"; go test -race -count=1 ./examples/order -run '^TestEvalT10aBackpressure$' 2>&1 | tail -2",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./kit/jobs ./core 2>&1 | tail -3",
+      "passed": true
+    }
+  ],
+  "steps": 17,
+  "finished": true,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

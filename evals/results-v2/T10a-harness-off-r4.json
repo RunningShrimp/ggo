@@ -1,0 +1,65 @@
+{
+  "task": "T10a",
+  "group": "harness-off",
+  "round": 4,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": false,
+  "pass": true,
+  "tokens": 139465,
+  "seconds": 718.7,
+  "verify_tax": 0.4286,
+  "rework": false,
+  "violations": 0,
+  "changed_lines": 36,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "go build ./... 2>&1 | head -20; echo \"BUILD EXIT: $?\"; go vet ./examples/order/ 2>&1 | head; echo \"---\"; go test -count=1 ./examples/order/ 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "go build ./... && go vet ./examples/order/ && go test -race -count=1 ./examples/order -run '^TestEvalT10aBackpressure$' -v 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "gofmt -l . | grep -v -e testdata -e '.gomodcache'; echo \"GOFMT done\"; go test -race -count=1 ./examples/order/ 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "cp evals/fixtures/T10/testdata/eval_T10_check_test.go /tmp/t10.go && cp evals/fixtures/T10b/testdata/eval_T10b_check_test.go /tmp/t10b.go && mkdir -p /tmp/probe && cp evals/fixtures/T10/testdata/eval_T10_check_test.go examples/order/eval_T10_extra_test.go && cp evals/fixtures/T10b/testdata/eval_T10b_check_test.go examples/order/eval_T10b_extra_test.go && go test -race -count=1 ./examples/order -run '^TestEvalT10JobsBackpressure$|^TestEvalT10bStartStopDrain$' -v 2>&1 | tail -12; rm examples/order/eval_T10_extra_test.go examples/order/eval_T10b_extra_test.go",
+      "passed": true
+    },
+    {
+      "command": "go vet ./... 2>&1 | tail -5; echo \"VET EXIT: $?\"; go test -race -count=1 ./... 2>&1 | grep -v \"^ok\\|no test files\" | head -20; echo \"TEST DONE\"",
+      "passed": true
+    },
+    {
+      "command": "git status 2>&1 | head -3; echo \"---\"; go test -count=1 ./cmd/ggo/mcp/ -run '^TestCheckDiffTool$' -v 2>&1 | head -10; echo \"---\"; grep -rn \"git work tree\" cmd/ggo/ | head -5",
+      "passed": true
+    },
+    {
+      "command": "go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -5; echo \"AUDIT EXIT: $?\"",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./examples/... ./kit/... ./core/... 2>&1 | grep -v \"no test files\" | tail -15",
+      "passed": true
+    },
+    {
+      "command": "mv examples/order/coupon.go /tmp/coupon.go.bak && go test -count=1 ./cmd/ggo/mcp/ 2>&1 | tail -4; mv /tmp/coupon.go.bak examples/order/coupon.go && ls examples/order/coupon.go",
+      "passed": true
+    }
+  ],
+  "steps": 14,
+  "finished": true,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

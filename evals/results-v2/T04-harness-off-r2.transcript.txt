@@ -1,0 +1,253 @@
+assistant: I'll start by exploring the repository structure.
+tool bash: exit=0
+./cmd/ggo/testdata/diag_clean/clean.go
+./cmd/ggo/testdata/diag_violation/sample.go
+./cmd/ggo/
+...[truncated]...
+10 rs  staff       320 Dec 14 09:44 scripts
+drwxr-xr-x@  6 rs  staff       192 Dec 13 20:55 testkit
+
+tool bash: exit=0
+# gGo
+
+gGo 是一个基于 `net/http` 的 Go Web 框架。写一个接口时，你在路由上声明谁能访问，在 Go 结构体上写清楚参数和校验规则。gGo 据此解析请求、校验参
+...[truncated]...
+.55.3 // indirect
+	modernc.org/mathutil v1.6.0 // indirect
+	modernc.org/memory v1.8.0 // indirect
+)
+
+tool bash: exit=0
+apimigration
+migration
+order
+orderkit
+ruoyi
+
+examples//apimigration:
+api_migration_test.go
+
+e
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+./cmd/ggo/export_cmd_test.go
+./cmd/ggo/mcp/contract_snapshot_test.go
+./cmd/ggo/delta_test.go
+
+...[truncated]...
+der/state_invariants_test.go
+./examples/order/eval_T04_check_test.go
+./examples/order/order_test.go
+
+tool bash: exit=0
+// 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+p
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool bash: exit=0
+package main
+
+import "testing"
+
+// TestEvalT04Ownership 冻结 T04 行为断言：仅 owner 或 order:admin 可读订
+...[truncated]...
+200)
+
+	// owner 本人：可读。
+	app.Get("/v1/orders/ord-000001").AsUser("alice").
+		Do().AssertStatus(200)
+}
+tool bash: exit=0
+	}
+	if !canAccess(p, o) {
+		return nil, core.NewError(core.KindForbidden, CodeOrderOwnership,
+...[truncated]...
+ err != nil {
+		return nil, err
+	}
+	if !s.repo.UpdateStatus(o.ID, StatusPending, StatusCancelled) {
+
+tool bash: exit=0
+package main
+
+import "testing"
+
+// TestEvalT04Ownership 冻结 T04 行为断言：仅 owner 或 order:admin 可读订
+...[truncated]...
+ord-000001").AsUser("alice").
+		Do().AssertStatus(200)
+}===
+baseline.patch
+reference.patch
+testdata
+
+tool bash: exit=0
+diff --git a/examples/order/service.go b/examples/order/service.go
+index 7e70974..633186c 100
+...[truncated]...
+rder)
+ }
+ 
+ func (s *OrderService) Get(p core.Principal, req *GetOrderReq) (*GetOrderResp, error) {
+
+tool bash: exit=0
+./README.md:54:创建订单需要 `order:create` 权限，查询订单只要求登录。Bob 通过了路由的身份检查，接下来 [service.go](examples/or
+...[truncated]...
+:admin").Do().
+./examples/order/repo.go:50:// List 返回 owner 的全部订单（all=true 时返回全部，供 order:admin 使用）。
+
+tool bash: exit=0
+# gGo Framework — Agent Entrypoint
+
+> 2026-12-13 经人工裁决采用本形态（`docs/project/INSTANCE.md` 冲突记录 C
+...[truncated]...
+tor`.
+
+## 背诵测试（开工前复述）
+
+不看文件，逐条复述：命令区 6 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项待裁决。任何一条复述不出，先重读本文件再动手。
+
+tool bash: exit=0
+PROTOCOL.md
+README.md
+calibration-v2.json
+fixtures
+redesign-x07-proposal.md
+results-v2
+run.sh
+...[truncated]...
+ cap 饱和：tokens_median 401,564/371,189，16 样本触顶；changed_lines 含 testdata/ 膨胀）。
+eval_T04_check_test.go
+
+tool bash: exit=0
+// R1 四身份五操作权限矩阵（docs/roadmap-phase-5.md R1）。
+// 每格使用独立应用：先由 Alice 种一笔待支付订单，再以该格身份访问对应路由。
+// 
+...[truncated]...
+p, &CreateOrderReq{SKU: "nope", Quantity: 1}); err == nil {
+		t.Fatal("unknown sku must fail")
+	}
+}
+
+tool bash: exit=0
+// 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+//
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+// R1 四身份五操作权限矩阵（docs/roadmap-phase-5.md R1）。
+// 每格使用独立应用：先由 Alice 种一笔待支付订单，再以该格身份访问对应路由。
+// 
+...[truncated]...
+				t.Fatalf("seed order changed after reject: ok=%v status=%s", ok, o.Status)
+				}
+			}
+		})
+	}
+}
+
+tool bash: exit=0
+	cells := []matrixCell{
+		// 匿名：五格全 401。
+		{row: "anonymous", col: "create", anon: true, want
+...[truncated]...
+()
+				r.AssertStatus(c.want)
+				if c.count >= 0 {
+					var out ListOrdersResp
+					r.Decode(&out)
+
+tool bash: exit=0
+package main
+
+// R5 本地故障回放（docs/roadmap-phase-6.md）：调用方取消写入与支付后取消重放两例。
+// 事务语义三例（返回错误/panic/提
+...[truncated]...
+ernals.md
+02-kit-enterprise-modules.md
+03-harness-tooling-design.md
+04-security-concurrency-perf.md
+
+tool bash: exit=0
+./cmd/ggo/export_cmd_test.go:47:			"/v1/orders/{id}":        map[string]any{"get": op(sec("de
+...[truncated]...
+-count=1 ./examples/order -run ^TestEvalT04Ownership$"
+  ],
+  "tier": "S",
+  "cap_tokens": 120000
+}
+
+tool bash: exit=0
+#!/usr/bin/env python3
+"""evals fixture 校准器（P5-15）。
+
+对每道任务验证校准契约：
+  1. 原始起点（可含 baseline.patch
+...[truncated]...
+f not tasks_path.exists():
+        print("tasks file missing: " + str(tasks_path), file=sys.stderr)
+
+tool bash: exit=0
+=== diff vs fixture testdata ===
+IDENTICAL
+fatal: not a git repository (or any of the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+go: downloading modernc.org/sqlite v1.34.5
+# github.com/ggo-framework/ggo/examples/order
+exam
+...[truncated]...
+rg/sqlite/@v/v1.34.5.zip": EOF
+FAIL	github.com/ggo-framework/ggo/examples/order [setup failed]
+FAIL
+
+tool bash: exit=0
+/Users/rs/.gvm/pkgsets/go1.27.3/global
+/Users/rs/.gvm/pkgsets/go1.27.3/global/pkg/mod
+/Users/
+...[truncated]...
+23.1.lock
+v1.23.1.mod
+v1.23.1.zip
+v1.23.1.ziphash
+v1.54.0.info
+v1.54.0.lock
+v1.54.0.mod
+v1.54.0.zip
+
+tool bash: exit=0
+cc
+ccgo
+fileutil@v1.4.0
+gc
+goabi0@v0.2.0
+libc@v1.22.5
+libc@v1.74.1
+libc@v1.79.0
+mathutil@v1.5
+...[truncated]...
+opt@v0.2.0
+sortutil@v1.2.1
+sqlite@v1.23.1
+sqlite@v1.54.0
+sqlite@v1.61.0
+strutil@v1.2.1
+token@v1.1.0

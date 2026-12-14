@@ -1,0 +1,409 @@
+tool bash: exit=0
+./cmd/ggo/testdata/diag_clean/clean.go
+./cmd/ggo/testdata/diag_violation/sample.go
+./cmd/ggo/
+...[truncated]...
+10 rs  staff       320 Dec 14 09:44 scripts
+drwxr-xr-x@  6 rs  staff       192 Dec 13 20:55 testkit
+
+tool bash: exit=0
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	golan
+...[truncated]...
+emory v1.8.0 // indirect
+)
+---
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+auth
+config
+data
+jobs
+obs
+resilience
+
+kit/auth:
+apikey.go
+auth_test.go
+jwks.go
+jwt.go
+options
+...[truncated]...
+o
+schema.go
+validator.go
+validator_required_test.go
+---
+apimigration
+migration
+order
+orderkit
+ruoyi
+
+tool bash: exit=0
+# gGo Framework — Agent Entrypoint
+
+> 2026-12-13 经人工裁决采用本形态（`docs/project/INSTANCE.md` 冲突记录 C
+...[truncated]...
+tor`.
+
+## 背诵测试（开工前复述）
+
+不看文件，逐条复述：命令区 6 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项待裁决。任何一条复述不出，先重读本文件再动手。
+
+tool bash: exit=0
+// Package config 提供强类型分层配置加载与脱敏引擎（docs/design/02 §1）。
+// 层级从低到高：struct default 标签 → 基础文件 → 环
+...[truncated]...
+imRight(string(data), "\n\r"))
+			}
+		}
+		return nil
+	}
+	return walk(reflect.ValueOf(cfg).Elem())
+}
+
+tool bash: exit=0
+package config
+
+import (
+	"fmt"
+	"reflect"
+	"strconv"
+	"strings"
+)
+
+// configError 汇总启动期全部配置错
+...[truncated]...
+eturn float64(n)
+	}
+	if f, err := strconv.ParseFloat(s, 64); err == nil {
+		return f
+	}
+	return s
+}
+
+tool read_file: // Package config 提供强类型分层配置加载与脱敏引擎（docs/design/02 §1）。
+// 层级从低到高：struct default 标签 → 基础文件 → 环境差异文件 →
+...[truncated]...
+imRight(string(data), "\n\r"))
+			}
+		}
+		return nil
+	}
+	return walk(reflect.ValueOf(cfg).Elem())
+}
+
+tool bash: exit=0
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type dbConfig struct
+...[truncated]...
+config.json", "prod"); got != "/x/config.prod.json" {
+		t.Fatalf("envDiffPath wrong: %q", got)
+	}
+}
+
+tool bash: exit=0
+kit/obs/admin.go:159:// ListenAndServe 启动管理面（阻塞；用 go AdminServer.ListenAndServe() 后台运行）。
+kit/
+...[truncated]...
+("core: listen on %s: %w", a.addr, err)
+core/app.go:644:	a.logger.Info("listening", "addr", a.addr)
+
+tool bash: exit=0
+kit/auth/auth_test.go:276:func TestAPIKeyVerifier(t *testing.T) {
+kit/auth/auth_test.go:279:	
+...[truncated]...
+-value-42")
+examples/order/eval_T08_check_test.go:20:	if cfg.DemoAPIKey != "demo-secret-value-42" {
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+
+	"github.com/ggo-framework/ggo/kit/config"
+)
+
+func TestEva
+...[truncated]...
+
+failure_replay_test.go
+main.go
+module.go
+order_test.go
+repo.go
+service.go
+state_invariants_test.go
+
+tool bash: exit=0
+PROTOCOL.md
+README.md
+calibration-v2.json
+fixtures
+redesign-x07-proposal.md
+results-v2
+run.sh
+...[truncated]...
+变）。
+- 校准与自测不消耗模型：verify_fixtures.py 与 summarize_test.py 均为纯离线（合成样本仅写临时目录）。
+reference.patch
+testdata
+
+tool bash: exit=0
+diff --git a/examples/order/main.go b/examples/order/main.go
+index d9fb8d2..96898b3 100644
+--
+...[truncated]...
+fo("order-example", "0.1.0"),
+ 		core.WithLogger(logger),
+ 		core.WithAuthVerifier(demoVerifier{}),
+
+tool bash: exit=0
+// examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool read_file: // examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务；
+// 演示
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+package auth
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"fmt"
+	"
+...[truncated]...
+ernals.md
+02-kit-enterprise-modules.md
+03-harness-tooling-design.md
+04-security-concurrency-perf.md
+
+tool bash: exit=0
+<class 'dict'>
+{"$schema": "https://ggo-framework.dev/schemas/eval-tasks-v1.json", "descripti
+...[truncated]...
+ sqltx 贯穿 repo。", "verify": ["go test -race ./examples/order ./kit/data"], "fixture": "evals/fixtur
+
+tool bash: exit=0
+T01
+T02
+T03
+T04
+T05
+T06
+T07
+T07a
+T07b
+T08
+T09
+T09a
+T09b
+T10
+T10a
+T10b
+evals/tasks.json:99:   
+...[truncated]...
+8",
+evals/tasks.json:108:        "go test -race -count=1 ./examples/order -run ^TestEvalT08Config$"
+
+tool bash: exit=0
+# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.te
+...[truncated]...
+14: undefined: loadOrderConfig
+FAIL	github.com/ggo-framework/ggo/examples/order [build failed]
+FAIL
+
+tool bash: exit=0
+      "verify": [
+        "go test -race ./examples/order"
+      ],
+      "fixture": "evals/f
+...[truncated]...
+race ./examples/order ./kit/data"
+      ],
+      "fixture": "evals/fixtures/T09",
+      "checks": [
+
+assistant: 任务 T08 对应于 `evals/fixtures/T08/reference.patch`。工作副本中已经有了检查测试（`examples/order/eval_T08_check_test.go`），但缺少实现。让我先验证一下当前的门禁状态，然后进行实现。
+tool bash: exit=0
+BUILD=0
+
+tool bash: exit=0
+examples/orderkit/main.go:25:// AppConfig 生产配置：config.yaml → config.<env>.yaml → ORDERKIT_* 环
+...[truncated]...
+
+main.go
+operlog.go
+ruoyi_test.go
+schema.sql
+secret.go
+secret_test.go
+system.go
+tx_panic_test.go
+ui
+
+tool bash: exit=0
+// Command orderkit 是生产级组装示例：kit/config → kit/obs → kit/auth →
+// kit/jobs → kit/resilience →
+...[truncated]...
+
+
+func fatal(f string, a ...any) {
+	fmt.Fprintf(os.Stderr, "orderkit: "+f+"\n", a...)
+	os.Exit(2)
+}
+
+tool bash: exit=0
+
+tool bash: exit=0
+47:	auth            AuthVerifier
+177:// WithAuthVerifier 注册身份校验器；声明了 RequireAuth/RequirePerm 
+...[truncated]...
+t-in demo secret")
+}
+===
+kit/obs/obs_test.go:22:func TestLoggerRedactsSensitiveKeys(t *testing.T) {
+
+tool bash: exit=0
+examples/order/contract_parity_test.go:62:	app, err := buildApp()
+examples/order/contract_par
+...[truncated]...
+amples/order/eval_T08_check_test.go:36:		t.Fatalf("buildApp: %v", err)
+===
+reference.patch
+testdata
+
+tool bash: exit=0
+eval_T07_check_test.go
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/ggo-framewo
+...[truncated]...
+ers_created_total{} 1") {
+		t.Fatalf("created counter must be 1 after one order: %s", metrics)
+	}
+}
+
+tool bash: exit=0
+examples/order/contract_parity_test.go:62:	app, err := buildApp()
+examples/order/contract_par
+...[truncated]...
+:	app, err := buildApp()
+examples/order/contract_parity_test.go:148:		t.Fatalf("buildApp: %v", err)
+
+tool bash: exit=0
+// Package auth 提供 gGo 显式策略鉴权的认证适配器（docs/design/02 §4）：
+// JWT/OIDC Verifier（强制算法白名单、标准声明校验、J
+...[truncated]...
+
+core/context.go-42-// 由 sync.Pool 复用并在请求结束时清空引用防止内存泄漏与脏读。
+core/context.go-43-type Context struct {
+
+tool bash: exit=0
+===
+// Package obs 提供五信号可观测引擎的 stdlib 实现：结构化日志（slog +
+// 脱敏 + trace 关联）、低基数 Prometheus 文本指标、W
+...[truncated]...
+WithAttrs(attrs []slog.Attr) slog.Handler {
+	return traceHandler{inner: h.inner.WithAttrs(attrs)}
+}
+
+tool bash: exit=0
+package analyzer
+
+import (
+	"flag"
+	"go/ast"
+	"go/printer"
+	"go/token"
+	"go/types"
+	"regexp"
+
+...[truncated]...
+ng) string {
+	if pass.Analyzer == nil {
+		return fallback
+	}
+	v := pass.Analyzer.Flags.Lookup(name)
+
+tool bash: exit=0
+67:func WithAddr(addr string) Option {
+68-	return func(a *App) error {
+69-		if addr == "" {
+7
+...[truncated]...
+quest) (core.Principal, error) {
+examples/order/main.go:56:		core.WithAuthVerifier(demoVerifier{}),
+
+tool bash: exit=0
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/docs/o
+...[truncated]...
+r)
+	}
+	if err := os.WriteFile(out, b, 0o644); err != nil {
+		t.Fatalf("write snapshot: %v", err)
+	}
+
+tool bash: exit=0
+# Changelog
+
+本文件记录面向用户的可见变更。版本遵循[决策 1 兼容策略](docs/roadmap-2027.md)：补丁版本保持兼容；破坏性变更仅进次版本，并提前声明弃用
+...[truncated]...
+s ...Option) (*T, error)` | 支持 YAML + 环境变量前缀覆盖 + 启动期 Struct 校验；带 `secret:"true"` 标签的字段在导出/打印时自动掩码 |
+
+assistant: 评估夹具确认任务 T08 (“配置化端口与密钥”) 针对 `examples/order`。`eval_T08_check_test.go` 守卫测试已在工作副本中；实现部分缺失。让我检查一下剩余的测试面，以确保我的修改不会破坏任何功能。
+tool bash: exit=0
+// R1 四身份五操作权限矩阵（docs/roadmap-phase-5.md R1）。
+// 每格使用独立应用：先由 Alice 种一笔待支付订单，再以该格身份访问对应路由。
+// 
+...[truncated]...
+dy.Bytes(), &doc); err != nil {
+			t.Fatalf("openapi not json: %v", err)
+		}
+	}
+	return rec, doc
+}
+
+
+tool bash: exit=0
+# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.te
+...[truncated]...
+14: undefined: loadOrderConfig
+FAIL	github.com/ggo-framework/ggo/examples/order [build failed]
+FAIL

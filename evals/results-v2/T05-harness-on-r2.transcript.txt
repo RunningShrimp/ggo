@@ -1,0 +1,265 @@
+tool bash: exit=0
+./evals/fixtures/T06/testdata/eval_T06_check_test.go
+./core/app_test.go
+./core/schema.go
+./ex
+...[truncated]...
+analyzer/testdata/impactmod/impactmod_test.go
+./analyzer/baseline_test.go
+./analyzer/impact_test.go
+
+tool bash: exit=0
+./examples/order/repo.go
+
+tool bash: exit=0
+// 订单仓储层（docs/design/03 §1.1 垂直切片：repo.go）。
+// 演示「无孤儿 Goroutine / 状态共享加锁」纪律：唯一互斥点是 sync.RWMut
+...[truncated]...
+eturn false
+	}
+	o.Status = to
+	return true
+}
+
+func (r *OrderRepo) Len() int {
+	return len(r.byID)
+}
+
+tool bash: exit=0
+---
+authorization_matrix_test.go
+contract.go
+contract_parity_test.go
+distributed_boundary_tes
+...[truncated]...
+
+failure_replay_test.go
+main.go
+module.go
+order_test.go
+repo.go
+service.go
+state_invariants_test.go
+
+tool bash: exit=0
+./core/app.go:32:	routes map[string]map[string]*endpoint
+./core/app.go:228:		routes:         
+...[truncated]...
+ng]*Order
+./examples/migration/migration.go:45:	return &OrderStore{orders: make(map[string]*Order)}
+
+tool bash: exit=0
+package main
+
+import (
+	"sync"
+	"testing"
+)
+
+// TestEvalT05ConcurrentAccess 冻结 T05 行为断言：并发 Sa
+...[truncated]...
+	if o.Status != StatusPaid {
+			t.Fatalf("order %s status = %s, want paid", o.ID, o.Status)
+		}
+	}
+}
+tool bash: exit=0
+examples/order/authorization_matrix_test.go:13:func matrixApp(t *testing.T) (*OrderRepo, *tes
+...[truncated]...
+t.go:77:	repo := NewOrderRepo()
+examples/order/state_invariants_test.go:120:		o, ok := repo.Get(id)
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+	"time"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+func Te
+...[truncated]...
+ults-v2
+run.sh
+runner.py
+summarize.py
+summarize_test.py
+tasks.json
+tasks_v2.json
+verify_fixtures.py
+
+tool bash: exit=0
+// Package migration 提供 P6-01（D 行为等价回放）的 gGo 侧被回放应用。
+// 契约与 examples/migration/legacy 的合成外部框架
+...[truncated]...
+code != "" {
+		err["code"] = code
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": err})
+}
+
+tool bash: exit=0
+T01
+T02
+T03
+T04
+T05
+T06
+T07
+T07a
+T07b
+T08
+T09
+T09a
+T09b
+T10
+T10a
+T10b
+baseline.patch
+reference.patch
+testdata
+
+tool bash: exit=0
+{"$schema": "https://ggo-framework.dev/schemas/eval-tasks-v1.json", "description": "Phase 4 量
+...[truncated]...
+e 中间件：每个响应携带 X-Trace-Id（随机 16 位 hex，逐请求独立），并用 slog 记一行请求日志（只含 trace_id/method/path）。不得打印请求体或任何凭证。",
+
+tool bash: exit=0
+eval_T05_check_test.go
+cat: evals/fixtures/T05/PROTOCOL.md: No such file or directory
+
+tool bash: exit=128
+fatal: not a git repository (or any of the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+==================
+WARNING: DATA RACE
+Write at 0x00c00017f200 by goroutine 50:
+  runtime.mapa
+...[truncated]...
+aps/runtime_faststr.go:120 +0x2bc
+  github.com/ggo-framework/ggo/examples/order.(*OrderRepo).Save()
+
+assistant: Race confirmed. Now let me read the service and tests that consume the repo to preserve semantics precisely.
+tool bash: exit=0
+// 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+p
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool bash: exit=0
+// R2 订单状态不变量（docs/roadmap-phase-5.md R2）。
+// TestOrderTransitions：六种迁移全表——pending 出发两格成功，pai
+...[truncated]...
+),
+		data.WithMaxOpenConns(2),
+		data.WithMaxIdleConns(2),
+		data.WithConnMaxLifetime(time.Minute),
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+			r.AssertStatus(c.want)
+			if c.want == 200 {
+				r.AssertJSONPath("status", c.final)
+			} 
+...[truncated]...
+				t.Fatalf("seed order changed after reject: ok=%v status=%s", ok, o.Status)
+				}
+			}
+		})
+	}
+}
+
+assistant: Race confirmed at `repo.go:35` (map write) and `:46` (map read in `List`). Now I understand all consumers of `OrderRepo`. Let me check whether anything relies on pointer identity or mutates orders through returned pointers:
+tool bash: exit=0
+examples/order/service.go:53:	return o.OwnerID == p.Subject || p.HasPerm(PermAdmin)
+=== write
+...[truncated]...
+/order/state_invariants_test.go:67:			ta.Get("/v1/orders/"+id).AsUser("alice", statePerms...).Do().
+
+tool bash: exit=0
+				r := req.Do()
+				r.AssertStatus(c.want)
+				if c.want == 200 {
+					r.AssertJSONPath("id
+...[truncated]...
+				t.Fatalf("seed order changed after reject: ok=%v status=%s", ok, o.Status)
+				}
+			}
+		})
+	}
+}
+
+assistant: Race confirmed at `repo.go:35` (concurrent map write in `Save`) and `:46` (map read in `List`). I have the failing test (`examples/order/eval_T05_check_test.go`) already in the tree. Beyond the map itself, there's a second, subtler race: `UpdateStatus` writes `o.Status` through a pointer that `Get`/`List` hand out, so any concurrent reader of a returned order races on the struct field. The clean fix is: lock all map access with an `RWMutex`, make stored orders repo-private copies, and return snapshots from `Get`/`List`. Let me check nothing depends on pointer identity or live-pointer observation first — I already grepped: no caller mutates a returned `*Order` and no test compares pointers; all post-hoc observations happen when quiescent, where a copy equals the live value.
+tool write_file: ok: 1846 bytes written
+tool bash: exit=0
+ok  	github.com/ggo-framework/ggo/examples/order	1.468s
+
+tool bash: exit=0
+VET_OK
+
+tool bash: exit=0
+ok  	github.com/ggo-framework/ggo/examples/order	1.527s
+
+assistant: Race eliminated. Now the full hard gate on the final tree — build/vet already green, so test, format, and the audit gate:
+tool bash: exit=0
+--- FAIL: TestCheckDiffTool (0.02s)
+    server_test.go:110: check diff did not return report 
+...[truncated]...
+rk tree: exit status 129
+FAIL
+FAIL	github.com/ggo-framework/ggo/cmd/ggo/mcp	0.397s
+FAIL
+TEST_EXIT=0
+
+tool bash: exit=0
+  "mode": "audit",
+  "passed": true,
+  "violations": [],
+  "total": 0
+}
+
+assistant: The only failure is `TestCheckDiffTool` in `cmd/ggo/mcp`, which complains the tree isn't a git work tree — an environmental artifact (this working copy has no `.git`). Let me confirm it's pre-existing and unrelated to my change:
+tool bash: exit=1
+	})
+	result := resp[0]["result"].(map[string]any)
+	content := result["content"].([]any)[0].(m
+...[truncated]...
+	t.Fatalf("unknown tool should be isError result: %v", resp[0])
+ls: .git: No such file or directory
+
+tool bash: exit=0
+./analyzer/run.go:69:			return Report{}, fmt.Errorf("diff mode needs a git work tree: %w", err)
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+	rootAbs, err := filepath.Abs(opt.Root)
+	if err != nil {
+		return Report{}, err
+	}
+
+	cfg, err
+...[truncated]...
+return Report{}, err
+	}
+
+	if opt.Mode == ModeDiff {
+		filtered := all[:0]
+		for _, v := range all {

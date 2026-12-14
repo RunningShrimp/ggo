@@ -1,0 +1,280 @@
+assistant: I'll start by exploring the repository structure to understand the codebase.
+tool bash: exit=0
+./cmd/ggo/testdata/diag_clean/clean.go
+./cmd/ggo/testdata/diag_violation/sample.go
+./cmd/ggo/
+...[truncated]...
+10 rs  staff       320 Dec 14 09:44 scripts
+drwxr-xr-x@  6 rs  staff       192 Dec 13 20:55 testkit
+
+tool bash: exit=128
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	gol
+...[truncated]...
+3 // indirect
+	modernc.org/mathutil v1.6.0 // indirect
+	modernc.org/memory v1.8.0 // indirect
+)
+---
+
+tool bash: exit=0
+./core/schema.go:295:// splitPattern 把 "POST /v1/orders/{id}" 拆为 method 与路径部分。
+./core/router.
+...[truncated]...
+urn nil, core.NewError(core.KindConflict, CodeInvalidState, "only pending orders can be cancelled")
+
+tool bash: exit=0
+# gGo Framework — Agent Entrypoint
+
+> 2026-12-13 经人工裁决采用本形态（`docs/project/INSTANCE.md` 冲突记录 C
+...[truncated]...
+tor`.
+
+## 背诵测试（开工前复述）
+
+不看文件，逐条复述：命令区 6 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项待裁决。任何一条复述不出，先重读本文件再动手。
+
+tool bash: exit=0
+authorization_matrix_test.go
+contract.go
+contract_parity_test.go
+distributed_boundary_test.go
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+app.go
+app_test.go
+bench_test.go
+binder.go
+binder_extra_test.go
+context.go
+context_test.go
+er
+...[truncated]...
+dator.go
+validator_required_test.go
+     576 core/binder.go
+     186 core/context.go
+     762 total
+
+tool bash: exit=0
+// 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+//
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool bash: exit=0
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/textproto"
+
+...[truncated]...
+(f.Tag.Get("json"), ",")[0]
+			if j != "" && j != "-" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+tool bash: exit=0
+	field  string
+	offset uintptr
+	check  func(ptr unsafe.Pointer) (ok bool, rule, detail string
+...[truncated]...
+signer[uint16](ft), nil, nil
+	case reflect.Uint32:
+		return parseUintAssigner[uint32](ft), nil, nil
+
+tool bash: exit=0
+13:// validateRules 是 validate tag 的解析产物。
+14:type validateRules struct {
+24:// parseValidateR
+...[truncated]...
+ror) {
+200:			return false, "oneof", fmt.Sprintf("must be one of: %s", strings.Join(allowed, ", "))
+
+tool bash: exit=0
+core/run_test.go
+core/validator.go
+core/validator_required_test.go
+app.go
+app_test.go
+bench_t
+...[truncated]...
+est.go
+router.go
+router_extra_test.go
+run_test.go
+schema.go
+validator.go
+validator_required_test.go
+
+tool bash: exit=0
+package core
+
+import (
+	"fmt"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unsafe"
+)
+
+...[truncated]...
+	if v == float64(int64(v)) {
+		return fmt.Sprintf("%d", int64(v))
+	}
+	return fmt.Sprintf("%g", v)
+}
+
+tool bash: exit=0
+// 校验只作用于非零值：空值交给 required 裁决（docs/design/01 §3.4）。
+// addRequired 为 JSON（或 default）绑定字段编译零值 
+...[truncated]...
+				}
+			}
+			return false, "oneof", fmt.Sprintf("must be one of: %s", strings.Join(allowed, ", "))
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+)
+
+func TestEvalT02Pagination(t *testing.T) {
+	_, app := ma
+...[truncated]...
+if len(page2.Items) != 0 {
+		t.Fatalf("offset beyond end must be empty, got %+v", page2.Items)
+	}
+}
+
+tool bash: exit=0
+reference.patch
+testdata
+package main
+
+import (
+	"testing"
+)
+
+func TestEvalT02Pagination(t *t
+...[truncated]...
+if len(page2.Items) != 0 {
+		t.Fatalf("offset beyond end must be empty, got %+v", page2.Items)
+	}
+}
+
+tool bash: exit=0
+diff --git a/examples/order/contract.go b/examples/order/contract.go
+index f15f6dc..6c25682 1
+...[truncated]...
+stOrdersResp{Items: items[offset:end]}, nil
+ }
+ 
+ // Pay 与 Cancel 是互斥的状态迁移：repo 锁内裁决，冲突返回 409 语义错误。
+
+tool bash: exit=0
+// 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+p
+...[truncated]...
+n true
+}
+
+func (r *OrderRepo) Len() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.byID)
+}
+
+tool read_file: diff --git a/examples/order/contract.go b/examples/order/contract.go
+index f15f6dc..6c25682 100644
+-
+...[truncated]...
+stOrdersResp{Items: items[offset:end]}, nil
+ }
+ 
+ // Pay 与 Cancel 是互斥的状态迁移：repo 锁内裁决，冲突返回 409 语义错误。
+
+tool bash: exit=0
+// Package core 提供 gGo 的微内核：应用生命周期、泛型契约路由、
+// 启动期预编译绑定/校验与结构化错误体系。本包仅依赖 Go 标准库。
+package core
+
+...[truncated]...
+       `json:"trace_id,omitempty"`
+}
+
+type errorEnvelope struct {
+	Error errorWire `json:"error"`
+}
+
+tool bash: exit=0
+
+tool read_file: // Package core 提供 gGo 的微内核：应用生命周期、泛型契约路由、
+// 启动期预编译绑定/校验与结构化错误体系。本包仅依赖 Go 标准库。
+package core
+
+import
+...[truncated]...
+       `json:"trace_id,omitempty"`
+}
+
+type errorEnvelope struct {
+	Error errorWire `json:"error"`
+}
+
+assistant: The eval test file already exists in `examples/order/`. Let me check the current state:
+tool bash: exit=0
+--- FAIL: TestEvalT02Pagination (0.00s)
+    assert.go:43: AssertStatus GET /v1/orders?limit=0
+...[truncated]...
+status=200 bytes=99 duration_ms=0
+FAIL
+FAIL	github.com/ggo-framework/ggo/examples/order	3.104s
+FAIL
+
+tool bash: exit=0
+assert.go
+clock.go
+testkit.go
+testkit_test.go
+grep: empty (sub)expression
+
+tool bash: exit=0
+docs/superproject-eval.md:3:> 评估对象：SuperProject 模板仓（`runningshrimp/SuprerProject`，`master`，提交
+...[truncated]...
+les/order/eval_T02_check_test.go:16:		AssertStatus(422).AssertErrorCode("ORDER_PAGINATION_INVALID")
+
+tool bash: exit=0
+core/router.go:71:	mws    []Middleware // 组中间件（在 dispatch 外层执行）
+core/router.go:86:	groupMws []Middleware
+core/router.go:91:func (r *Router) Group(prefix string, mws ...Middleware) *Router {

@@ -1,0 +1,430 @@
+assistant: I'll start by exploring the repository structure.
+tool bash: exit=0
+./cmd/ggo/testdata/diag_clean/clean.go
+./cmd/ggo/testdata/diag_violation/sample.go
+./cmd/ggo/
+...[truncated]...
+10 rs  staff       320 Dec 14 09:44 scripts
+drwxr-xr-x@  6 rs  staff       192 Dec 13 20:55 testkit
+
+tool bash: exit=0
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	golan
+...[truncated]...
+ndirect
+	modernc.org/mathutil v1.6.0 // indirect
+	modernc.org/memory v1.8.0 // indirect
+)
+---
+./kit
+
+tool bash: exit=0
+auth
+config
+data
+jobs
+obs
+resilience
+
+kit/auth:
+apikey.go
+auth_test.go
+jwks.go
+jwt.go
+options
+...[truncated]...
+est.go
+router.go
+router_extra_test.go
+run_test.go
+schema.go
+validator.go
+validator_required_test.go
+
+tool bash: exit=0
+# gGo Framework — Agent Entrypoint
+
+> 2026-12-13 经人工裁决采用本形态（`docs/project/INSTANCE.md` 冲突记录 C
+...[truncated]...
+tor`.
+
+## 背诵测试（开工前复述）
+
+不看文件，逐条复述：命令区 6 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项待裁决。任何一条复述不出，先重读本文件再动手。
+
+tool bash: exit=0
+// Package config 提供强类型分层配置加载与脱敏引擎（docs/design/02 §1）。
+// 层级从低到高：struct default 标签 → 基础文件 → 环
+...[truncated]...
+imRight(string(data), "\n\r"))
+			}
+		}
+		return nil
+	}
+	return walk(reflect.ValueOf(cfg).Elem())
+}
+
+tool bash: exit=0
+package config
+
+import (
+	"fmt"
+	"reflect"
+	"strconv"
+	"strings"
+)
+
+// configError 汇总启动期全部配置错
+...[truncated]...
+eturn float64(n)
+	}
+	if f, err := strconv.ParseFloat(s, 64); err == nil {
+		return f
+	}
+	return s
+}
+
+tool bash: exit=0
+// WithAllowMissingFile 允许文件不存在（CI/本地开发便利）。
+func WithAllowMissingFile() Option {
+	return func
+...[truncated]...
+ctField, fv reflect.Value) {
+		def, ok := f.Tag.Lookup("default")
+		if !ok || def == "" {
+			return
+
+tool bash: exit=0
+./kit/auth/auth_test.go:276:func TestAPIKeyVerifier(t *testing.T) {
+./kit/auth/auth_test.go:2
+...[truncated]...
+, err := auth.NewAPIKeyVerifier(); return err }, "auth: APIKeyVerifier requires at least one key"},
+
+tool bash: exit=0
+total 0
+drwxr-xr-x@  7 rs  staff  224 Dec 13 23:22 .
+drwxr-xr-x@ 28 rs  staff  896 Dec 14 09:
+...[truncated]...
+ORDER_LISTEN_ADDR", "")
+	if _, err := buildApp(); err != nil {
+		t.Fatalf("buildApp: %v", err)
+	}
+}
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+
+	"github.com/ggo-framework/ggo/kit/config"
+)
+
+func TestEva
+...[truncated]...
+if _, err := buildApp(); err != nil {
+		t.Fatalf("buildApp: %v", err)
+	}
+}
+reference.patch
+testdata
+
+tool bash: exit=0
+diff --git a/examples/order/main.go b/examples/order/main.go
+index d9fb8d2..96898b3 100644
+--
+...[truncated]...
+fo("order-example", "0.1.0"),
+ 		core.WithLogger(logger),
+ 		core.WithAuthVerifier(demoVerifier{}),
+
+tool bash: exit=0
+// examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool bash: exit=0
+fatal: not a git repository (or any of the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+PROTOCOL.md
+README.md
+calibration-v2.json
+fixtures
+redesign-x07-proposal.md
+results-v2
+run.sh
+...[truncated]...
+ 注：baseline.md 的 agent 侧 6 维数据需真实模型跑分填充；本仓库交付的
+> 是可复现的评测协议、任务集与汇总脚本，不虚构跑分数字。
+eval_T08_check_test.go
+
+tool bash: exit=0
+// examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+evals/tasks_v2.json
+{
+ "$schema": "https://ggo-framework.dev/schemas/eval-tasks-v1.json",
+ "d
+...[truncated]...
+持环境变量覆盖，secret 字段日志脱敏。",
+   "verify": [
+    "go test -race ./examples/order"
+   ],
+   "fixture": "e
+
+tool bash: exit=0
+go: downloading golang.org/x/crypto v0.60.0
+go: downloading golang.org/x/tools v0.53.0
+go: do
+...[truncated]...
+strftime v0.1.9
+go: downloading github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec
+
+tool bash: exit=0
+      "id": "T08",
+      "category": "config",
+      "title": "配置化端口与密钥",
+      "prompt": "监听
+...[truncated]...
+     "go test -race -count=1 ./examples/order -run ^TestEvalT08Config$"
+      ],
+      "tier": "M",
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+n true
+}
+
+func (r *OrderRepo) Len() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.byID)
+}
+
+tool bash: exit=0
+---
+examples/order/eval_T08_check_test.go:25:	red := config.Redact(cfg)
+examples/orderkit/mai
+...[truncated]...
+EnvPrefix("ORDERKIT"),
+examples/orderkit/main.go:44:		config.WithAllowMissingFile(), // 示例允许无配置文件启动
+
+tool bash: exit=0
+// Command orderkit 是生产级组装示例：kit/config → kit/obs → kit/auth →
+// kit/jobs → kit/resilience →
+...[truncated]...
+
+
+func fatal(f string, a ...any) {
+	fmt.Fprintf(os.Stderr, "orderkit: "+f+"\n", a...)
+	os.Exit(2)
+}
+
+tool bash: exit=0
+kit/config/config.go:114:	if err := applyEnv(cfg, l.envPrefix); err != nil {
+kit/config/confi
+...[truncated]...
+fault:
+		return fmt.Errorf("config: %s: unsupported field kind %s", path, fv.Kind())
+	}
+	return nil
+
+tool bash: exit=0
+examples/order/contract_parity_test.go:62:	app, err := buildApp()
+examples/order/contract_par
+...[truncated]...
+string) Option {
+core/app.go:70:			return errors.New("core: WithAddr requires a non-empty address")
+
+tool bash: exit=0
+# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.te
+...[truncated]...
+14: undefined: loadOrderConfig
+FAIL	github.com/ggo-framework/ggo/examples/order [build failed]
+FAIL
+
+tool bash: exit=0
+kit/config/config.go:138:// Redact 返回安全可日志打印的配置快照；secret:"true"/mask:"true" 字段替换。
+kit/config/
+...[truncated]...
+]"。
+kit/obs/obs.go:70:		return slog.Attr{Key: a.Key, Value: slog.StringValue("[REDACTED]")}
+=== obs
+
+tool bash: exit=0
+core/app.go:177:// WithAuthVerifier 注册身份校验器；声明了 RequireAuth/RequirePerm 端点时必填。
+core/app.go:17
+...[truncated]...
+ errors.New("core: endpoints declare RequireAuth/RequirePerm but no WithAuthVerifier was provided")
+
+tool bash: exit=0
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			return f, true
+		}
+	}
+	return 0, fa
+...[truncated]...
+ {
+				setScalar(fv, val)
+			}
+		}
+		return nil
+	}
+	return walk(reflect.ValueOf(cfg).Elem(), "")
+}
+
+
+tool bash: exit=0
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type dbConfig struct
+...[truncated]...
+DB.MaxOpenConn != 99 || cfg.DB.Host != "envhost" {
+		t.Fatalf("env override wrong: %+v", cfg)
+	}
+}
+
+
+tool bash: exit=0
+package analyzer
+
+import (
+	"flag"
+	"go/ast"
+	"go/printer"
+	"go/token"
+	"go/types"
+	"regexp"
+
+...[truncated]...
+ne_test.go
+config.go
+config_test.go
+impact.go
+impact_test.go
+rules.go
+rules_test.go
+run.go
+testdata
+
+tool bash: exit=0
+// 契约一致性测试（docs/roadmap-2027.md 决策 2-B / R3）：
+// /docs/openapi.json 必须与运行期端点元数据一致——路由集合、鉴权声明、
+...[truncated]...
+0.1:0"),
+		core.WithServiceInfo("order-example", "0.1.0"),
+		core.WithAuthVerifier(demoVerifier{}),
+
+tool bash: exit=0
++}
++
+ // buildApp 装配完整 App：模块、鉴权、观测日志。
+ func buildApp() (*core.App, error) {
++	cfg, err := lo
+...[truncated]...
+T10 失败全部为真实失败（0 伪影），主模式=400k token 上限饱和（触顶后 verify 未过）；T07/T09/T10 两组全灭，属任务难度超出当前模型档位的上限探测，非框架缺陷证据。
+
+tool bash: exit=0
+examples/apimigration/api_migration_test.go:19:	"github.com/ggo-framework/ggo/kit/auth"
+examp
+...[truncated]...
+.byPrefix))
+	for p := range v.byPrefix {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+tool bash: exit=0
+examples/order/contract_parity_test.go:62:	app, err := buildApp()
+examples/order/contract_par
+...[truncated]...
+= buildApp(); err != nil {
+examples/order/eval_T08_check_test.go:36:		t.Fatalf("buildApp: %v", err)
+
+tool bash: exit=0
+// R1 四身份五操作权限矩阵（docs/roadmap-phase-5.md R1）。
+// 每格使用独立应用：先由 Alice 种一笔待支付订单，再以该格身份访问对应路由。
+// 
+...[truncated]...
+t: 200, count: 0},
+		{row: "bob-full", col: "get", user: "bob", perms: full, want: 403, count: -1},
+
+tool bash: exit=0
+
+func TestContractParity(t *testing.T) {
+	app, err := buildApp()
+	if err != nil {
+		t.Fatalf(
+...[truncated]...
+ers/ord-000001").AsUser("root", "order:admin").Do().
+		AssertStatus(200)
+
+	// 不存在的订单 → 404 + 业务错误码。
+
+tool bash: exit=0
+// OpenAPI 安全映射测试（docs/roadmap-2027.md 决策 2-B）：
+// 文档只描述装配方显式声明的凭证来源；无方案、歧义或坏定义时拒绝生成。
+package
+...[truncated]...
+SecurityScheme) Option {
+core/app.go:705:		if err := validateSecuritySchemes(schemes); err != nil {
+
+tool bash: exit=0
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/
+...[truncated]...
+（结构化日志是硬性要求）。
+func WithLogger(l *slog.Logger) Option {
+	return func(a *App) error {
+		if l == nil {
+
+tool bash: exit=0
+	readTimeout     time.Duration
+	writeTimeout    time.Duration
+	idleTimeout     time.Duration
+
+...[truncated]...
+ 60% + OnStop 40%）。
+func WithShutdownTimeout(d time.Duration) Option {
+	return func(a *App) error {

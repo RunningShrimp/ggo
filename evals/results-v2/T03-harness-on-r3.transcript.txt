@@ -1,0 +1,176 @@
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T03-_7ald57_/work/cmd/ggo/testdata/diag
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+apimigration
+migration
+order
+orderkit
+ruoyi
+
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T
+...[truncated]...
+lders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T03-_7ald57_/work/examples/ruoyi/ui/build:
+index.js
+
+
+tool bash: exit=0
+// 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+//
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+package main
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+// st
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+// 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+p
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool bash: exit=0
+// 订单仓储层（docs/design/03 §1.1 垂直切片：repo.go）。
+// 演示「无孤儿 Goroutine / 状态共享加锁」纪律：唯一互斥点是 sync.RWMut
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool bash: exit=0
+./evals/fixtures/T03/testdata/eval_T03_check_test.go:16:func (s *stubStock) Reserve(sku strin
+...[truncated]...
+st.go:27:	app := testkit.NewApp(t, NewOrderModule(NewOrderService(repo, WithStockReserver(stock))))
+
+tool bash: exit=0
+./evals/fixtures/T03/testdata/eval_T03_check_test.go:24:func TestEvalT03StockReserve(t *testi
+...[truncated]...
+
+
+func fatal(f string, a ...any) {
+	fmt.Fprintf(os.Stderr, "orderkit: "+f+"\n", a...)
+	os.Exit(2)
+}
+
+tool bash: exit=0
+package main
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+// st
+...[truncated]...
+race -count=1 ./examples/order -run ^TestEvalT03StockReserve$"], "tier": "S", "cap_tokens": 120000}
+
+tool bash: exit=0
+#!/usr/bin/env python3
+"""evals fixture 校准器（P5-15）。
+
+对每道任务验证校准契约：
+  1. 原始起点（可含 baseline.patch
+...[truncated]...
+__main__":
+    main()
+reference.patch
+testdata
+
+evals/fixtures/T03/testdata:
+eval_T03_check_test.go
+
+tool bash: exit=0
+diff --git a/examples/order/service.go b/examples/order/service.go
+index 633186c..bcd6f92 100
+...[truncated]...
+ithStockReserver(s StockReserver) ServiceOption {
++	return func(o *OrderService) { o.stock = s }
++}
+
+tool bash: exit=0
+        r = run_shell(c, work)
+        if r.returncode != 0:
+            tail = (r.stdout + "
+...[truncated]...
+_checks_ok, ref_checks_cmd, ref_checks_out = run_batch(work, checks)
+        ref_ok = ref_checks_ok
+
+tool bash: exit=0
+// TestExposure 证明业务入口与诊断面隔离（docs/roadmap-2027.md 第四节 Spring 行）：
+// 业务入口经样例外层白名单组合，docs/opena
+...[truncated]...
+ n
+}
+
+// TestFailureReplay 回放 R5 五类故障中的两例；count=3 轮次由验收命令提供。
+func TestFailureReplay(t *testing.T) {
+
+tool bash: exit=0
+122:// 内部根因通过 Cause 支持完整 errors.Is/As/Unwrap 链路，但绝不写入响应。
+129:	Cause   error            // 内部根
+...[truncated]...
+s/order/state_invariants_test.go:78:	ta := testkit.NewApp(t, NewOrderModule(NewOrderService(repo)))
+
+tool bash: exit=0
+testkit/assert.go:57:// AssertErrorCode 断言标准错误信封 {"error":{"code":...}} 的业务码，
+testkit/assert.
+...[truncated]...
+109:| 05 业务不变量测试 | 部分 R2 | 业务方提供普通 Go 断言，测试记录导致失败的动作序列。先验证同一订单只能发生一次成功的终态写入。退款不超实付、库存不为负等另需真实业务样本 |
+
+tool bash: exit=0
+./evals/results-v2/T01-harness-off-r4.transcript.txt:125:		AssertStatus(409).AssertErrorCode(
+...[truncated]...
+RDER_STATE_INVALID"
+./examples/migration/migration.go:40:	CodeInvalidState  = "ORDER_STATE_INVALID"
+
+tool bash: exit=128
+// AssertStatus 断言状态码；命中已注册端点时同步校验元数据 SuccessStatus 契约漂移。
+func (r *ResponseAssertion) Asser
+...[truncated]...
+ the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git

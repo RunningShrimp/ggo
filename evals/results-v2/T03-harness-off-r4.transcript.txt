@@ -1,0 +1,274 @@
+tool bash: exit=0
+./cmd/ggo/testdata/diag_clean/clean.go
+./cmd/ggo/testdata/diag_violation/sample.go
+./cmd/ggo/
+...[truncated]...
+10 rs  staff       320 Dec 14 09:44 scripts
+drwxr-xr-x@  6 rs  staff       192 Dec 13 20:55 testkit
+
+tool bash: exit=0
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	golan
+...[truncated]...
+emory v1.8.0 // indirect
+)
+---
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+# gGo Framework — Agent Entrypoint
+
+> 2026-12-13 经人工裁决采用本形态（`docs/project/INSTANCE.md` 冲突记录 C
+...[truncated]...
+tor`.
+
+## 背诵测试（开工前复述）
+
+不看文件，逐条复述：命令区 6 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项待裁决。任何一条复述不出，先重读本文件再动手。
+
+tool bash: exit=0
+PROTOCOL.md
+README.md
+calibration-v2.json
+fixtures
+redesign-x07-proposal.md
+results-v2
+run.sh
+...[truncated]...
+5
+T06
+T07
+T07a
+T07b
+T08
+T09
+T09a
+T09b
+T10
+T10a
+T10b
+---
+apimigration
+migration
+order
+orderkit
+ruoyi
+
+tool bash: exit=0
+1. Architecture & ADRs: `docs/architecture.md`. Core & Kit API spec: `docs/core-api-spec.md`.
+...[truncated]...
+tor`.
+
+## 背诵测试（开工前复述）
+
+不看文件，逐条复述：命令区 6 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项待裁决。任何一条复述不出，先重读本文件再动手。
+
+tool bash: exit=0
+examples/order:
+authorization_matrix_test.go
+contract.go
+contract_parity_test.go
+distributed_
+...[truncated]...
+
+main.go
+operlog.go
+ruoyi_test.go
+schema.sql
+secret.go
+secret_test.go
+system.go
+tx_panic_test.go
+ui
+
+tool bash: exit=0
+// 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+//
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+// 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+p
+...[truncated]...
+n true
+}
+
+func (r *OrderRepo) Len() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.byID)
+}
+
+tool bash: exit=0
+// Command orderkit 是生产级组装示例：kit/config → kit/obs → kit/auth →
+// kit/jobs → kit/resilience →
+...[truncated]...
+e != http.StatusNotFound {
+		t.Fatalf("admin metrics without registry: got %d want 404", code)
+	}
+}
+
+tool bash: exit=0
+reference.patch
+testdata
+package main
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/ggo-framew
+...[truncated]...
+ repo.Len() != 1 {
+		t.Fatalf("failed reservation must not persist order, len=%d", repo.Len())
+	}
+}
+
+tool bash: exit=0
+diff --git a/examples/order/service.go b/examples/order/service.go
+index 633186c..bcd6f92 100
+...[truncated]...
+er) ServiceOption {
++	return func(o *OrderService) { o.stock = s }
++}
+======
+eval_T03_check_test.go
+
+tool bash: exit=0
+{"$schema": "https://ggo-framework.dev/schemas/eval-tasks-v1.json", "description": "Phase 4 量
+...[truncated]...
+nce", "title": "接入限流", "prompt": "给 POST /v1/orders 挂 kit/resilience RateLimit（10 rps，突发 5），超限 429；
+
+tool bash: exit=0
+package main
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+// st
+...[truncated]...
+ repo.Len() != 1 {
+		t.Fatalf("failed reservation must not persist order, len=%d", repo.Len())
+	}
+}
+
+tool bash: exit=0
+ls: examples/order/stock.go: No such file or directory
+---
+examples/order/eval_T03_check_test
+...[truncated]...
+eserved %d times, want 1", stock.calls)
+examples/order/eval_T03_check_test.go:38:	stock.fail = true
+
+tool bash: exit=0
+examples/order/contract_parity_test.go:121:		core.WithModules(NewOrderModule(NewOrderService(
+...[truncated]...
+es(NewOrderModule(NewOrderService(repo))),
+examples/order/module.go:54:	return m.svc.Create(p, req)
+
+tool bash: exit=0
+19:	KindInvalidArgument
+23:	KindConflict
+30:func (k ErrorKind) HTTPStatus() int {
+32:	case Ki
+...[truncated]...
+, "", fmt.Sprintf(format, args...))
+211:		return NewError(KindInvalidArgument, "PAYLOAD_TOO_LARGE",
+
+tool bash: exit=0
+// Package core 提供 gGo 的微内核：应用生命周期、泛型契约路由、
+// 启动期预编译绑定/校验与结构化错误体系。本包仅依赖 Go 标准库。
+package core
+
+...[truncated]...
+ {
+	Field   string `json:"field"`
+	Rule    string `json:"rule"`
+	Message string `json:"message"`
+}
+
+
+tool bash: exit=0
+./evals/fixtures/T03/testdata/eval_T03_check_test.go:37:	// 库存不足：409 + ORDER_INVENTORY_INSUFF
+...[truncated]...
+ozen/replay_expectations.json:99:          "expect": {"status": 409, "code": "ORDER_STATE_INVALID"}
+
+tool bash: exit=0
+testkit/assert.go:57:// AssertErrorCode 断言标准错误信封 {"error":{"code":...}} 的业务码，
+testkit/assert.
+...[truncated]...
+est { return c.req }
+core/context.go:73:func (c *Context) RequestID() string { return c.requestID }
+
+tool bash: exit=0
+// AssertStatus 断言状态码；命中已注册端点时同步校验元数据 SuccessStatus 契约漂移。
+func (r *ResponseAssertion) AssertS
+...[truncated]...
+"] = map[string]any{"description": "declared errors: " + strings.Join(e.meta.DeclaredErrors, ", ")}
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+// examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务
+...[truncated]...
+p, &CreateOrderReq{SKU: "nope", Quantity: 1}); err == nil {
+		t.Fatal("unknown sku must fail")
+	}
+}
+
+tool bash: exit=0
+#!/usr/bin/env python3
+# gGo eval agent runner for the X-02 first measurement.
+# Protocol: ev
+...[truncated]...
+t("role")
+        content = m.get("content")
+        if role == "assistant":
+            texts = []
+
+tool bash: exit=0
+#!/usr/bin/env python3
+"""evals fixture 校准器（P5-15）。
+
+对每道任务验证校准契约：
+  1. 原始起点（可含 baseline.patch
+...[truncated]...
+r4.json
+T01-harness-off-r4.transcript.txt
+T01-harness-off-r5.json
+T01-harness-off-r5.transcript.txt
+
+tool bash: exit=0
+UNION_FAIL
+# uniontest
+./main.go:14:21: cannot use main.A in union (main.A contains methods)
+./main.go:14:25: cannot use main.B in union (main.B contains methods)
+
+tool bash: exit=0
+// 契约一致性测试（docs/roadmap-2027.md 决策 2-B / R3）：
+// /docs/openapi.json 必须与运行期端点元数据一致——路由集合、鉴权声明、
+...[truncated]...
+		t.Skip("GGO_SNAPSHOT_OUT not set; set it to refresh docs/api-freeze/openapi-post-migration.json")

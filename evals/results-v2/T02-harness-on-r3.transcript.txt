@@ -1,0 +1,168 @@
+tool bash: exit=0
+./cmd/ggo/testdata/diag_clean/clean.go
+./cmd/ggo/testdata/diag_violation/sample.go
+./cmd/ggo/
+...[truncated]...
+
+./core/middleware.go
+./core/error_test.go
+./core/router.go
+./core/binder.go
+./kit/config/config.go
+
+tool bash: exit=0
+./cmd/ggo/export_cmd_test.go:46:			"/v1/orders":             map[string]any{"post": op(sec("d
+...[truncated]...
+res/T06/testdata/eval_T06_check_test.go:33:	app.Post("/v1/orders").AsUser("alice", "order:create").
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+)
+
+func TestEvalT02Pagination(t *testing.T) {
+	_, app := ma
+...[truncated]...
+{
+		t.Fatalf("offset beyond end must be empty, got %+v", page2.Items)
+	}
+}
+reference.patch
+testdata
+
+tool bash: exit=0
+examples/order/service.go:71:	orders := s.repo.List(p.Subject, admin)
+examples/order/service.
+...[truncated]...
+
+examples/migration/migration.go:60:	s.orders[o.ID] = o
+apimigration
+migration
+order
+orderkit
+ruoyi
+
+tool bash: exit=0
+PROTOCOL.md
+README.md
+calibration-v2.json
+fixtures
+redesign-x07-proposal.md
+results-v2
+run.sh
+...[truncated]...
+eplay_test.go
+./examples/order/authorization_matrix_test.go
+./examples/order/eval_T02_check_test.go
+
+tool bash: exit=0
+authorization_matrix_test.go
+contract.go
+contract_parity_test.go
+distributed_boundary_test.go
+...[truncated]...
+合法分页：matrixApp 已种一笔 ord-000001。
+examples/order/failure_replay_test.go:88:		repo, ta := matrixApp(t)
+
+tool bash: exit=0
+// 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+//
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool bash: exit=0
+--- FAIL: TestEvalT02Pagination (0.00s)
+    assert.go:43: AssertStatus GET /v1/orders?limit=0
+...[truncated]...
+status=200 bytes=99 duration_ms=0
+FAIL
+FAIL	github.com/ggo-framework/ggo/examples/order	0.341s
+FAIL
+
+tool bash: exit=0
+diff --git a/examples/order/contract.go b/examples/order/contract.go
+index f15f6dc..6c25682 1
+...[truncated]...
+stOrdersResp{Items: items[offset:end]}, nil
+ }
+ 
+ // Pay 与 Cancel 是互斥的状态迁移：repo 锁内裁决，冲突返回 409 语义错误。
+
+tool bash: exit=0
+core/binder.go:31:	vals  []valueValidator
+core/binder.go:35:	hasCustomVal    bool // *Req 实现 
+...[truncated]...
+ntf(format, args...))
+core/error.go:211:		return NewError(KindInvalidArgument, "PAYLOAD_TOO_LARGE",
+
+tool bash: exit=0
+// Package core 提供 gGo 的微内核：应用生命周期、泛型契约路由、
+// 启动期预编译绑定/校验与结构化错误体系。本包仅依赖 Go 标准库。
+package core
+
+...[truncated]...
+ode == "" {
+		code = kind.DefaultCode()
+	}
+	return &Error{Kind: kind, Code: code, Message: message}
+
+tool bash: exit=0
+core/app.go:46:	errorMapper     ErrorMapper
+core/app.go:60:// ErrorMapper 允许业务把任意 error 映射为 *
+...[truncated]...
+；比 RuoYi 的 HTTP200+code:500 更正确）----
+examples/ruoyi/main.go:86:		core.WithErrorMapper(errorMapper),
+
+tool bash: exit=0
+	return &Error{Kind: kind, Code: code, Message: message}
+}
+
+// WithHint 附加面向调用方的修复指引（链式）。
+fun
+...[truncated]...
+       `json:"trace_id,omitempty"`
+}
+
+type errorEnvelope struct {
+	Error errorWire `json:"error"`
+}
+
+tool bash: exit=0
+// examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+examples/order/eval_T02_check_test.go:10:	// limit 越界与负 offset：业务契约 422 + ORDER_PAGINATION_IN
+...[truncated]...
+les/order/eval_T02_check_test.go:16:		AssertStatus(422).AssertErrorCode("ORDER_PAGINATION_INVALID")
+
+tool bash: exit=0
+core/app.go:318:					return nil, err // MaxBytesError 由 resolveError 映射 413
+core/app.go:426:	
+...[truncated]...
+6`、`core/error.go:30–35`），不得改 core 来过题。每题一份冻结行为断言，未做修改必须失败、参考补丁必须通过。记录任务、起点、评分器摘要及失败原因，避免只跑原有测试就得分。

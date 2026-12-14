@@ -1,0 +1,61 @@
+{
+  "task": "T10a",
+  "group": "harness-on",
+  "round": 5,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 259099,
+  "seconds": 271.0,
+  "verify_tax": 0.4375,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 36,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-v513soh2/work && go build ./... 2>&1 | head -20; echo \"---VET---\"; go vet ./examples/order/ 2>&1 | head -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-v513soh2/work && gofmt -l examples/order/coupon.go; echo \"fmt-exit=$?\"; go test -race -count=1 -run 'TestEvalT10' ./examples/order/ -v 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-v513soh2/work && cp evals/fixtures/T10/testdata/eval_T10_check_test.go examples/order/zz_eval_T10_tmp_test.go && go test -race -count=1 -run 'TestEvalT10JobsBackpressure' ./examples/order/ -v 2>&1 | tail -6; rm examples/order/zz_eval_T10_tmp_test.go; ls examples/order/ | grep eval",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-v513soh2/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off; go build ./... && echo BUILD_OK && go vet ./... && echo VET_OK && gofmt -l . | grep -v -e testdata -e '.gomodcache'; echo \"FMT_EXIT=$?\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-v513soh2/work && go build ./... && echo BUILD_OK; go vet ./... && echo VET_OK",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-v513soh2/work && gofmt -l . | grep -v -e testdata -e '.gomodcache'; echo \"FMT_GREP_EXIT=$? (1 = clean)\"; go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-v513soh2/work && go test -race -count=1 ./... 2>&1 | grep -v \"^ok\" | head -20; echo \"TEST_DONE\"",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-v513soh2/work && mv examples/order/coupon.go /tmp/coupon.go.bak && go test -count=1 -run 'TestCheckDiffTool' ./cmd/ggo/mcp/ 2>&1 | tail -5; mv /tmp/coupon.go.bak examples/order/coupon.go && ls examples/order/coupon.go && git rev-parse HEAD 2>&1 | head -1",
+      "passed": true
+    }
+  ],
+  "steps": 16,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

@@ -1,0 +1,28 @@
+{
+  "task": "T02",
+  "group": "harness-off",
+  "round": 5,
+  "tier": "S",
+  "cap_tokens": 120000,
+  "capped": true,
+  "pass": false,
+  "tokens": 120430,
+  "seconds": 211.6,
+  "verify_tax": 0.0,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 0,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [],
+  "steps": 12,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": false,
+      "fail_tail": "{\"time\":\"2026-12-14T11:05:30.33721+08:00\",\"level\":\"INFO\",\"msg\":\"module routes\",\"module\":\"order\"}\n{\"time\":\"2026-12-14T11:05:30.33794+08:00\",\"level\":\"INFO\",\"msg\":\"request\",\"request_id\":\"req_f18aebdec3546c4ea6641ba2\",\"method\":\"GET\",\"path\":\"/docs/openapi.json\",\"status\":200,\"bytes\":3041,\"duration_ms\":0}\n{\"time\":\"2026-12-14T11:05:30.338843+08:00\",\"level\":\"INFO\",\"msg\":\"request error\",\"request_id\":\"req_4aa408519d258f98e57e6885\",\"method\":\"GET\",\"path\":\"/v1/orders\",\"status\":401,\"code\":\"UNAUTHENTICATED\",\"error\":\"UNAUTHENTICATED: missing X-Demo-User header\"}\n{\"time\":\"2026-12-14T11:05:30.338865+08:00\",\"level\":\"INFO\",\"msg\":\"request\",\"request_id\":\"req_4aa408519d258f98e57e6885\",\"method\":\"GET\",\"path\":\"/v1/orders\",\"status\":401,\"bytes\":120,\"duration_ms\":0}\n{\"t\n...[truncated]...\nhod\":\"GET\",\"path\":\"/docs/openapi.json\",\"status\":503,\"bytes\":190,\"duration_ms\":0}\n--- FAIL: TestEvalT02Pagination (0.00s)\n    assert.go:43: AssertStatus GET /v1/orders?limit=0: got 200 want 422, body: {\"items\":[{\"id\":\"ord-000001\",\"sku\":\"sku-book\",\"quantity\":1,\"status\":\"pending\",\"amount_yen\":1200}]}\n    testkit.go:166: testkit: captured structured logs:\n          11:05:30.398 INFO module routes module=order\n          11:05:30.399 INFO request request_id=req_4e619f39c23641790fabe236 method=POST path=/v1/orders status=201 bytes=87 duration_ms=0\n          11:05:30.399 INFO request request_id=req_3910aa530ae1554aa7cab85f method=GET path=/v1/orders status=200 bytes=99 duration_ms=0\nFAIL\nFAIL\tgithub.com/ggo-framework/ggo/examples/order\t0.671s\nFAIL\n"
+    }
+  ],
+  "agent_error": null
+}

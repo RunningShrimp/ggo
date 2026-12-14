@@ -1,0 +1,33 @@
+{
+  "task": "T04",
+  "group": "harness-off",
+  "round": 3,
+  "tier": "S",
+  "cap_tokens": 120000,
+  "capped": true,
+  "pass": false,
+  "tokens": 127490,
+  "seconds": 169.4,
+  "verify_tax": 0.0833,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 0,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T04-n0p4k41i/work && go test -race -count=1 ./examples/order 2>&1 | tail -30",
+      "passed": true
+    }
+  ],
+  "steps": 12,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": false,
+      "fail_tail": "--- FAIL: TestAuthorizationMatrix (0.01s)\n    --- FAIL: TestAuthorizationMatrix/bob-full/get (0.00s)\n        assert.go:43: AssertStatus GET /v1/orders/ord-000001: got 200 want 403, body: {\"id\":\"ord-000001\",\"sku\":\"sku-book\",\"quantity\":1,\"status\":\"pending\",\"amount_yen\":1200}\n        testkit.go:166: testkit: captured structured logs:\n              11:27:45.226 INFO module routes module=order\n              11:27:45.226 INFO request request_id=req_d3d520c1065da73300a7c62f method=POST path=/v1/orders status=201 bytes=87 duration_ms=0\n              11:27:45.226 INFO request request_id=req_4cbe5daa4c13c8848d6cb60b method=GET path=/v1/orders/ord-000001 status=200 bytes=87 duration_ms=0\n    --- FAIL: TestAuthorizationMatrix/bob-full/pay (0.00s)\n     \n...[truncated]...\ns GET /v1/orders/ord-000001: got 200 want 403, body: {\"id\":\"ord-000001\",\"sku\":\"sku-book\",\"quantity\":1,\"status\":\"pending\",\"amount_yen\":1200}\n    testkit.go:166: testkit: captured structured logs:\n          11:27:45.300 INFO module routes module=order\n          11:27:45.300 INFO request request_id=req_1acbe7cee6ef961dd994c15b method=POST path=/v1/orders status=201 bytes=87 duration_ms=0\n          11:27:45.300 INFO request request_id=req_7d5154ceac7c0b833bc7fd1c method=GET path=/v1/orders/ord-000001 status=200 bytes=87 duration_ms=0\n          11:27:45.300 INFO request request_id=req_c5e202717aa05624c586cd44 method=GET path=/v1/orders/ord-000001 status=200 bytes=87 duration_ms=0\nFAIL\nFAIL\tgithub.com/ggo-framework/ggo/examples/order\t0.569s\nFAIL\n"
+    }
+  ],
+  "agent_error": null
+}

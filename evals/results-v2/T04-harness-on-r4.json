@@ -1,0 +1,28 @@
+{
+  "task": "T04",
+  "group": "harness-on",
+  "round": 4,
+  "tier": "S",
+  "cap_tokens": 120000,
+  "capped": true,
+  "pass": false,
+  "tokens": 126983,
+  "seconds": 508.5,
+  "verify_tax": 0.0,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 0,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [],
+  "steps": 10,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": false,
+      "fail_tail": "--- FAIL: TestAuthorizationMatrix (0.01s)\n    --- FAIL: TestAuthorizationMatrix/bob-full/get (0.00s)\n        assert.go:43: AssertStatus GET /v1/orders/ord-000001: got 200 want 403, body: {\"id\":\"ord-000001\",\"sku\":\"sku-book\",\"quantity\":1,\"status\":\"pending\",\"amount_yen\":1200}\n        testkit.go:166: testkit: captured structured logs:\n              11:25:28.655 INFO module routes module=order\n              11:25:28.655 INFO request request_id=req_02193cd6de503b01927ac32b method=POST path=/v1/orders status=201 bytes=87 duration_ms=0\n              11:25:28.655 INFO request request_id=req_41ebc5165ed0e0c8e76ab512 method=GET path=/v1/orders/ord-000001 status=200 bytes=87 duration_ms=0\n    --- FAIL: TestAuthorizationMatrix/bob-full/pay (0.00s)\n     \n...[truncated]...\ns GET /v1/orders/ord-000001: got 200 want 403, body: {\"id\":\"ord-000001\",\"sku\":\"sku-book\",\"quantity\":1,\"status\":\"pending\",\"amount_yen\":1200}\n    testkit.go:166: testkit: captured structured logs:\n          11:25:28.728 INFO module routes module=order\n          11:25:28.729 INFO request request_id=req_bf9150411f728d386f07739f method=POST path=/v1/orders status=201 bytes=87 duration_ms=0\n          11:25:28.729 INFO request request_id=req_545f7745f713c415e2aae1be method=GET path=/v1/orders/ord-000001 status=200 bytes=87 duration_ms=0\n          11:25:28.729 INFO request request_id=req_7aa688d92a35d295362a3059 method=GET path=/v1/orders/ord-000001 status=200 bytes=87 duration_ms=0\nFAIL\nFAIL\tgithub.com/ggo-framework/ggo/examples/order\t0.550s\nFAIL\n"
+    }
+  ],
+  "agent_error": null
+}

@@ -1,0 +1,207 @@
+tool bash: exit=0
+./cmd/ggo/testdata/diag_clean/clean.go
+./cmd/ggo/testdata/diag_violation/sample.go
+./cmd/ggo/
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+# gGo Framework — Agent Entrypoint
+
+> 2026-12-13 经人工裁决采用本形态（`docs/project/INSTANCE.md` 冲突记录 C
+...[truncated]...
+d
+
+examples:
+apimigration
+migration
+order
+orderkit
+ruoyi
+
+kit:
+auth
+config
+data
+jobs
+obs
+resilience
+
+tool bash: exit=0
+authorization_matrix_test.go
+contract.go
+contract_parity_test.go
+distributed_boundary_test.go
+...[truncated]...
+ repo.Len() != 1 {
+		t.Fatalf("failed reservation must not persist order, len=%d", repo.Len())
+	}
+}
+
+tool bash: exit=0
+reference.patch
+testdata
+package main
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/ggo-framew
+...[truncated]...
+ repo.Len() != 1 {
+		t.Fatalf("failed reservation must not persist order, len=%d", repo.Len())
+	}
+}
+
+tool bash: exit=0
+diff --git a/examples/order/service.go b/examples/order/service.go
+index 633186c..bcd6f92 100
+...[truncated]...
+ithStockReserver(s StockReserver) ServiceOption {
++	return func(o *OrderService) { o.stock = s }
++}
+
+tool bash: exit=0
+// 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+//
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool bash: exit=0
+// 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+p
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+// 订单仓储层（docs/design/03 §1.1 垂直切片：repo.go）。
+// 演示「无孤儿 Goroutine / 状态共享加锁」纪律：唯一互斥点是 sync.RWMut
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+examples/order/authorization_matrix_test.go:16:	ta := testkit.NewApp(t, NewOrderModule(NewOrd
+...[truncated]...
+s/order/state_invariants_test.go:78:	ta := testkit.NewApp(t, NewOrderModule(NewOrderService(repo)))
+
+tool bash: exit=0
+# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.te
+...[truncated]...
+ the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+./evals/tasks_v2.json:40:      "prompt": "create 下单前调用库存模块 Reserve(ctx, sku, qty)，失败回 409；两模块
+...[truncated]...
+tests:
+./evals/fixtures/T03/testdata/eval_T03_check_test.go
+./examples/order/eval_T03_check_test.go
+
+tool bash: exit=0
+PROTOCOL.md
+README.md
+calibration-v2.json
+fixtures
+redesign-x07-proposal.md
+results-v2
+run.sh
+...[truncated]...
+p, &CreateOrderReq{SKU: "nope", Quantity: 1}); err == nil {
+		t.Fatal("unknown sku must fail")
+	}
+}
+
+tool bash: exit=0
+# evals 冻结协议（P5-16）
+
+> 本文档冻结对照评测（evals/README.md 协议）的输入、工具与汇总口径。
+> 任何冻结件变更（tasks/夹具/校准器/汇总器/工
+...[truncated]...
+  r = subprocess.run(
+            ["git", "apply", "--whitespace=nowarn", str(baseline.resolve())],
+
+tool bash: exit=0
+evals/tasks_v2.json:37:      "id": "T03",
+evals/tasks_v2.json:45:      "fixture": "evals/fixt
+...[truncated]...
+unt=1 ./examples/order -run ^TestEvalT03StockReserve$"
+  ],
+  "tier": "S",
+  "cap_tokens": 120000
+}
+
+tool bash: exit=0
+            ["git", "apply", "--whitespace=nowarn", str(baseline.resolve())],
+            cwd
+...[truncated]...
+ on baseline"
+        if not ref_ok:
+            entry["reference_fail_tail"] = ref_fail_out[:1500]
+
+tool bash: exit=0
+# gGo 量化评测基准（Phase 4）
+
+对照评测：同一组任务（`tasks.json`，10 个）分别在 **gGo Harness 开启** 与
+**关闭（裸 Go + 通用 l
+...[truncated]...
+rkflows/bench.yml`）。
+
+> 注：baseline.md 的 agent 侧 6 维数据需真实模型跑分填充；本仓库交付的
+> 是可复现的评测协议、任务集与汇总脚本，不虚构跑分数字。
+
+tool bash: exit=0
+#!/usr/bin/env bash
+# gGo 对照评测驱动（协议骨架，见 evals/README.md）。
+# 用法: bash evals/run.sh --model <ro
+...[truncated]...
+max_tokens": 16000,
+        "system": system,
+        "messages": messages,
+        "tools": TOOLS,
+
+tool bash: exit=0
+cmd/ggo/diagnostic_contract_test.go:32:	src := filepath.Join("testdata", name)
+diag_clean
+diag_violation
+
+tool bash: exit=0
+// Command orderkit 是生产级组装示例：kit/config → kit/obs → kit/auth →
+// kit/jobs → kit/resilience →
+...[truncated]...
+.ErrServerClosed {
+		fatal("run: %v", err)
+	}
+}
+===
+exposure_test.go
+failure_replay_test.go
+main.go

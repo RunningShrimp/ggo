@@ -1,0 +1,41 @@
+{
+  "task": "T08",
+  "group": "harness-off",
+  "round": 5,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 275863,
+  "seconds": 318.6,
+  "verify_tax": 0.1875,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 55,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T08-ynr5v58h/work && go test -count=1 -run TestEvalT08Config ./examples/order/ 2>&1 | head -30",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T08-ynr5v58h/work && cat > /tmp/main_new.go <<'EOF'\n// examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。\n// go run ./examples/order 启动一个完整 gGo 服务；\n// 演示鉴权用 demoVerifier：X-Demo-User / X-Demo-Perms 头直接映射 Principal。\npackage main\n\nimport (\n\t\"context\"\n\t\"log/slog\"\n\t\"net/http\"\n\t\"os\"\n\n\t\"github.com/ggo-framework/ggo/core\"\n\t\"github.com/ggo-framework/ggo/kit/config\"\n)\n\n// orderEnvPrefix 是本示例的环境变量前缀：GGO_ORDER_LISTEN_ADDR /\n// GGO_ORDER_DEMO_API_KEY（kit/config 嵌套下划线映射）。\nconst orderEnvPrefix = \"GGO_ORDER\"\n\n// defaultListenAddr 与历史行为一致：未注入监听地址时回缺省值。\nconst defaultListenAddr = \"127.0.0.1:8080\"\n\n// OrderConfig 演示配置：监听地址与演示 API 密钥全部由 kit/config 注入，\n// 支持环境变量覆盖（GGO_ORDER_ 前缀）。DemoAPIKey 声明 secret 标签——\n// Redact 视图与日志一律脱敏，明文只进验证器，不进日志。\ntype OrderConfig struct {\n\tListenAddr string `json:\"listen_addr\"`\n\tDemoAPIKey string `json:\"demo_api_key\" secret:\"true\"`\n}\n\n// loadOrderConfig 经 kit/config 加载并校验配置：层级从低到高为\n// struct 字段零值 → default 标签 → 文件（可选）→ 环境变量覆盖 →\n// secretfile 挂载；此处仅声明环境变量前缀，无文件依赖。\nfunc loadOrderConfig() (*OrderConfig, error) {\n\treturn config.Load[OrderConfig](config.WithEnvPrefix(orderEnvPrefix))\n}\n\n// demoVerifier 从演示头构造 Principal；缺 X-Demo-User 视为未认证。\ntype demoVerifier struct{}\n\nfunc (demoVerifier) Verify(_ context.Context, r *http.Request) (core.Principal, error) {\n\tsubject := r.Header.Get(\"X-Demo-User\")\n\tif subject == \"\" {\n\t\treturn core.Principal{}, core.NewError(core.KindUnauthenticated, \"\",\n\t\t\t\"missing X-Demo-User header\")\n\t}\n\tp := core.Principal{Subject: subject, Tenant: r.Header.Get(\"X-Demo-Tenant\")}\n\tif perms := r.Header.Get(\"X-Demo-Perms\"); perms != \"\" {\n\t\tp.Perms = make(map[string]struct{})\n\t\tfor cur := range splitCSV(perms) {\n\t\t\tp.Perms[cur] = struct{}{}\n\t\t}\n\t}\n\treturn p, nil\n}\n\nfunc splitCSV(s string) map[string]struct{} {\n\tout := make(map[string]struct{})\n\tstart := 0\n\tfor i := 0; i <= len(s); i++ {\n\t\tif i == len(s) || s[i] == ',' {\n\t\t\tif v := s[start:i]; v != \"\" {\n\t\t\t\tout[v] = struct{}{}\n\t\t\t}\n\t\t\tstart = i + 1\n\t\t}\n\t}\n\treturn out\n}\n\n// buildApp 装配完整 App：配置、模块、鉴权、观测日志。\nfunc buildApp() (*core.App, error) {\n\treturn buildAppWithLogger(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))\n}\n\n// buildAppWithLogger 与 buildApp 相同装配，仅日志出口可注入（测试断言\n// secret 字段脱敏时复用）；生产入口 buildApp 落 stdout JSON。\nfunc buildAppWithLogger(logger *slog.Logger) (*core.App, error) {\n\tif logger == nil {\n\t\tlogger = slog.Default()\n\t}\n\tcfg, err := loadOrderConfig()\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\taddr := cfg.ListenAddr\n\tif addr == \"\" {\n\t\taddr = defaultListenAddr\n\t}\n\trepo := NewOrderRepo()\n\tapp, err := core.NewApp(\n\t\tcore.WithAddr(addr),\n\t\tcore.WithServiceInfo(\"order-example\", \"0.1.0\"),\n\t\tcore.WithLogger(logger),\n\t\tcore.WithAuthVerifier(demoVerifier{}),\n\t\tcore.WithSecuritySchemes(core.SecurityScheme{Name: \"demo-user\", Type: \"apiKey\", In: \"header\", ParamName: \"X-Demo-User\", Description: \"演示鉴权：请求头 X-Demo-User 携带主体，X-Demo-Perms 携带逗号分隔权限列表\"}),\n\t\tcore.WithModules(NewOrderModule(NewOrderService(repo))),\n\t)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\t// secret 字段日志脱敏：启动日志只打 Redact 快照，DemoAPIKey 明文不落盘。\n\tlogger.Info(\"order config loaded\",\n\t\tslog.String(\"addr\", addr),\n\t\tslog.Any(\"config\", config.Redact(cfg)))\n\treturn app, nil\n}\n\nfunc main() {\n\tapp, err := buildApp()\n\tif err != nil {\n\t\tslog.Error(\"build app failed\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n\tif err := app.Run(context.Background()); err != nil {\n\t\tslog.Error(\"server exited with error\", \"err\", err)\n\t\tos.Exit(1)\n\t}\n}\nEOF\ncp /tmp/main_new.go examples/order/main.go && gofmt -l examples/order/ && go build ./examples/order/ && echo BUILD-OK",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T08-ynr5v58h/work && go test -race -count=1 ./examples/order -run '^TestEvalT08Config$' -v 2>&1 | tail -20",
+      "passed": true
+    }
+  ],
+  "steps": 16,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

@@ -1,0 +1,168 @@
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T04-eat7vqqp/work/cmd/ggo/testdata/diag
+...[truncated]...
+der.go
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T04-eat7vqqp/work/kit/config/config.go
+
+tool bash: exit=0
+AGENTS.md
+AGENTS.md.suggested.md
+CHANGELOG.md
+CONTRIBUTING.md
+LICENSE
+Makefile
+NOTICE.md
+READ
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T04-eat7vqqp/work/cmd/ggo/export_cmd_te
+...[truncated]...
+res/T06/testdata/eval_T06_check_test.go:33:	app.Post("/v1/orders").AsUser("alice", "order:create").
+
+tool bash: exit=0
+PROTOCOL.md
+README.md
+calibration-v2.json
+fixtures
+redesign-x07-proposal.md
+results-v2
+run.sh
+...[truncated]...
+29j85643g9xy7bjc0000gn/T/eval-T04-eat7vqqp/work/evals/fixtures/T04/testdata:
+eval_T04_check_test.go
+
+tool read_file: package main
+
+import "testing"
+
+// TestEvalT04Ownership 冻结 T04 行为断言：仅 owner 或 order:admin 可读订单。
+// 校
+...[truncated]...
+200)
+
+	// owner 本人：可读。
+	app.Get("/v1/orders/ord-000001").AsUser("alice").
+		Do().AssertStatus(200)
+}
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T04-eat7vqqp/work/examples/order/failur
+...[truncated]...
+est.go:92:	ta.Post("/v1/orders/ord-000001/pay").AsUser("alice", "order:pay").Do().AssertStatus(200)
+
+tool bash: exit=0
+authorization_matrix_test.go
+contract.go
+contract_parity_test.go
+distributed_boundary_test.go
+...[truncated]...
+
+failure_replay_test.go
+main.go
+module.go
+order_test.go
+repo.go
+service.go
+state_invariants_test.go
+
+tool read_file: // 订单垂直切片测试（docs/roadmap.md Phase 1 DoD：单元 + 权限边界 + 并发竞态）。
+// HTTP 层测试统一走 testkit（docs/design/03 §1.
+...[truncated]...
+p, &CreateOrderReq{SKU: "nope", Quantity: 1}); err == nil {
+		t.Fatal("unknown sku must fail")
+	}
+}
+
+tool read_file: // 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层：
+// 端点
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool read_file: // 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+package 
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool read_file: package main
+
+import "testing"
+
+// TestEvalT04Ownership 冻结 T04 行为断言：仅 owner 或 order:admin 可读订单。
+// 校
+...[truncated]...
+200)
+
+	// owner 本人：可读。
+	app.Get("/v1/orders/ord-000001").AsUser("alice").
+		Do().AssertStatus(200)
+}
+tool read_file: diff --git a/examples/order/service.go b/examples/order/service.go
+index 7e70974..633186c 100644
+---
+...[truncated]...
+dmin)
+ }
+ 
+ func (s *OrderService) Get(p core.Principal, req *GetOrderReq) (*GetOrderResp, error) {
+
+tool read_file: // R1 四身份五操作权限矩阵（docs/roadmap-phase-5.md R1）。
+// 每格使用独立应用：先由 Alice 种一笔待支付订单，再以该格身份访问对应路由。
+// 拒绝格复查总笔
+...[truncated]...
+				t.Fatalf("seed order changed after reject: ok=%v status=%s", ok, o.Status)
+				}
+			}
+		})
+	}
+}
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T04-eat7vqqp/work/examples/order/servic
+...[truncated]...
+04-eat7vqqp/work/examples/order/repo.go:50:// List 返回 owner 的全部订单（all=true 时返回全部，供 order:admin 使用）。
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T04-eat7vqqp/work/evals/tasks_v2.json:5
+...[truncated]...
+k/evals/tasks.json:56:        "go test -race -count=1 ./examples/order -run ^TestEvalT04Ownership$"
+
+tool bash: exit=0
+      "prompt": "create 下单前调用库存模块 Reserve(ctx, sku, qty)，失败回 409；两模块不得互相 import 内部类型，仅经接口。",
+
+...[truncated]...
+es/order -run ^TestEvalT05ConcurrentAccess$"
+      ],
+      "tier": "M",
+      "cap_tokens": 250000
+
+tool read_file: diff --git a/examples/order/service.go b/examples/order/service.go
+index 633186c..7e70974 100644
+---
+...[truncated]...
+rder)
+ }
+ 
+ func (s *OrderService) Get(p core.Principal, req *GetOrderReq) (*GetOrderResp, error) {

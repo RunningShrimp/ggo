@@ -1,0 +1,49 @@
+{
+  "task": "T10a",
+  "group": "harness-on",
+  "round": 4,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": false,
+  "tokens": 252363,
+  "seconds": 545.6,
+  "verify_tax": 0.3333,
+  "rework": true,
+  "violations": 2,
+  "changed_lines": 178,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-8klmto4b/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off && go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-8klmto4b/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off GOPROXY=https://proxy.golang.org,direct && go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -20",
+      "passed": false
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-8klmto4b/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off GOPROXY=https://proxy.golang.org,direct && go build ./... && echo BUILD_OK",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-8klmto4b/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off GOPROXY=https://proxy.golang.org,direct && go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-8klmto0gn/T/eval-T10a-8klmto4b/work 2>/dev/null; cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T10a-8klmto4b/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off GOPROXY=https://proxy.golang.org,direct && go run ./cmd/ggo check --mode=audit --format=json 2>/dev/null | head -60",
+      "passed": true
+    }
+  ],
+  "steps": 15,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": false,
+      "fail_tail": "FAIL\tgithub.com/ggo-framework/ggo/examples/order [build failed]\nFAIL\n# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.test]\nexamples/order/eval_T10a_check_test.go:13:7: undefined: NewCouponSender\nexamples/order/eval_T10a_check_test.go:28:10: undefined: couponQueueError\n"
+    }
+  ],
+  "agent_error": null
+}

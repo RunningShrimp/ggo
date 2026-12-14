@@ -1,0 +1,302 @@
+tool bash: exit=0
+./cmd/ggo/testdata/diag_clean/clean.go
+./cmd/ggo/testdata/diag_violation/sample.go
+./cmd/ggo/
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	golan
+...[truncated]...
+-6.md
+roadmap.md
+superproject-eval.md
+technical-roadmap.md
+---
+auth
+config
+data
+jobs
+obs
+resilience
+
+tool bash: exit=0
+// Package config 提供强类型分层配置加载与脱敏引擎（docs/design/02 §1）。
+// 层级从低到高：struct default 标签 → 基础文件 → 环
+...[truncated]...
+imRight(string(data), "\n\r"))
+			}
+		}
+		return nil
+	}
+	return walk(reflect.ValueOf(cfg).Elem())
+}
+
+tool bash: exit=0
+apimigration
+migration
+order
+orderkit
+ruoyi
+
+examples/apimigration:
+api_migration_test.go
+
+ex
+...[truncated]...
+string) Option {
+core/app.go:70:			return errors.New("core: WithAddr requires a non-empty address")
+
+tool bash: exit=0
+reference.patch
+testdata
+package main
+
+import (
+	"testing"
+
+	"github.com/ggo-framework/ggo/ki
+...[truncated]...
+ORDER_LISTEN_ADDR", "")
+	if _, err := buildApp(); err != nil {
+		t.Fatalf("buildApp: %v", err)
+	}
+}
+
+tool bash: exit=0
+PROTOCOL.md
+README.md
+calibration-v2.json
+fixtures
+redesign-x07-proposal.md
+results-v2
+run.sh
+...[truncated]...
+summarize.py
+summarize_test.py
+tasks.json
+tasks_v2.json
+verify_fixtures.py
+reference.patch
+testdata
+
+tool bash: exit=0
+<class 'dict'>
+{"$schema": "https://ggo-framework.dev/schemas/eval-tasks-v1.json", "descripti
+...[truncated]...
+u7c7b\u578b\uff0c\u4ec5\u7ecf\u63a5\u53e3\u3002", "verify": ["go test -race ./examples/order", "go 
+
+tool bash: exit=0
+diff --git a/examples/order/main.go b/examples/order/main.go
+index d9fb8d2..96898b3 100644
+--
+...[truncated]...
+fo("order-example", "0.1.0"),
+ 		core.WithLogger(logger),
+ 		core.WithAuthVerifier(demoVerifier{}),
+
+tool bash: exit=0
+{
+ "id": "T08",
+ "category": "config",
+ "title": "配置化端口与密钥",
+ "prompt": "监听地址与 API 密钥改由 kit/c
+...[truncated]...
+-race -count=1 ./examples/order -run ^TestEvalT08Config$"
+ ],
+ "tier": "M",
+ "cap_tokens": 250000
+}
+
+tool bash: exit=0
+// examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool read_file: // Package config 提供强类型分层配置加载与脱敏引擎（docs/design/02 §1）。
+// 层级从低到高：struct default 标签 → 基础文件 → 环境差异文件 →
+...[truncated]...
+imRight(string(data), "\n\r"))
+			}
+		}
+		return nil
+	}
+	return walk(reflect.ValueOf(cfg).Elem())
+}
+
+tool bash: exit=0
+config.go
+config_test.go
+validate.go
+yaml.go
+authorization_matrix_test.go
+contract.go
+contrac
+...[truncated]...
+ err := loadOrderConfig()
+./examples/order/eval_T08_check_test.go:13:	cfg, err := loadOrderConfig()
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+
+	"github.com/ggo-framework/ggo/kit/config"
+)
+
+func TestEva
+...[truncated]...
+ the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+      47 evals/fixtures/T08/reference.patch
+ 	logger := slog.New(slog.NewJSONHandler(os.Stdou
+...[truncated]...
+fo("order-example", "0.1.0"),
+ 		core.WithLogger(logger),
+ 		core.WithAuthVerifier(demoVerifier{}),
+
+tool bash: exit=0
+examples/order/contract_parity_test.go:62:	app, err := buildApp()
+examples/order/contract_par
+...[truncated]...
+der-example", "0.1.0"),
+examples/order/main.go:54:		core.WithServiceInfo("order-example", "0.1.0"),
+
+tool bash: exit=0
+package auth
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"fmt"
+	"
+...[truncated]...
+限。
+func WithClockSkew(d time.Duration) JWTOption { return func(c *JWTConfig) { c.ClockSkew = d } }
+
+
+tool bash: exit=0
+// 契约一致性测试（docs/roadmap-2027.md 决策 2-B / R3）：
+// /docs/openapi.json 必须与运行期端点元数据一致——路由集合、鉴权声明、
+...[truncated]...
+ := app.Endpoints()
+	if len(metas) != 5 {
+		t.Fatalf("order endpoints = %d, want 5", len(metas))
+	}
+
+tool bash: exit=0
+examples/order/contract_parity_test.go:100:	// 声明的凭证位置必须真实有效：缺 X-Demo-User 头被 401 拦截，带头则放行。
+e
+...[truncated]...
+der", ParamName: "X-Demo-User", Description: "演示鉴权：请求头 X-Demo-User 携带主体，X-Demo-Perms 携带逗号分隔权限列表"}),
+
+tool bash: exit=0
+cat: illegal option -- A
+usage: cat [-belnstuv] [file ...]
+
+tool bash: exit=0
+diff --git a/examples/order/main.go b/examples/order/main.g\
+o$
+index d9fb8d2..96898b3 100644
+...[truncated]...
+er-example", "0.1.0"),$
+ \t\tcore.WithLogger(logger),$
+ \t\tcore.WithAuthVerifier(demoVerifier{}),$
+
+assistant: `eval_T08_check_test.go` 已经在 `examples/order` 中，并且 `evals/fixtures/T08` 中有参考补丁。让我重现这个故障并检查相关的束缚。
+tool bash: exit=0
+# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.te
+...[truncated]...
+14: undefined: loadOrderConfig
+FAIL	github.com/ggo-framework/ggo/examples/order [build failed]
+FAIL
+
+tool bash: exit=0
+examples/order/eval_T08_check_test.go:10:	t.Setenv("GGO_ORDER_LISTEN_ADDR", "127.0.0.1:18099"
+...[truncated]...
+ns = append(ce.violations, fmt.Sprintf("%s: lte=%s violated (got %d)", fpath, rule[4:], n))
+						}
+
+tool bash: exit=0
+# evals 冻结协议（P5-16）
+
+> 本文档冻结对照评测（evals/README.md 协议）的输入、工具与汇总口径。
+> 任何冻结件变更（tasks/夹具/校准器/汇总器/工
+...[truncated]...
+rkflows/bench.yml`）。
+
+> 注：baseline.md 的 agent 侧 6 维数据需真实模型跑分填充；本仓库交付的
+> 是可复现的评测协议、任务集与汇总脚本，不虚构跑分数字。
+
+tool bash: exit=0
+	}
+	limiter, err := resilience.RateLimit(resilience.RateLimitConfig{
+		KeyFunc: func(r *http.
+...[truncated]...
+SensitiveKeys(t *testing.T) {
+./examples/order/eval_T08_check_test.go:25:	red := config.Redact(cfg)
+
+tool bash: exit=0
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type dbConfig struct
+...[truncated]...
+DB.MaxOpenConn != 99 || cfg.DB.Host != "envhost" {
+		t.Fatalf("env override wrong: %+v", cfg)
+	}
+}
+
+
+tool bash: exit=0
+	}
+	for i, m := range metas {
+		pathItem, ok := paths[m.Pattern].(map[string]any)
+		if !ok {
+
+...[truncated]...
+r)
+	}
+	if err := os.WriteFile(out, b, 0o644); err != nil {
+		t.Fatalf("write snapshot: %v", err)
+	}
+
+tool bash: exit=0
+examples/order/contract_parity_test.go
+examples/order/eval_T08_check_test.go
+===

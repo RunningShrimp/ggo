@@ -1,0 +1,267 @@
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-3n_5iip_/work/cmd/ggo/testdata/dia
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-3n_5iip_/work/cmd/ggo/export_cmd_t
+...[truncated]...
+o
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-3n_5iip_/work/examples/order/module.go
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-3n_5iip_/work/cmd/ggo/mcp/contract
+...[truncated]...
+3g9xy7bjc0000gn/T/eval-T07a-3n_5iip_/work/examples/migration/migration.go:114:	v1 := r.Group("/v1")
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+package core
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"runtime/deb
+...[truncated]...
+Sprintf("%+v", ge.Cause))
+	}
+	log.Log(r.Context(), ge.Kind.logLevel(), "request error", attrs...)
+}
+
+tool bash: exit=0
+package core
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"net/http"
+	"slices"
+	"sync
+...[truncated]...
+
+failure_replay_test.go
+main.go
+module.go
+order_test.go
+repo.go
+service.go
+state_invariants_test.go
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+func TestEvalT0
+...[truncated]...
+eID2 == traceID {
+		t.Fatalf("trace ids must differ per request: %q vs %q", traceID, traceID2)
+	}
+}
+
+tool bash: exit=0
+// examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+package core
+
+import (
+	"fmt"
+	"net/http"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+)
+
+// AuthP
+...[truncated]...
+if s != "" {
+			out = append(out, s)
+		}
+	}
+	if trailing {
+		out = append(out, "")
+	}
+	return out
+}
+
+tool bash: exit=0
+89:// Group 返回挂载于 prefix、附加中间件的子路由组。
+91:func (r *Router) Group(prefix string, mws ...Middleware) *Router {
+
+tool bash: exit=0
+71:	mws    []Middleware // 组中间件（在 dispatch 外层执行）
+91:func (r *Router) Group(prefix string, mws
+...[truncated]...
+dleware) *Router {
+93:	g.groupMws = append(g.groupMws, append(slices.Clone(r.groupMws), mws...)...)
+
+tool bash: exit=0
+	TimeoutMs      int64          `json:"timeout_ms,omitempty"`
+	AuthPolicy     string         `
+...[truncated]...
+ fmt.Errorf("StatusCode %d outside 2xx range", code)
+		}
+		e.meta.SuccessStatus = code
+		return nil
+
+tool bash: exit=0
+72:	serve  http.Handler // 注册期预构建的最终处理器：dispatch + 组中间件链
+91:func (r *Router) Group(prefix string, mws ...Middleware) *Router {
+254:	r.register(method, pattern, h, nil, nil, opts)
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-3n_5iip_/work/core/app.go:334:	r.r
+...[truncated]...
+lose(serveErr)
+665:	case err := <-serveErr:
+671:			return fmt.Errorf("core: server error: %w", err)
+
+tool bash: exit=0
+}
+
+// register 落盘端点：源码位置 → 选项 → 模板路由表 → mux。
+// mux 只按路径模板注册一次；方法分派由 dispatchTemplate 运行期完成，
+
+...[truncated]...
+sion %q", perm),
+							http.StatusForbidden, c.requestID, c.traceID, false, a.logger)
+						return
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-3n_5iip_/work/core/context.go:121:
+...[truncated]...
+eval-T07a-3n_5iip_/work/core/context.go-134-func requestIDFromContext(ctx context.Context) string {
+
+tool bash: exit=0
+admin.go
+metrics.go
+metrics_test.go
+obs.go
+obs_test.go
+options.go
+trace.go
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-3n_5iip_/work/core/bench_test.go:2
+...[truncated]...
+-3n_5iip_/work/examples/order/eval_T07a_check_test.go:24:	traceID2 := rb.Header().Get("X-Trace-Id")
+
+tool bash: exit=0
+package obs
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"strings"
+...[truncated]...
+WithAttrs(attrs []slog.Attr) slog.Handler {
+	return traceHandler{inner: h.inner.WithAttrs(attrs)}
+}
+
+tool bash: exit=0
+
+func isHex(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	for _, c := range s 
+...[truncated]...
+return context.WithValue(ctx, spanCtxKey{}, span), span
+}
+
+// EndSpan 结束计时并标记错误状态；调用方负责经 Logger 记录。
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-3n_5iip_/work/examples/order/autho
+...[truncated]...
+ := r.matchEndpoint(); ok && len(m.DeclaredErrors) > 0 && !containsString(m.DeclaredErrors, code) {
+
+tool bash: exit=0
+288:func (a *App) newRouter() *Router { return &Router{app: a} }
+412:func (a *App) dispatchTe
+...[truncated]...
+9j85643g9xy7bjc0000gn/T/eval-T07a-3n_5iip_/work/core/app.go:697:	a.logger.Info("shutdown complete")
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-3n_5iip_/work/testkit/testkit.go:1
+...[truncated]...
+Options(t testing.TB, opts ...core.Option) *TestApp {
+assert.go
+clock.go
+testkit.go
+testkit_test.go
+
+tool bash: exit=0
+
+func (h *memoryLogHandler) snapshot() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := m
+...[truncated]...
+f("testkit: StopModules: %v", err)
+		}
+		startCancel()
+		if t.Failed() {
+			ta.replayLogs()
+		}
+	})
+
+tool bash: exit=0
+81-
+82-// AccessLogMiddleware 记录结构化访问日志（Phase 1 最小集）。
+83-// 热路径纪律：statusWriter 池化 + slog.LogA
+...[truncated]...
+sponseWriter.WriteHeader(code)
+122-}
+123-
+124-func (w *statusWriter) Write(b []byte) (int, error) {
+
+tool bash: exit=0
+---
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-3n_5iip_/work/examples/order/main.go:8:	"log/slog"
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-3n_5iip_/work/core/bench_test.go:2
+...[truncated]...
+rk/core/middleware.go:33:			next.ServeHTTP(w, r.WithContext(contextWithRequestID(r.Context(), id)))

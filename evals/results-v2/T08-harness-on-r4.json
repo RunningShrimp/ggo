@@ -1,0 +1,41 @@
+{
+  "task": "T08",
+  "group": "harness-on",
+  "round": 4,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": false,
+  "tokens": 261882,
+  "seconds": 209.7,
+  "verify_tax": 0.2,
+  "rework": true,
+  "violations": 1,
+  "changed_lines": 0,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "go test -count=1 ./examples/order/ -run '^TestEvalT08Config$' 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "go test -count=1 ./examples/order/ 2>&1 | tail -5; echo ===; go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "go run ./cmd/ggo check --mode=audit --format=json 2>&1 | head -40",
+      "passed": true
+    }
+  ],
+  "steps": 15,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": false,
+      "fail_tail": "FAIL\tgithub.com/ggo-framework/ggo/examples/order [build failed]\nFAIL\n# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.test]\nexamples/order/eval_T08_check_test.go:13:14: undefined: loadOrderConfig\n"
+    }
+  ],
+  "agent_error": null
+}

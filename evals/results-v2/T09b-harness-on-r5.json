@@ -1,0 +1,49 @@
+{
+  "task": "T09b",
+  "group": "harness-on",
+  "round": 5,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 259123,
+  "seconds": 818.2,
+  "verify_tax": 0.25,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 145,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09b-905b1s6x/work && go test -count=1 -run TestEvalT09bPanicRollback ./examples/order/ 2>&1 | tail -10",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09b-905b1s6x/work && python3 - <<'EOF'\nimport re\np='examples/order/payment.go'\ns=open(p).read()\ns=s.replace('''\tif db == nil {\n\t\treturn nil, data.ErrNilDB\n\t}\n\ttxm, err := data.NewTxManager(data.WithDB(db))''','''\t// NewTxManager 构造期校验 DB 非空（nil 连接池直接失败，不拖到运行期）。\n\ttxm, err := data.NewTxManager(data.WithDB(db))''')\nopen(p,'w').write(s)\nEOF\ngofmt -l examples/order/; go build ./examples/order/ && echo BUILD_OK",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09b-943g/T 2>/dev/null; cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09b-905b1s6x/work && go test -race -count=1 -run TestEvalT09bPanicRollback ./examples/order/ 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09b-905b1s6x/work && go test -race -count=1 ./examples/order/ 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T09b-905b1s6x/work && go vet ./examples/order/ && gofmt -l examples/order/ && echo \"VET+FMT_OK\"",
+      "passed": true
+    }
+  ],
+  "steps": 16,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

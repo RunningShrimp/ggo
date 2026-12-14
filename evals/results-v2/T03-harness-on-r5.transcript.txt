@@ -1,0 +1,223 @@
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T03-y0181n8w/work/cmd/ggo/testdata/diag
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	golan
+...[truncated]...
+/ indirect
+	modernc.org/memory v1.8.0 // indirect
+)
+---
+apimigration
+migration
+order
+orderkit
+ruoyi
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T03-y0181n8w/work/examples/apimigration
+...[truncated]...
+/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T03-y0181n8w/work/examples/ruoyi/ui/vue.config.js
+
+tool bash: exit=0
+acceptance
+acceptance-baseline.md
+acceptance-record.md
+agent-index.md
+agent-queue.md
+ai-frien
+...[truncated]...
+.txt
+stage4-bench.txt
+stage5-govulncheck-binary.txt
+stage5-govulncheck.txt
+stage7-cli-mcp-probe.txt
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T03-y0181n8w/work/examples/order:
+autho
+...[truncated]...
+c0000gn/T/eval-T03-y0181n8w/work/examples/orderkit:
+exposure_test.go
+failure_replay_test.go
+main.go
+
+tool bash: exit=0
+     139 examples/order/authorization_matrix_test.go
+      70 examples/order/contract.go
+    
+...[truncated]...
+     159 examples/orderkit/failure_replay_test.go
+     184 examples/orderkit/main.go
+    2045 total
+
+tool read_file: // 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+// 权限策略在 
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool read_file: // 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层：
+// 端点
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool read_file: // 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+package 
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool read_file: // examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务；
+// 演示
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+./evals/fixtures/T03/testdata/eval_T03_check_test.go
+./docs/core-api-spec.md
+./examples/order/eval_T03_check_test.go
+
+tool read_file: // Command orderkit 是生产级组装示例：kit/config → kit/obs → kit/auth →
+// kit/jobs → kit/resilience → core.A
+...[truncated]...
+
+
+func fatal(f string, a ...any) {
+	fmt.Fprintf(os.Stderr, "orderkit: "+f+"\n", a...)
+	os.Exit(2)
+}
+
+tool read_file: package main
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+// stubStock
+...[truncated]...
+ repo.Len() != 1 {
+		t.Fatalf("failed reservation must not persist order, len=%d", repo.Len())
+	}
+}
+
+tool bash: exit=0
+evals:
+PROTOCOL.md
+README.md
+calibration-v2.json
+fixtures
+redesign-x07-proposal.md
+results-v2
+...[truncated]...
+
+
+evals/fixtures/T03:
+reference.patch
+testdata
+
+evals/fixtures/T03/testdata:
+eval_T03_check_test.go
+
+tool bash: exit=0
+package main
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+// st
+...[truncated]...
+tock))))
+
+	// 下单成功：库存恰好预留一次。
+	app.Post("/v1/orders").AsUser("alice", "order:create").
+===
+IDENTICAL
+
+tool bash: exit=0
+diff --git a/examples/order/service.go b/examples/order/service.go
+index 633186c..bcd6f92 100
+...[truncated]...
+ithStockReserver(s StockReserver) ServiceOption {
++	return func(o *OrderService) { o.stock = s }
++}
+
+tool bash: exit=0
+fatal: not a git repository (or any of the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+37:      "id": "T03",
+45:      "fixture": "evals/fixtures/T03",
+47:        "go test -race -co
+...[truncated]...
+vals/tasks.json:43:        "go test -race -count=1 ./examples/order -run ^TestEvalT03StockReserve$"
+
+tool bash: exit=0
+      "checks": [
+        "go test -race -count=1 ./examples/order -run ^TestEvalT02Paginatio
+...[truncated]...
+verify": [
+        "go test -race ./examples/order"
+      ],
+      "fixture": "evals/fixtures/T04",
+
+tool read_file: // 订单仓储层（docs/design/03 §1.1 垂直切片：repo.go）。
+// 演示「无孤儿 Goroutine / 状态共享加锁」纪律：唯一互斥点是 sync.RWMutex，
+// 
+...[truncated]...
+n true
+}
+
+func (r *OrderRepo) Len() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.byID)
+}

@@ -1,0 +1,253 @@
+tool bash: exit=0
+./cmd/ggo/testdata/diag_clean/clean.go
+./cmd/ggo/testdata/diag_violation/sample.go
+./cmd/ggo/
+...[truncated]...
+10 rs  staff       320 Dec 14 09:44 scripts
+drwxr-xr-x@  6 rs  staff       192 Dec 13 20:55 testkit
+
+tool bash: exit=0
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	golan
+...[truncated]...
+p("/v1")
+core.Post(v1, "/orders", m.create, core.RequirePerm("order:create"), core.StatusCode(201))
+
+tool bash: exit=0
+./cmd/ggo/export_cmd_test.go:47:			"/v1/orders/{id}":        map[string]any{"get": op(sec("de
+...[truncated]...
+
+failure_replay_test.go
+main.go
+module.go
+order_test.go
+repo.go
+service.go
+state_invariants_test.go
+
+tool bash: exit=0
+./core/app.go:177:// WithAuthVerifier 注册身份校验器；声明了 RequireAuth/RequirePerm 端点时必填。
+./core/app.g
+...[truncated]...
+o:1151:		core.Delete(r, "/system/menu/{menuId}", s.delMenu, core.RequirePerm("system:menu:remove"))
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool bash: exit=0
+package main
+
+import "testing"
+
+// TestEvalT04Ownership 冻结 T04 行为断言：仅 owner 或 order:admin 可读订
+...[truncated]...
+200)
+
+	// owner 本人：可读。
+	app.Get("/v1/orders/ord-000001").AsUser("alice").
+		Do().AssertStatus(200)
+}
+tool bash: exit=0
+// 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+p
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool bash: exit=0
+package main
+
+import "testing"
+
+// TestEvalT04Ownership 冻结 T04 行为断言：仅 owner 或 order:admin 可读订
+...[truncated]...
+				t.Fatalf("seed order changed after reject: ok=%v status=%s", ok, o.Status)
+				}
+			}
+		})
+	}
+}
+
+tool bash: exit=0
+PROTOCOL.md
+README.md
+calibration-v2.json
+fixtures
+redesign-x07-proposal.md
+results-v2
+run.sh
+...[truncated]...
+a
+
+evals//fixtures/T04/testdata:
+eval_T04_check_test.go
+---
+baseline.patch
+reference.patch
+testdata
+
+tool bash: exit=0
+./evals/fixtures/T04/testdata/eval_T04_check_test.go:5:// TestEvalT04Ownership 冻结 T04 行为断言：仅 
+...[truncated]...
+50:      "prompt": "GET /v1/orders/{id} 当前任意登录用户可读任意订单；改为仅 owner 或 admin:orders 权限可见，写失败用例证明 403。",
+
+tool bash: exit=0
+diff --git a/examples/order/service.go b/examples/order/service.go
+index 7e70974..633186c 100
+...[truncated]...
+rder)
+ }
+ 
+ func (s *OrderService) Get(p core.Principal, req *GetOrderReq) (*GetOrderResp, error) {
+
+tool bash: exit=0
+// 订单仓储层（docs/design/03 §1.1 垂直切片：repo.go）。
+// 演示「无孤儿 Goroutine / 状态共享加锁」纪律：唯一互斥点是 sync.RWMut
+...[truncated]...
+p, &CreateOrderReq{SKU: "nope", Quantity: 1}); err == nil {
+		t.Fatal("unknown sku must fail")
+	}
+}
+
+tool bash: exit=0
+
+func TestAuthorizationMatrix(t *testing.T) {
+	full := []string{"order:create", "order:pay", 
+...[truncated]...
+				t.Fatalf("seed order changed after reject: ok=%v status=%s", ok, o.Status)
+				}
+			}
+		})
+	}
+}
+
+tool bash: exit=0
+core/context_test.go:20:	if !p.HasPerm("orders:write") || p.HasPerm("orders:read") {
+core/con
+...[truncated]...
+ders))
+	for _, o := range orders {
+		if req.Status != "all" && o.Status != req.Status {
+			continue
+
+tool bash: exit=0
+# gGo Framework — Agent Entrypoint
+
+> 2026-12-13 经人工裁决采用本形态（`docs/project/INSTANCE.md` 冲突记录 C
+...[truncated]...
+tor`.
+
+## 背诵测试（开工前复述）
+
+不看文件，逐条复述：命令区 6 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项待裁决。任何一条复述不出，先重读本文件再动手。
+
+tool bash: exit=0
+# evals 冻结协议（P5-16）
+
+> 本文档冻结对照评测（evals/README.md 协议）的输入、工具与汇总口径。
+> 任何冻结件变更（tasks/夹具/校准器/汇总器/工
+...[truncated]...
+T04",
+  "checks": [
+    "go test -race -count=1 ./examples/order -run ^TestEvalT04Ownership$"
+  ]
+}
+
+tool bash: exit=0
+			switch c.col {
+			case "create":
+				req := ta.Post("/v1/orders")
+				if !c.anon {
+					re
+...[truncated]...
+ns 一返回就把 ctx
+	// 取消——任何长期持有该 ctx 的模块（如 kit/jobs.Worker 的工作循环）会在测试
+	// 里静默死亡：队列可入队、无人消费、OnStop 还报成功。
+
+tool bash: exit=0
+testkit/assert.go:57:// AssertErrorCode 断言标准错误信封 {"error":{"code":...}} 的业务码，
+testkit/assert.
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+docs/phase5-handoff.md:15:| 5 | B 导出 | `go run ./cmd/ggo map --snapshot docs/api-freeze/opena
+...[truncated]...
+ n
+}
+
+// TestFailureReplay 回放 R5 五类故障中的两例；count=3 轮次由验收命令提供。
+func TestFailureReplay(t *testing.T) {
+
+tool bash: exit=0
+package main
+
+// 分布式边界替身验证（docs/roadmap-phase-5.md B12；docs/agent-queue.md P5-14）。
+// 本文件固化四个
+...[truncated]...
+nitial)
+	}
+	return ta, created.ID
+}
+
+func TestOrderTransitions(t *testing.T) {
+	cells := []struct {
+
+tool bash: exit=0
+    --- FAIL: TestAuthorizationMatrix/bob-full/cancel (0.00s)
+        assert.go:43: AssertSta
+...[truncated]...
+status=200 bytes=87 duration_ms=0
+FAIL
+FAIL	github.com/ggo-framework/ggo/examples/order	0.613s
+FAIL
+
+tool bash: exit=0
+IDENTICAL
+./examples/order/service.go:51:// canAccess 统一所有权裁决：owner 本人或持有 order:admin。
+./exam
+...[truncated]...
+dy.Bytes(), &doc); err != nil {
+			t.Fatalf("openapi not json: %v", err)
+		}
+	}
+	return rec, doc
+}
+
+
+tool bash: exit=0
+examples/order/order_test.go:43:func TestGetOrderOwnershipBoundary(t *testing.T) {
+examples/o
+...[truncated]...
+).Do().AssertStatus(403)
+examples/order/order_test.go-72-
+examples/order/order_test.go-73-	// 正常支付。
+
+tool bash: exit=0
+examples/order/service.go:16:// PermAdmin 允许跨主体读取/操作订单的管理权限。
+examples/order/service.go:17:con
+...[truncated]...
+ice.go` 所有权判定 `return o.OwnerID == p.Subject || p.HasPerm(PermAdmin)` 变异为 `return true`，重跑权限矩阵。
+---

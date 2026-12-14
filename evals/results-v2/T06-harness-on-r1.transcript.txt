@@ -1,0 +1,303 @@
+tool bash: exit=0
+./cmd/ggo/diagnostic_contract_test.go
+./cmd/ggo/docs.go
+./cmd/ggo/export_cmd_test.go
+./cmd/gg
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+breaker.go
+maxinflight.go
+options.go
+ratelimit.go
+resilience_test.go
+retry.go
+# gGo Framework
+...[truncated]...
+/INSTANCE.md` 冲突记录 C-1），替换原有的导航式入口；原件见提交 `6c0bd96`。
+
+## 命令区（Commands；就近优先：本会话新鲜输出 > 同一提交上的 CI > 文档）
+
+tool bash: exit=0
+package resilience
+
+import (
+	"container/list"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.c
+...[truncated]...
+hIsFailure(f func(error) bool) BreakerOption {
+	return func(c *BreakerConfig) { c.IsFailure = f }
+}
+
+tool bash: exit=0
+./core/error.go:24:	KindRateLimited
+./core/error.go:42:	case KindRateLimited:
+./core/error.go
+...[truncated]...
+ig
+./examples/orderkit/main.go:81:	limiter, err := resilience.RateLimit(resilience.RateLimitConfig{
+
+tool bash: exit=0
+package resilience
+
+import (
+	"container/list"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.c
+...[truncated]...
+测试用）。
+func (rl *rateLimiter) Len() int {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	return rl.lru.Len()
+}
+
+tool bash: exit=0
+// Command orderkit 是生产级组装示例：kit/config → kit/obs → kit/auth →
+// kit/jobs → kit/resilience →
+...[truncated]...
+
+
+func fatal(f string, a ...any) {
+	fmt.Fprintf(os.Stderr, "orderkit: "+f+"\n", a...)
+	os.Exit(2)
+}
+
+tool bash: exit=0
+}
+
+// buildOrderkit 装配生产级全链路（config → obs → jobs → resilience → auth → core.App），
+// 供 main 与
+...[truncated]...
+
+
+func fatal(f string, a ...any) {
+	fmt.Fprintf(os.Stderr, "orderkit: "+f+"\n", a...)
+	os.Exit(2)
+}
+
+tool bash: exit=0
+		return fmt.Errorf("resilience: %s rate must be > 0, got %g", what, s.Rate)
+	}
+	return nil
+}
+...[truncated]...
+list.List               // 前端 = 最近使用；元素值为 *keyEntry
+===
+apimigration
+migration
+order
+orderkit
+ruoyi
+
+tool bash: exit=0
+authorization_matrix_test.go
+contract.go
+contract_parity_test.go
+distributed_boundary_test.go
+...[truncated]...
+dmin").Do().
+examples/order/order_test.go:61:	ta.Get("/v1/orders/ord-999999").AsUser("alice").Do().
+
+tool bash: exit=0
+exposure_test.go
+failure_replay_test.go
+main.go
+// TestExposure 证明业务入口与诊断面隔离（docs/roadmap-202
+...[truncated]...
+(t *testing.T, url string) (int, string) {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+core/router.go:71:	mws    []Middleware // 组中间件（在 dispatch 外层执行）
+core/router.go:86:	groupMws [
+...[truncated]...
+gMiddleware(a.logger),
+core/app.go:544:	return chainMiddleware(a.mux, append(global, a.userMws...))
+
+tool bash: exit=0
+// examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool bash: exit=0
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo
+...[truncated]...
+stApp {
+testkit/testkit.go:124:func NewAppWithOptions(t testing.TB, opts ...core.Option) *TestApp {
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+	"time"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+func Te
+...[truncated]...
+ /v1/orders 不在限流范围。
+	app.Get("/v1/orders").AsUser("alice", "order:create").Do().AssertStatus(200)
+}
+
+tool bash: exit=0
+// Package testkit 提供 gGo 框架的零端口内存级端到端测试底座
+// （docs/harness-and-boundaries.md §2、docs/design/
+...[truncated]...
+newRequest(a *TestApp, method, path string) *RequestBuilder {
+	return &RequestBuilder{
+		a:      a,
+
+tool bash: exit=0
+exit=0
+
+tool bash: exit=1
+
+tool bash: exit=0
+fatal: not a git repository (or any of the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.te
+...[truncated]...
+efined: orderCreateRateLimiter
+FAIL	github.com/ggo-framework/ggo/examples/order [build failed]
+FAIL
+
+assistant: 失败的测试是复现步骤——它需要 `WithCreateRateLimiter` 和 `orderCreateRateLimiter`。让我研究一下核心路由器的端点中间件（per-endpoint middleware）支持。
+tool bash: exit=0
+package core
+
+import (
+	"fmt"
+	"net/http"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+)
+
+// AuthP
+...[truncated]...
+if s != "" {
+			out = append(out, s)
+		}
+	}
+	if trailing {
+		out = append(out, "")
+	}
+	return out
+}
+
+tool bash: exit=0
+			}
+			ptr := unsafePointerOf(req)
+			if vs := plan.bind(r, ptr); len(vs) > 0 {
+				return n
+...[truncated]...
+otAllowed, requestIDFromContext(r.Context()), traceIDFromRequest(r), false, a.logger)
+			return
+		}
+
+tool bash: exit=0
+	RespType       string         `json:"resp_type,omitempty"`
+	ReqSchema      map[string]any `j
+...[truncated]...
+ion {
+	return EndpointOption{route: func(e *endpoint) error { e.meta.Description = s; return nil }}
+
+tool bash: exit=0
+package core
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"runtime/deb
+...[truncated]...
+Sprintf("%+v", ge.Cause))
+	}
+	log.Log(r.Context(), ge.Kind.logLevel(), "request error", attrs...)
+}
+
+tool bash: exit=0
+13:func TestMaxInFlight(t *testing.T) {
+56:func TestRateLimitGlobalAndKey(t *testing.T) {
+58:
+...[truncated]...
+tCircuitBreakerTransitions(t *testing.T) {
+191:func TestRetryBackoffAndCancellation(t *testing.T) {
+
+tool bash: exit=0
+
+func (h *memoryLogHandler) snapshot() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := m
+...[truncated]...
+= a.StopModules(stopCtx)
+testkit/testkit.go:142:	if err := app.StartModules(startCtx); err != nil {
+
+tool bash: exit=0
+
+	if _, err := MaxInFlight(0, time.Second); err == nil {
+		t.Fatal("limit=0 should fail const
+...[truncated]...
+ RateLimit(RateLimitConfig{}); err == nil {
+		t.Fatal("no global and no keyfunc should fail")
+	}
+}
+
+
+tool bash: exit=0
+core/error.go:24:	KindRateLimited
+core/error.go:42:	case KindRateLimited:
+core/error.go:66:	c
+...[truncated]...
+st.go:17:	// 连发 20 个：突发配额内 201，超出后 429（背压显式化）。
+examples/order/eval_T06_check_test.go:23:		case 429:

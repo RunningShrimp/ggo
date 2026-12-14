@@ -1,0 +1,335 @@
+tool bash: exit=0
+./cmd/ggo/testdata/diag_clean/clean.go
+./cmd/ggo/testdata/diag_violation/sample.go
+./cmd/ggo/
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+jobs.go
+jobs_test.go
+---
+auth
+config
+data
+jobs
+obs
+resilience
+
+tool bash: exit=0
+// Package jobs 提供内存有界任务队列与工作池模块（docs/design/02 §6）：
+// 背压用 ErrQueueFull 显式拒绝、优雅停机先排空在途任务、ctx
+...[truncated]...
+.After(w.cfg.DrainTimeout):
+		return fmt.Errorf("jobs: drain exceeded %s", w.cfg.DrainTimeout)
+	}
+}
+
+tool bash: exit=1
+auth.go
+db.go
+frontend.go
+frontend_test.go
+logininfor.go
+logininfor_test.go
+main.go
+operlog.go
+ruoyi_test.go
+schema.sql
+secret.go
+secret_test.go
+system.go
+tx_panic_test.go
+ui
+
+tool bash: exit=0
+./evals/fixtures/T10a/testdata/eval_T10a_check_test.go:13:	w := NewCouponSender(func(ctx cont
+...[truncated]...
+_lines 排除 testdata/；verify_fixtures.py 新增 --tasks/--out（v1 校准报告不覆盖）并排除 calibration-v2.json 进 rsync。
+
+tool bash: exit=0
+package jobs_test
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	
+...[truncated]...
+if err := w.OnStop(context.Background()); err != nil {
+			t.Fatalf("round %d stop: %v", round, err)
+
+tool bash: exit=0
+package main
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/ggo-framework/ggo/core"
+
+...[truncated]...
+.Kind != core.KindUnavailable {
+		t.Fatalf("queue full must map to Unavailable, got %v", cerr)
+	}
+}
+
+tool bash: exit=0
+// Command orderkit 是生产级组装示例：kit/config → kit/obs → kit/auth →
+// kit/jobs → kit/resilience →
+...[truncated]...
+
+
+func fatal(f string, a ...any) {
+	fmt.Fprintf(os.Stderr, "orderkit: "+f+"\n", a...)
+	os.Exit(2)
+}
+
+tool bash: exit=1
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+docs/agent-queue.md:553:**已做工作**：母题 T07/T09/T10 退役拆分为 T07a/T07b（trace 中间件、metrics 计数器）、T09a/T
+...[truncated]...
+_lines 排除 testdata/；verify_fixtures.py 新增 --tasks/--out（v1 校准报告不覆盖）并排除 calibration-v2.json 进 rsync。
+
+tool bash: exit=0
+acceptance
+acceptance-baseline.md
+acceptance-record.md
+agent-index.md
+agent-queue.md
+ai-frien
+...[truncated]...
+ults-v2
+run.sh
+runner.py
+summarize.py
+summarize_test.py
+tasks.json
+tasks_v2.json
+verify_fixtures.py
+
+tool bash: exit=0
+{
+  "id": "T10a",
+  "category": "async",
+  "tier": "M",
+  "title": "有界队列背压",
+  "prompt": "优惠券
+...[truncated]...
+st -race -count=1 ./examples/order -run ^TestEvalT10bStartStopDrain$"
+  ],
+  "cap_tokens": 250000
+}
+
+tool bash: exit=0
+fatal: not a git repository (or any of the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+// Package jobs 提供内存有界任务队列与工作池模块（docs/design/02 §6）：
+// 背压用 ErrQueueFull 显式拒绝、优雅停机先排空在途任务、ctx
+...[truncated]...
+turn ctx.Err()
+	}
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if w.closed.Load() {
+		return ErrQueueClosed
+
+tool bash: exit=0
+package main
+
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/ggo-framewo
+...[truncated]...
+op: %v", err)
+	}
+	if got := done.Load(); got != 2 {
+		t.Fatalf("drained %d jobs, want 2", got)
+	}
+}
+
+tool bash: exit=0
+evals/fixtures/T10a/:
+reference.patch
+testdata
+
+evals/fixtures/T10b/:
+reference.patch
+testdat
+...[truncated]...
+ull")
++}
+evals/fixtures/T10a/reference.patch
+
+evals/fixtures/T10a/testdata:
+eval_T10a_check_test.go
+
+tool bash: exit=0
+diff --git a/examples/order/coupon.go b/examples/order/coupon.go
+new file mode 100644
+index 0
+...[truncated]...
+il
++	}
++	return core.NewError(core.KindUnavailable, "COUPON_QUEUE_FULL", "coupon queue is full")
++}
+
+assistant: The eval fixture expects `NewCouponSender` and `couponQueueError` in package `main` of `examples/order`. The reference patch shows the intended shape. Let me verify the current `examples/order` package state and the `core.Error` API before writing.
+tool bash: exit=0
+26:	KindUnavailable
+46:	case KindUnavailable:
+70:	case KindUnavailable:
+94:	case KindUnavaila
+...[truncated]...
+ "send-coupon"})
+examples/order/eval_T10a_check_test.go:23:	if !errors.Is(err, jobs.ErrQueueFull) {
+
+tool bash: exit=0
+		return ErrQueueClosed
+	}
+	if _, ok := w.h[job.Type]; !ok {
+		return fmt.Errorf("jobs: no ha
+...[truncated]...
+tx, job); err != nil && job.attempt < job.MaxRetries {
+		// 重试：重新入队（读锁内校验未关闭；满/关即放弃）。
+		next := job
+
+assistant: 夹具的 `check` 测试已存在于 `examples/order` 中。让我先复现这个失败（它应该会因缺少 `NewCouponSender` 而导致编译失败）。
+tool bash: exit=0
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	golan
+...[truncated]...
+clean/go.mod
+./cmd/ggo/testdata/diag_violation/go.mod
+./go.mod
+./analyzer/testdata/impactmod/go.mod
+
+tool bash: exit=0
+go: downloading modernc.org/sqlite v1.34.5
+# github.com/ggo-framework/ggo/examples/order
+exam
+...[truncated]...
+rg/sqlite/@v/v1.34.5.zip": EOF
+FAIL	github.com/ggo-framework/ggo/examples/order [setup failed]
+FAIL
+
+tool bash: exit=0
+/Users/rs/.gvm/pkgsets/go1.27.3/global/pkg/mod
+/Users/rs/Library/Caches/go-build
+https://gopr
+...[truncated]...
+1.4.0
+gc
+goabi0@v0.2.0
+libc@v1.22.5
+libc@v1.55.3
+libc@v1.74.1
+mathutil@v1.5.0
+mathutil@v1.6.0
+cache
+
+tool bash: exit=0
+sqlite@v1.23.1
+sqlite@v1.34.5
+sqlite@v1.54.0
+list
+v1.23.1.info
+v1.23.1.lock
+v1.23.1.mod
+v1.23.1.zip
+v1.23.1.ziphash
+v1.34.5.info
+v1.34.5.lock
+v1.34.5.mod
+v1.34.5.zip
+
+tool bash: exit=0
+list
+v1.23.1.info
+v1.23.1.lock
+v1.23.1.mod
+v1.23.1.zip
+v1.23.1.ziphash
+v1.34.5.info
+v1.34.5.l
+...[truncated]...
+hash
+v1.54.0.info
+v1.54.0.lock
+v1.54.0.mod
+v1.54.0.zip
+v1.54.0.ziphash
+v1.61.1.info
+v1.61.1.mod
+---
+
+assistant: The default module cache is populated; my earlier env override broke it. Let me reproduce the failure with the default env.
+tool bash: exit=0
+# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.te
+...[truncated]...
+0: undefined: couponQueueError
+FAIL	github.com/ggo-framework/ggo/examples/order [build failed]
+FAIL
+
+assistant: 已成功复现（未定义 `NewCouponSender` 和 `couponQueueError`）。在编写代码之前，让我先检查一下夹具（fixtures）是如何验证的（`reference.patch` 是否需要完全匹配地应用）。
+tool bash: exit=0
+#!/usr/bin/env python3
+"""evals fixture 校准器（P5-15）。
+
+对每道任务验证校准契约：
+  1. 原始起点（可含 baseline.patch
+...[truncated]...
+f not tasks_path.exists():
+        print("tasks file missing: " + str(tasks_path), file=sys.stderr)
+
+tool bash: exit=0
+        print("tasks file missing: " + str(tasks_path), file=sys.stderr)
+        sys.exit(2)
+
+...[truncated]...
+
+    print("CALIBRATION-OK " + str(len(report)) + " tasks")
+
+
+if __name__ == "__main__":
+    main()

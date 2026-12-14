@@ -1,0 +1,310 @@
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-8rj3we01/work/cmd/ggo/testdata/dia
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-8rj3we01/work/cmd/ggo/export_cmd_t
+...[truncated]...
+o
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-8rj3we01/work/examples/order/module.go
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+package core
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"runtime/deb
+...[truncated]...
+Sprintf("%+v", ge.Cause))
+	}
+	log.Log(r.Context(), ge.Kind.logLevel(), "request error", attrs...)
+}
+
+tool bash: exit=0
+total 144
+drwxr-xr-x@ 14 rs  staff    448 Dec 14 12:22 .
+drwxr-xr-x@  7 rs  staff    224 Dec 
+...[truncated]...
+ 3761 Dec 13 20:03 service.go
+-rw-r--r--@  1 rs  staff   4377 Dec 13 20:06 state_invariants_test.go
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+func TestEvalT0
+...[truncated]...
+eID2 == traceID {
+		t.Fatalf("trace ids must differ per request: %q vs %q", traceID, traceID2)
+	}
+}
+
+tool bash: exit=0
+// examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务
+...[truncated]...
+error", "err", err)
+		os.Exit(1)
+	}
+}
+=== testkit ===
+assert.go
+clock.go
+testkit.go
+testkit_test.go
+
+tool bash: exit=0
+go: downloading modernc.org/sqlite v1.34.5
+go: downloading modernc.org/libc v1.55.3
+go: downl
+...[truncated]...
+status=201 bytes=87 duration_ms=0
+FAIL
+FAIL	github.com/ggo-framework/ggo/examples/order	0.758s
+FAIL
+
+tool bash: exit=0
+package core
+
+import (
+	"fmt"
+	"net/http"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+)
+
+// AuthP
+...[truncated]...
+r 是 EndpointOption 的内部应用接口。
+type routeApplier func(*endpoint) error
+
+// EndpointOption 是泛型端点的注册期选项。
+
+tool bash: exit=0
+// Package testkit 提供 gGo 框架的零端口内存级端到端测试底座
+// （docs/harness-and-boundaries.md §2、docs/design/
+...[truncated]...
+newRequest(a *TestApp, method, path string) *RequestBuilder {
+	return &RequestBuilder{
+		a:      a,
+
+tool bash: exit=0
+71:	mws    []Middleware // 组中间件（在 dispatch 外层执行）
+72:	serve  http.Handler // 注册期预构建的最终处理器：disp
+...[truncated]...
+dleware) *Router {
+93:	g.groupMws = append(g.groupMws, append(slices.Clone(r.groupMws), mws...)...)
+
+tool bash: exit=0
+45:	userMws         []Middleware
+153:// WithMiddleware 追加全局中间件（在内置 Recover/RequestID/MaxBody/
+...[truncated]...
+2:		AccessLogMiddleware(a.logger),
+544:	return chainMiddleware(a.mux, append(global, a.userMws...))
+
+tool bash: exit=0
+core/context.go:75:// TraceID 返回当前 OTel TraceID（从 W3C traceparent 解析，若有）。
+core/context.go:76:
+...[truncated]...
+tempty"`
+core/middleware.go:31:			id := newRequestID()
+core/middleware.go:184:		TraceID:   traceID,
+
+tool bash: exit=0
+core/middleware.go:83:// 热路径纪律：statusWriter 池化 + slog.LogAttrs（typed attrs 免接口装箱）。
+core/middl
+...[truncated]...
+xt(), slog.LevelInfo, "request",
+---
+core/bench_test.go:26:	Trace string `bind:"header:X-Trace-Id"`
+
+tool bash: exit=0
+	contextPool.Put(c)
+}
+
+func bindContext(c *Context, w http.ResponseWriter, r *http.Request) {
+...[truncated]...
+testkit: NewApp: %v", err)
+138:	// 曾经的实现用 5s WithTimeout + defer cancel，NewAppWithOptions 一返回就把 ctx
+
+tool bash: exit=0
+var statusWriterPool = sync.Pool{New: func() any { return new(statusWriter) }}
+
+// AccessLogM
+...[truncated]...
+*statusWriter) WriteHeader(code int) {
+	if !w.committed {
+		w.status = code
+		w.committed = true
+	}
+
+tool bash: exit=0
+examples/order/contract_parity_test.go:121:		core.WithModules(NewOrderModule(NewOrderService(
+...[truncated]...
+rService(repo))),
+examples/order/module.go:15:func NewOrderModule(svc *OrderService) *OrderModule {
+
+tool bash: exit=0
+// 订单垂直切片测试（docs/roadmap.md Phase 1 DoD：单元 + 权限边界 + 并发竞态）。
+// HTTP 层测试统一走 testkit（docs/design
+...[truncated]...
+
+				r.AssertStatus(c.want)
+				if c.want == 201 {
+					r.AssertJSONPath("status", "pending")
+				}
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+func TestEvalT0
+...[truncated]...
+.py（新增文件；六个冻结脚本的 SHA256 不变）。
+- 校准与自测不消耗模型：verify_fixtures.py 与 summarize_test.py 均为纯离线（合成样本仅写临时目录）。
+
+tool bash: exit=128
+fatal: not a git repository (or any of the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+== evals/tasks.json
+{
+ "id": "T07",
+ "category": "observability",
+ "title": "接入结构化日志与指标",
+ "p
+...[truncated]...
+test -race -count=1 ./examples/order -run ^TestEvalT07bMetricsCounter$"
+ ],
+ "cap_tokens": 250000
+}
+
+tool bash: exit=0
+
+func (h *memoryLogHandler) snapshot() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := m
+...[truncated]...
+求头。
+func (r *RequestBuilder) Header(k, v string) *RequestBuilder {
+	r.header.Set(k, v)
+	return r
+}
+
+
+tool bash: exit=0
+kit/obs/admin.go:30:	// Logger 记录管理面启动/探针失败；nil 用 slog.Default()。
+kit/obs/admin.go:61:		logger = slog.Default()
+
+tool bash: exit=0
+---
+	b.WriteString(r.Time.Format("15:04:05.000"))
+	b.WriteByte(' ')
+	b.WriteString(r.Level.St
+...[truncated]...
+ns 一返回就把 ctx
+	// 取消——任何长期持有该 ctx 的模块（如 kit/jobs.Worker 的工作循环）会在测试
+	// 里静默死亡：队列可入队、无人消费、OnStop 还报成功。
+
+tool bash: exit=0
+testkit/assert.go:40:// AssertStatus 断言状态码；命中已注册端点时同步校验元数据 SuccessStatus 契约漂移。
+testkit/assert
+...[truncated]...
+r(),
+testkit/testkit_test.go:174:		status: res2.Status(), body: res2.Body(), header: res2.Header(),
+
+tool bash: exit=0
+core/app.go:288:func (a *App) newRouter() *Router { return &Router{app: a} }
+core/app.go:412:
+...[truncated]...
+emRoutes() {
+core/health.go:78:func (a *App) handleReadyz(w http.ResponseWriter, r *http.Request) {
+
+tool bash: exit=0
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/
+...[truncated]...
+（结构化日志是硬性要求）。
+func WithLogger(l *slog.Logger) Option {
+	return func(a *App) error {
+		if l == nil {
+
+tool bash: exit=0
+		return
+	}
+	a := r.app
+	if m, ok := a.routes[tmpl]; ok {
+		if _, dup := m[method]; dup {
+			
+...[truncated]...
+sion %q", perm),
+							http.StatusForbidden, c.requestID, c.traceID, false, a.logger)
+						return
+
+tool bash: exit=0
+evals/fixtures/T07:
+reference.patch
+testdata
+
+evals/fixtures/T07/testdata:
+eval_T07_check_tes
+...[truncated]...
+es/T09b/reference.patch
+./evals/fixtures/T10b/reference.patch
+./evals/fixtures/T07a/reference.patch
+
+tool bash: exit=0
+examples/order/module.go:23:	v1 := r.Group("/v1")
+examples/migration/migration.go:114:	v1 := 
+...[truncated]...
+thGroup(name)}
+core/router.go:91:func (r *Router) Group(prefix string, mws ...Middleware) *Router {

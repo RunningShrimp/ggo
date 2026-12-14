@@ -68,7 +68,7 @@ def load_env(path):
     return env
 
 
-def api_call(system, messages, retries=(5, 15, 30)):
+def api_call(system, messages, retries=(5, 15, 30, 60, 120, 240)):
     if API["provider"] == "openai":
         return api_call_openai(system, messages, retries)
     url = API["base"].rstrip("/") + "/v1/messages"
@@ -153,7 +153,7 @@ def oai_tools():
     ]
 
 
-def api_call_openai(system, messages, retries=(5, 15, 30)):
+def api_call_openai(system, messages, retries=(5, 15, 30, 60, 120, 240)):
     url = API["base"].rstrip("/") + "/chat/completions"
     body = {"model": API["model"], "max_tokens": 16000, "messages": oai_messages(system, messages), "tools": oai_tools()}
     if API["thinking"]:
@@ -402,7 +402,10 @@ def changed_lines(ref, work):
     for line in p.stdout.splitlines():
         if line.startswith("+++"):
             cur = line.split("\t")[0][4:]
-            skip_file = "/testdata/" in cur or cur.endswith("/testdata")
+            skip_file = (
+                "/testdata/" in cur or cur.endswith("/testdata")
+                or "/.gocache/" in cur or "/.gomodcache/" in cur
+            )
             continue
         if line.startswith("---"):
             continue

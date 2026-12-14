@@ -1,0 +1,316 @@
+tool bash: exit=0
+./cmd/ggo/diagnostic_contract_test.go
+./cmd/ggo/docs.go
+./cmd/ggo/export_cmd_test.go
+./cmd/gg
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+examples:
+apimigration
+migration
+order
+orderkit
+ruoyi
+
+examples/apimigration:
+api_migration_t
+...[truncated]...
+fig.js
+
+examples/ruoyi/ui/bin:
+build.bat
+package.bat
+run-web.bat
+
+examples/ruoyi/ui/build:
+index.js
+
+tool read_file: package resilience
+
+import (
+	"container/list"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/ggo-
+...[truncated]...
+测试用）。
+func (rl *rateLimiter) Len() int {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	return rl.lru.Len()
+}
+
+tool read_file: package resilience
+
+import (
+	"time"
+)
+
+// BreakerOption 定制 BreakerConfig。
+type BreakerOption func(*
+...[truncated]...
+hIsFailure(f func(error) bool) BreakerOption {
+	return func(c *BreakerConfig) { c.IsFailure = f }
+}
+
+tool read_file: // 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层：
+// 端点
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool read_file: // examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务；
+// 演示
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool read_file: package main
+
+import (
+	"testing"
+	"time"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+func TestEvalT
+...[truncated]...
+ /v1/orders 不在限流范围。
+	app.Get("/v1/orders").AsUser("alice", "order:create").Do().AssertStatus(200)
+}
+
+tool bash: exit=0
+examples/orderkit/main.go:2:// kit/jobs → kit/resilience → core.App 全链路装配（docs/roadmap.md Pha
+...[truncated]...
+ence.WithName("b")); return err }, `resilience: breaker "b" FailureThreshold must be >= 1, got 0`},
+
+tool read_file: // 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+package 
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool read_file: // 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+// 权限策略在 
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool bash: exit=128
+---
+
+tool bash: exit=0
+# github.com/ggo-framework/ggo/examples/order
+# [github.com/ggo-framework/ggo/examples/order]
+vet: examples/order/eval_T06_check_test.go:11:75: undefined: WithCreateRateLimiter
+
+tool read_file: // Command orderkit 是生产级组装示例：kit/config → kit/obs → kit/auth →
+// kit/jobs → kit/resilience → core.A
+...[truncated]...
+
+
+func fatal(f string, a ...any) {
+	fmt.Fprintf(os.Stderr, "orderkit: "+f+"\n", a...)
+	os.Exit(2)
+}
+
+tool bash: exit=0
+testkit/assert.go:15:type ResponseAssertion struct {
+testkit/assert.go:26:type testingTB inte
+...[truncated]...
+/testkit_test.go:84:type fakeTB struct {
+testkit/testkit_test.go:287:type ctxCaptureModule struct {
+
+tool read_file: package core
+
+import (
+	"fmt"
+	"net/http"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+)
+
+// AuthPolicy 是
+...[truncated]...
+if s != "" {
+			out = append(out, s)
+		}
+	}
+	if trailing {
+		out = append(out, "")
+	}
+	return out
+}
+
+tool read_file: package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	
+...[truncated]...
+l {
+			return err
+		}
+		a.securitySchemes = append(a.securitySchemes, schemes...)
+		return nil
+	}
+}
+
+tool bash: exit=0
+docs/agent-queue.md:351:- 已做工作：十题全部配齐校准夹具（原始缺陷起点 + 参考补丁 + 行为断言 check）；T02/T03/T06–T10 参考实现离线生
+...[truncated]...
+ures/T06/testdata/eval_T06_check_test.go
+evals/results-v2/T06-harness-on-r4.json:2:  "task": "T06",
+
+tool bash: exit=0
+# evals 冻结协议（P5-16）
+
+> 本文档冻结对照评测（evals/README.md 协议）的输入、工具与汇总口径。
+> 任何冻结件变更（tasks/夹具/校准器/汇总器/工
+...[truncated]...
+ults-v2
+run.sh
+runner.py
+summarize.py
+summarize_test.py
+tasks.json
+tasks_v2.json
+verify_fixtures.py
+
+tool bash: exit=0
+diff --git a/examples/order/module.go b/examples/order/module.go
+index da41215..b9f6406 10064
+...[truncated]...
+v1/orders" {
++				lim(next).ServeHTTP(w, r)
++				return
++			}
++			next.ServeHTTP(w, r)
++		})
++	}
++}
+
+tool bash: exit=0
+{
+  "id": "T06",
+  "category": "resilience",
+  "title": "接入限流",
+  "prompt": "给 POST /v1/order
+...[truncated]...
+T06",
+  "checks": [
+    "go test -race -count=1 ./examples/order -run ^TestEvalT06RateLimit$"
+  ]
+}
+
+tool bash: exit=0
+breaker.go
+maxinflight.go
+options.go
+ratelimit.go
+resilience_test.go
+retry.go
+13:func TestMax
+...[truncated]...
+tCircuitBreakerTransitions(t *testing.T) {
+191:func TestRetryBackoffAndCancellation(t *testing.T) {
+
+tool bash: exit=1
+
+tool bash: exit=0
+
+	if _, err := MaxInFlight(0, time.Second); err == nil {
+		t.Fatal("limit=0 should fail const
+...[truncated]...
+eaker(
+		WithName("downstream"),
+		WithFailureThreshold(2),
+		WithOpenTimeout(30*time.Millisecond),
+
+assistant: Now let me look at the testkit and existing order tests to match conventions:
+tool bash: exit=0
+
+func (h *memoryLogHandler) snapshot() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := m
+...[truncated]...
+newRequest(a *TestApp, method, path string) *RequestBuilder {
+	return &RequestBuilder{
+		a:      a,
+
+tool bash: exit=0
+// 订单垂直切片测试（docs/roadmap.md Phase 1 DoD：单元 + 权限边界 + 并发竞态）。
+// HTTP 层测试统一走 testkit（docs/design
+...[truncated]...
+"ORDER_NOT_OWNED")
+58:		AssertStatus(200)
+62:		AssertStatus(404).AssertErrorCode("ORDER_NOT_FOUND")
+
+tool bash: exit=0
+package testkit
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.c
+...[truncated]...
+r != nil {
+		r.a.Fatalf("Decode: body is not valid JSON: %v; body: %.512s", err, r.body)
+		return r
+
+tool bash: exit=0
+---
+testkit/assert.go:32:func (r *ResponseAssertion) Status() int { return r.status }
+testkit
+...[truncated]...
+t() (core.EndpointMeta, bool) {
+testkit/assert.go:264:func (r *ResponseAssertion) String() string {

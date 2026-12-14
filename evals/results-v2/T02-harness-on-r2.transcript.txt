@@ -1,0 +1,160 @@
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-84uu1kky/work/cmd/ggo/testdata/diag
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-84uu1kky/work/cmd/ggo/export_cmd_te
+...[truncated]...
+ders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-84uu1kky/work/examples/migration/legacy/legacy.go
+
+tool bash: exit=0
+authorization_matrix_test.go
+contract.go
+contract_parity_test.go
+distributed_boundary_test.go
+...[truncated]...
+u1kky/work/examples/order/order_test.go:89:		ta.Post("/v1/orders").AsUser("alice", "order:create").
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-84uu1kky/work/examples/order/eval_T
+...[truncated]...
+order/eval_T02_check_test.go:35:		t.Fatalf("offset beyond end must be empty, got %+v", page2.Items)
+
+tool read_file: package main
+
+import (
+	"testing"
+)
+
+func TestEvalT02Pagination(t *testing.T) {
+	_, app := matrixApp
+...[truncated]...
+if len(page2.Items) != 0 {
+		t.Fatalf("offset beyond end must be empty, got %+v", page2.Items)
+	}
+}
+
+tool read_file: // 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层：
+// 端点
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool read_file: // 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+// 权限策略在 
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool read_file: // 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+package 
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool bash: exit=0
+15:	required         bool
+18:	gt, gte, lt, lte *float64
+24:// parseValidateRules 解析 "required
+...[truncated]...
+l { return true } // 嵌套 struct 无 required 语义
+281:// 仅用于 required 的 len 判断，避免热路径上的 reflect.NewAt 分配。
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-84uu1kky/work/testkit/assert.go:57:
+...[truncated]...
+y7bjc0000gn/T/eval-T02-84uu1kky/work/testkit/testkit_test.go:176:	ra2.AssertErrorCode("DECLARED_X")
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-84uu1kky/work/core/binder.go:45:	de
+...[truncated]...
+val-T02-84uu1kky/work/examples/order/contract.go:64:	ID string `bind:"path:id" validate:"required"`
+
+tool read_file: package testkit
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/ggo-
+...[truncated]...
+sponseAssertion) String() string {
+	return fmt.Sprintf("status=%d body=%.256s", r.status, r.body)
+}
+
+tool bash: exit=0
+---
+examples/order/authorization_matrix_test.go:13:func matrixApp(t *testing.T) (*OrderRepo, 
+...[truncated]...
+合法分页：matrixApp 已种一笔 ord-000001。
+examples/order/failure_replay_test.go:88:		repo, ta := matrixApp(t)
+
+tool read_file: package core
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/textproto"
+	"net/u
+...[truncated]...
+(f.Tag.Get("json"), ",")[0]
+			if j != "" && j != "-" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+tool read_file: package core
+
+import (
+	"fmt"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unsafe"
+)
+
+// val
+...[truncated]...
+	if v == float64(int64(v)) {
+		return fmt.Sprintf("%d", int64(v))
+	}
+	return fmt.Sprintf("%g", v)
+}

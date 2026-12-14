@@ -1,0 +1,33 @@
+{
+  "task": "T01",
+  "group": "harness-off",
+  "round": 2,
+  "tier": "S",
+  "cap_tokens": 120000,
+  "capped": true,
+  "pass": false,
+  "tokens": 133636,
+  "seconds": 145.6,
+  "verify_tax": 0.0,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 0,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [],
+  "steps": 12,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": false,
+      "fail_tail": "{\"time\":\"2026-12-14T10:31:17.208447+08:00\",\"level\":\"INFO\",\"msg\":\"module routes\",\"module\":\"order\"}\n{\"time\":\"2026-12-14T10:31:17.208951+08:00\",\"level\":\"INFO\",\"msg\":\"request\",\"request_id\":\"req_74b90614ad7ffc14a4993184\",\"method\":\"GET\",\"path\":\"/docs/openapi.json\",\"status\":200,\"bytes\":3041,\"duration_ms\":0}\n{\"time\":\"2026-12-14T10:31:17.209968+08:00\",\"level\":\"INFO\",\"msg\":\"request error\",\"request_id\":\"req_78819aec94540d564f90d245\",\"method\":\"GET\",\"path\":\"/v1/orders\",\"status\":401,\"code\":\"UNAUTHENTICATED\",\"error\":\"UNAUTHENTICATED: missing X-Demo-User header\"}\n{\"time\":\"2026-12-14T10:31:17.20999+08:00\",\"level\":\"INFO\",\"msg\":\"request\",\"request_id\":\"req_78819aec94540d564f90d245\",\"method\":\"GET\",\"path\":\"/v1/orders\",\"status\":401,\"bytes\":120,\"duration_ms\":0}\n{\"\n...[truncated]...\nod\":\"GET\",\"path\":\"/docs/openapi.json\",\"status\":503,\"bytes\":190,\"duration_ms\":0}\n--- FAIL: TestEvalT01Stats (0.00s)\n    assert.go:43: AssertStatus GET /v1/stats: got 404 want 200, body: {\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"no route for GET /v1/stats\",\"request_id\":\"req_12db4f1690f286ade8b65ccd\"}}\n    testkit.go:166: testkit: captured structured logs:\n          10:31:17.271 INFO module routes module=order\n          10:31:17.272 INFO request request_id=req_73126146d020eccbb4dfc08f method=POST path=/v1/orders status=201 bytes=87 duration_ms=0\n          10:31:17.272 INFO request request_id=req_12db4f1690f286ade8b65ccd method=GET path=/v1/stats status=404 bytes=114 duration_ms=0\nFAIL\nFAIL\tgithub.com/ggo-framework/ggo/examples/order\t0.602s\nFAIL\n"
+    },
+    {
+      "command": "go run ./cmd/ggo check --mode=audit --format=json",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

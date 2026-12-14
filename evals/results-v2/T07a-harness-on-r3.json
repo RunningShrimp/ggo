@@ -1,0 +1,33 @@
+{
+  "task": "T07a",
+  "group": "harness-on",
+  "round": 3,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": false,
+  "tokens": 276333,
+  "seconds": 267.6,
+  "verify_tax": 0.0667,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 0,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "cd /var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T07a-lu8axxbd/work && export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomodcache\" GOSUMDB=off GOFLAGS=-mod=mod && go test -race -count=1 ./examples/order -run '^TestEvalT07aTraceMiddleware$' 2>&1 | tail -15",
+      "passed": true
+    }
+  ],
+  "steps": 15,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": false,
+      "fail_tail": "{\"time\":\"2026-12-14T12:26:18.962295+08:00\",\"level\":\"INFO\",\"msg\":\"module routes\",\"module\":\"order\"}\n{\"time\":\"2026-12-14T12:26:18.963156+08:00\",\"level\":\"INFO\",\"msg\":\"request\",\"request_id\":\"req_f572e3d7cca533468233fbf9\",\"method\":\"GET\",\"path\":\"/docs/openapi.json\",\"status\":200,\"bytes\":3041,\"duration_ms\":0}\n{\"time\":\"2026-12-14T12:26:18.964227+08:00\",\"level\":\"INFO\",\"msg\":\"request error\",\"request_id\":\"req_116af3a7a2809351be455fd6\",\"method\":\"GET\",\"path\":\"/v1/orders\",\"status\":401,\"code\":\"UNAUTHENTICATED\",\"error\":\"UNAUTHENTICATED: missing X-Demo-User header\"}\n{\"time\":\"2026-12-14T12:26:18.964249+08:00\",\"level\":\"INFO\",\"msg\":\"request\",\"request_id\":\"req_116af3a7a2809351be455fd6\",\"method\":\"GET\",\"path\":\"/v1/orders\",\"status\":401,\"bytes\":120,\"duration_ms\":0}\n{\n...[truncated]...\n\":\"openapi: protected endpoint POST /v1/orders has no declared security scheme (declare via core.WithSecuritySchemes)\"}\n{\"time\":\"2026-12-14T12:26:18.964835+08:00\",\"level\":\"INFO\",\"msg\":\"request\",\"request_id\":\"req_d9f9a6aa88300db53f4b1bf1\",\"method\":\"GET\",\"path\":\"/docs/openapi.json\",\"status\":503,\"bytes\":190,\"duration_ms\":0}\n--- FAIL: TestEvalT07aTraceMiddleware (0.00s)\n    eval_T07a_check_test.go:18: missing X-Trace-Id response header\n    testkit.go:166: testkit: captured structured logs:\n          12:26:19.025 INFO module routes module=order\n          12:26:19.025 INFO request request_id=req_29a14888b304a8555a004e2d method=POST path=/v1/orders status=201 bytes=87 duration_ms=0\nFAIL\nFAIL\tgithub.com/ggo-framework/ggo/examples/order\t0.548s\nFAIL\n"
+    }
+  ],
+  "agent_error": null
+}

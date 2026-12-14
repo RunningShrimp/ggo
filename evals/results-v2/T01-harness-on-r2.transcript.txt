@@ -1,0 +1,189 @@
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T01-_1n_pf6p/work/examples/order/failur
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+total 0
+drwxr-xr-x@  7 rs  staff  224 Dec 13 23:22 .
+drwxr-xr-x@ 28 rs  staff  896 Dec 14 09:
+...[truncated]...
+rwxr-xr-x@  5 rs  staff  160 Dec 13 23:07 orderkit
+drwxr-xr-x@ 17 rs  staff  544 Dec 14 09:45 ruoyi
+
+tool bash: exit=0
+     139 authorization_matrix_test.go
+      70 contract.go
+     161 contract_parity_test.go
+ 
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+// 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+//
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool bash: exit=0
+// 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+p
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+// TestEvalT01S
+...[truncated]...
+ay").AsUser("alice", "order:pay").Do().
+		AssertStatus(409).AssertErrorCode("ORDER_STATE_INVALID")
+
+
+tool bash: exit=0
+// R1 四身份五操作权限矩阵（docs/roadmap-phase-5.md R1）。
+// 每格使用独立应用：先由 Alice 种一笔待支付订单，再以该格身份访问对应路由。
+// 
+...[truncated]...
+dy.Bytes(), &doc); err != nil {
+			t.Fatalf("openapi not json: %v", err)
+		}
+	}
+	return rec, doc
+}
+
+
+tool bash: exit=0
+// examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务
+...[truncated]...
+n true
+}
+
+func (r *OrderRepo) Len() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.byID)
+}
+
+tool bash: exit=0
+--- tests:
+examples/order/eval_T01_check_test.go:9:// TestEvalT01Stats 冻结 T01 行为断言：GET /v1/st
+...[truncated]...
+non-empty security)")
+examples/ruoyi/tx_panic_test.go:54:	if n := bundle.DB.Stats().InUse; n != 0 {
+
+tool bash: exit=0
+docs/ecosystem-reuse.md:73:[修复前实测] 仓外独立的 `TestPanicCleanup` 连续三轮都失败。事务内写入后 panic，外层恢复时 ctx 仍有
+...[truncated]...
+cs/acceptance/04-business-correctness.md:23:- 事务测试直接断言连接归还（db.Stats().InUse==0）与真实库行数（不复用内存桩的测试路径）。
+
+assistant: 该仓库中已经包含一个失败的冻结测试 (`eval_T01_check_test.go`)。让我通过运行它来重现该失败。
+tool bash: exit=0
+go: downloading modernc.org/sqlite v1.34.5
+# github.com/ggo-framework/ggo/examples/order
+exam
+...[truncated]...
+rg/sqlite/@v/v1.34.5.zip": EOF
+FAIL	github.com/ggo-framework/ggo/examples/order [setup failed]
+FAIL
+
+tool bash: exit=0
+				req 
+			r 
+			resp 
+			ta.Get("/v1/orders/"+id).AsUser("alice", statePerms...).Do().
+			t
+...[truncated]...
+AsUser("alice").Do().AssertStatus(403)
+	ta.Post("/v1/orders/ord-000001/pay").AsUser("alice", "order
+
+tool bash: exit=0
+/Users/rs/.gvm/pkgsets/go1.27.3/global/pkg/mod
+/Users/rs/Library/Caches/go-build
+https://gopr
+...[truncated]...
+3 // indirect
+21:	modernc.org/mathutil v1.6.0 // indirect
+22:	modernc.org/memory v1.8.0 // indirect
+
+tool bash: exit=0
+cc
+ccgo
+fileutil@v1.4.0
+gc
+goabi0@v0.2.0
+libc@v1.22.5
+libc@v1.55.3
+libc@v1.74.1
+mathutil@v1.5
+...[truncated]...
+23.1.lock
+v1.23.1.mod
+v1.23.1.zip
+v1.23.1.ziphash
+v1.34.5.info
+v1.34.5.lock
+v1.34.5.mod
+v1.34.5.zip
+
+tool bash: exit=0
+--- FAIL: TestEvalT01Stats (0.00s)
+    assert.go:43: AssertStatus GET /v1/stats: got 404 want
+...[truncated]...
+tatus=404 bytes=114 duration_ms=0
+FAIL
+FAIL	github.com/ggo-framework/ggo/examples/order	0.132s
+FAIL
+
+assistant: 已成功复现（404，路由缺失）。现在让我检查其余的测试文件以及核心的 `Empty`/`OpenAPI` 处理，以确保新端点的一致性。
+tool bash: exit=0
+
+func TestContractParity(t *testing.T) {
+	app, err := buildApp()
+	if err != nil {
+		t.Fatalf(
+...[truncated]...
+napi missing paths")
+contract_parity_test.go:82:		pathItem, ok := paths[m.Pattern].(map[string]any)
+
+tool bash: exit=0
+core/app.go:300:	plan.respEmpty = respT == reflect.TypeFor[Empty]()
+core/app.go:315:		if !pla
+...[truncated]...
+pty[T any](v []T) []T {
+examples/ruoyi/frontend.go:523:	return dataR(rowsOrEmpty(list)), rows.Err()

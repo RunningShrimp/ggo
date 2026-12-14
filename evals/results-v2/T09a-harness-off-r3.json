@@ -1,0 +1,65 @@
+{
+  "task": "T09a",
+  "group": "harness-off",
+  "round": 3,
+  "tier": "M",
+  "cap_tokens": 250000,
+  "capped": true,
+  "pass": true,
+  "tokens": 260016,
+  "seconds": 281.7,
+  "verify_tax": 0.3,
+  "rework": true,
+  "violations": 0,
+  "changed_lines": 70,
+  "model": "GLM-5.3-flash",
+  "runner": "openai-loop-v1",
+  "gate_results": [
+    {
+      "command": "go build ./... 2>&1 | head; echo \"build done\"; go vet ./examples/order 2>&1 | head -20",
+      "passed": true
+    },
+    {
+      "command": "gofmt -l examples/order; go vet ./examples/order && echo \"VET-OK\"",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./examples/order -run 'TestEvalT09' -v 2>&1 | tail -20",
+      "passed": true
+    },
+    {
+      "command": "cp evals/fixtures/T09b/testdata/eval_T09b_check_test.go examples/order/ && go test -race -count=1 ./examples/order -run 'TestEvalT09bPanicRollback' -v 2>&1 | tail -6; rc=$?; rm -f examples/order/eval_T09b_check_test.go; echo \"T09B-RC=$rc (test file removed)\"; ls examples/order",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./examples/order/... 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "go vet ./... 2>&1 | tail -5; echo \"VET-EXIT=$?\"; test -z \"$(gofmt -l . | grep -v -e testdata -e '.gomodcache')\" && echo \"FMT-OK\"",
+      "passed": true
+    },
+    {
+      "command": "go run ./cmd/ggo check --mode=audit --format=json 2>&1 | tail -5",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./... 2>&1 | grep -v \"^ok\" | head -20; echo \"---\"; go test -race -count=1 ./... 2>&1 | grep -c \"^ok\"",
+      "passed": true
+    },
+    {
+      "command": "go test -race -count=1 ./examples/order -run '^TestEvalT09aTxRollback$' -v 2>&1 | tail -5; echo \"===\"; go build ./... && echo \"BUILD-OK\"",
+      "passed": true
+    }
+  ],
+  "steps": 20,
+  "finished": false,
+  "verify_results": [
+    {
+      "command": "go test -race ./examples/order",
+      "passed": true,
+      "fail_tail": ""
+    }
+  ],
+  "agent_error": null
+}

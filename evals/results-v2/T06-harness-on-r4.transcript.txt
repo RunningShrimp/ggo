@@ -1,0 +1,282 @@
+tool bash: exit=0
+./cmd/ggo/diagnostic_contract_test.go
+./cmd/ggo/docs.go
+./cmd/ggo/export_cmd_test.go
+./cmd/gg
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+breaker.go
+maxinflight.go
+options.go
+ratelimit.go
+resilience_test.go
+retry.go
+---
+package res
+...[truncated]...
+f limit < 1 {
+		return nil, fmt.Errorf("resilience: MaxInFlight limit must be >= 1, got %d", limit)
+
+tool bash: exit=0
+package resilience
+
+import (
+	"container/list"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.c
+...[truncated]...
+测试用）。
+func (rl *rateLimiter) Len() int {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	return rl.lru.Len()
+}
+
+tool bash: exit=0
+package resilience
+
+import (
+	"time"
+)
+
+// BreakerOption 定制 BreakerConfig。
+type BreakerOption
+...[truncated]...
+ {
+	return func(c *BreakerConfig) { c.IsFailure = f }
+}
+apimigration
+migration
+order
+orderkit
+ruoyi
+
+tool bash: exit=0
+	// KeyLimit 是每个 Key 的桶规格。
+	KeyLimit BucketSpec
+	// MaxKeys 限制活跃 Key 数（有界 LRU，默认 100000，超出逐出最
+...[truncated]...
+g
+	global *tokenBucket
+
+	mu   sync.Mutex
+	lru  *list.List               // 前端 = 最近使用；元素值为 *keyEntry
+
+tool bash: exit=0
+examples/order/failure_replay_test.go:89:		ta.Post("/v1/orders/ord-000001/pay").AsUser("alice
+...[truncated]...
+ice.go
+state_invariants_test.go
+
+examples/orderkit:
+exposure_test.go
+failure_replay_test.go
+main.go
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+	"time"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+func Te
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+
+tool bash: exit=0
+# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.te
+...[truncated]...
+efined: orderCreateRateLimiter
+FAIL	github.com/ggo-framework/ggo/examples/order [build failed]
+FAIL
+
+tool bash: exit=0
+117:// routeApplier 是 EndpointOption 的内部应用接口。
+120:// EndpointOption 是泛型端点的注册期选项。
+121:type End
+...[truncated]...
+nc Delete[Req, Resp any](r *Router, pattern string, h Handler[Req, Resp], opts ...EndpointOption) {
+
+tool bash: exit=0
+fatal: not a git repository (or any of the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+package core
+
+import (
+	"fmt"
+	"net/http"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+)
+
+// AuthP
+...[truncated]...
+if s != "" {
+			out = append(out, s)
+		}
+	}
+	if trailing {
+		out = append(out, "")
+	}
+	return out
+}
+
+tool bash: exit=0
+		return normalizePatternPath(path)
+	}
+	if path == "" || path == "/" {
+		return normalizePatt
+...[truncated]...
+p any] func(c *Context, req *Req) (*Resp, error)
+
+// Empty 表示无请求体/无响应体的占位类型；Resp 为 Empty 时默认返回 204。
+
+tool bash: exit=0
+// testing 框架帧一律跳过。
+func callerLocation() (string, int) {
+	pcs := make([]uintptr, 10)
+	n := r
+...[truncated]...
+if s != "" {
+			out = append(out, s)
+		}
+	}
+	if trailing {
+		out = append(out, "")
+	}
+	return out
+}
+
+tool bash: exit=0
+27:func (p AuthPolicy) String() string {
+77:func (e *endpoint) wantsJSONBody() bool {
+91:func
+...[truncated]...
+itMethodPattern(pattern string) (method, path string) {
+315:func splitSegments(p string) []string {
+
+tool bash: exit=0
+		case strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}"):
+			continue
+		case seg != 
+...[truncated]...
+if s != "" {
+			out = append(out, s)
+		}
+	}
+	if trailing {
+		out = append(out, "")
+	}
+	return out
+}
+
+tool bash: exit=0
+core/app.go:306:// compileAndRegister 是泛型注册的统一入口：bind/validate/invoke 全部在泛型闭包内完成，
+core/app.go
+...[truncated]...
+h, pattern, h, opts)
+core/router.go:249:	compileAndRegister(r, http.MethodDelete, pattern, h, opts)
+
+tool bash: exit=0
+}
+
+// handleFunc 是类型擦除后的端点处理器：bind/validate/业务调用已在泛型闭包内完成。
+type handleFunc func(r *http.Reque
+...[truncated]...
+sion %q", perm),
+							http.StatusForbidden, c.requestID, c.traceID, false, a.logger)
+						return
+
+tool bash: exit=0
+	plan.respEmpty = respT == reflect.TypeFor[Empty]()
+	plan.reqSchema = deriveSchema(reqT, map[
+...[truncated]...
+thod, pattern string, raw http.Handler, plan *bindPlan, handle handleFunc, opts []EndpointOption) {
+
+tool bash: exit=0
+						return
+					}
+				}
+			}
+			// 直接写 Context 字段：principal 仅供业务经 c.Principal() 读取，
+			// 免
+...[truncated]...
+ge mws {
+406:	e.mws = slices.Clone(r.groupMws)
+407:	e.serve = chainMiddleware(a.dispatch(e), e.mws)
+
+tool bash: exit=0
+assert.go
+clock.go
+testkit.go
+testkit_test.go
+testkit/testkit.go:118:func NewApp(t testing.TB
+...[truncated]...
+stApp {
+testkit/testkit.go:124:func NewAppWithOptions(t testing.TB, opts ...core.Option) *TestApp {
+
+tool bash: exit=1
+
+tool bash: exit=0
+// Package testkit 提供 gGo 框架的零端口内存级端到端测试底座
+// （docs/harness-and-boundaries.md §2、docs/design/
+...[truncated]...
+:    r.a.App,
+		method: r.method,
+		path:   r.path,
+		status: rec.Code,
+		body:   rec.Body.Bytes(),
+
+tool bash: exit=0
+
+func (h *memoryLogHandler) snapshot() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := m
+...[truncated]...
+失败信息定位。
+func (r *RequestBuilder) String() string {
+	return fmt.Sprintf("%s %s", r.method, r.path)
+}

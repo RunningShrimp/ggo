@@ -1,0 +1,313 @@
+assistant: I'll start by exploring the repository structure.
+tool bash: exit=0
+./cmd/ggo/testdata/diag_clean/clean.go
+./cmd/ggo/testdata/diag_violation/sample.go
+./cmd/ggo/
+...[truncated]...
+10 rs  staff       320 Dec 14 09:44 scripts
+drwxr-xr-x@  6 rs  staff       192 Dec 13 20:55 testkit
+
+tool bash: exit=0
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	golan
+...[truncated]...
+3 // indirect
+	modernc.org/mathutil v1.6.0 // indirect
+	modernc.org/memory v1.8.0 // indirect
+)
+---
+
+tool bash: exit=0
+# gGo Framework — Agent Entrypoint
+
+> 2026-12-13 经人工裁决采用本形态（`docs/project/INSTANCE.md` 冲突记录 C
+...[truncated]...
+tor`.
+
+## 背诵测试（开工前复述）
+
+不看文件，逐条复述：命令区 6 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项待裁决。任何一条复述不出，先重读本文件再动手。
+
+tool bash: exit=0
+./cmd/ggo/export_cmd_test.go
+./cmd/ggo/mcp/contract_snapshot_test.go
+./cmd/ggo/delta_test.go
+
+...[truncated]...
+bench_test.go
+./core/schema.go
+./core/router.go
+./kit/config/config_test.go
+./kit/auth/auth_test.go
+
+tool bash: exit=0
+./cmd/ggo/export_cmd_test.go:46:			"/v1/orders":             map[string]any{"post": op(sec("d
+...[truncated]...
+ty": 2}).
+./examples/order/order_test.go:34:	ta.Post("/v1/orders").AsUser("alice", "order:create").
+
+tool bash: exit=0
+apimigration
+migration
+order
+orderkit
+ruoyi
+auth.go
+db.go
+frontend.go
+frontend_test.go
+logini
+...[truncated]...
+
+main.go
+operlog.go
+ruoyi_test.go
+schema.sql
+secret.go
+secret_test.go
+system.go
+tx_panic_test.go
+ui
+
+tool bash: exit=0
+authorization_matrix_test.go
+contract.go
+contract_parity_test.go
+distributed_boundary_test.go
+...[truncated]...
+
+     117 examples/order/service.go
+     129 examples/order/state_invariants_test.go
+    1545 total
+
+tool bash: exit=0
+examples/order/module.go:25:	core.Post(v1, "/orders", m.create,
+examples/order/module.go:31:	
+...[truncated]...
+items := make([]OrderView, 0, len(orders))
+examples/order/service.go:73:	for _, o := range orders {
+
+tool read_file: // 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层：
+// 端点
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool read_file: // 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+package 
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool read_file: // 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+// 权限策略在 
+...[truncated]...
+ired"`
+}
+
+type OrderActionResp struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+tool read_file: package main
+
+import (
+	"testing"
+)
+
+func TestEvalT02Pagination(t *testing.T) {
+	_, app := matrixApp
+...[truncated]...
+if len(page2.Items) != 0 {
+		t.Fatalf("offset beyond end must be empty, got %+v", page2.Items)
+	}
+}
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+)
+
+func TestEvalT02Pagination(t *testing.T) {
+	_, app := ma
+...[truncated]...
+{
+		t.Fatalf("offset beyond end must be empty, got %+v", page2.Items)
+	}
+}
+reference.patch
+testdata
+
+tool bash: exit=0
+--- FAIL: TestEvalT02Pagination (0.00s)
+    assert.go:43: AssertStatus GET /v1/orders?limit=0
+...[truncated]...
+status=200 bytes=99 duration_ms=0
+FAIL
+FAIL	github.com/ggo-framework/ggo/examples/order	1.498s
+FAIL
+
+tool bash: exit=0
+{"time":"2026-12-14T11:02:58.611099+08:00","level":"INFO","msg":"module routes","module":"ord
+...[truncated]...
+status=200 bytes=99 duration_ms=0
+FAIL
+FAIL	github.com/ggo-framework/ggo/examples/order	0.219s
+FAIL
+
+tool bash: exit=0
+app.go
+app_test.go
+bench_test.go
+binder.go
+binder_extra_test.go
+context.go
+context_test.go
+er
+...[truncated]...
+ontractDrift(t *testing.T) {
+testkit/testkit_test.go:152:	// 未声明码 → AssertErrorCode 必须 Fatal 报契约漂移。
+
+tool read_file: package core
+
+import (
+	"fmt"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unsafe"
+)
+
+// val
+...[truncated]...
+	if v == float64(int64(v)) {
+		return fmt.Sprintf("%d", int64(v))
+	}
+	return fmt.Sprintf("%g", v)
+}
+
+tool read_file: // Package core 提供 gGo 的微内核：应用生命周期、泛型契约路由、
+// 启动期预编译绑定/校验与结构化错误体系。本包仅依赖 Go 标准库。
+package core
+
+import
+...[truncated]...
+       `json:"trace_id,omitempty"`
+}
+
+type errorEnvelope struct {
+	Error errorWire `json:"error"`
+}
+
+tool bash: exit=0
+examples/order/eval_T02_check_test.go:10:	// limit 越界与负 offset：业务契约 422 + ORDER_PAGINATION_IN
+...[truncated]...
+les/order/eval_T02_check_test.go:16:		AssertStatus(422).AssertErrorCode("ORDER_PAGINATION_INVALID")
+
+tool bash: exit=0
+./examples/order/eval_T02_check_test.go:10:	// limit 越界与负 offset：业务契约 422 + ORDER_PAGINATION_
+...[truncated]...
+les/order/eval_T02_check_test.go:16:		AssertStatus(422).AssertErrorCode("ORDER_PAGINATION_INVALID")
+
+tool read_file: package testkit
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/ggo-
+...[truncated]...
+sponseAssertion) String() string {
+	return fmt.Sprintf("status=%d body=%.256s", r.status, r.body)
+}
+
+tool bash: exit=0
+---
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/textpro
+...[truncated]...
+fe.Pointer {
+	return unsafe.Pointer(p)
+}
+
+// compileBindPlan 解析请求结构体并产出计划；不合法声明立即报错（启动期 fail-fast）。
+
+tool bash: exit=0
+diff --git a/examples/order/contract.go b/examples/order/contract.go
+index f15f6dc..6c25682 1
+...[truncated]...
+stOrdersResp{Items: items[offset:end]}, nil
+ }
+ 
+ // Pay 与 Cancel 是互斥的状态迁移：repo 锁内裁决，冲突返回 409 语义错误。
+
+tool bash: exit=0
++	http.ResponseWriter
++	code int
++	buf  bytes.Buffer
++}
++
++func (b *bufferWriter) WriteHeader
+...[truncated]...
+stOrdersResp{Items: items[offset:end]}, nil
+ }
+ 
+ // Pay 与 Cancel 是互斥的状态迁移：repo 锁内裁决，冲突返回 409 语义错误。
+
+tool bash: exit=0
+PROTOCOL.md
+README.md
+calibration-v2.json
+fixtures
+redesign-x07-proposal.md
+results-v2
+run.sh
+...[truncated]...
+临时目录）。
+evals/fixtures/T01/:
+reference.patch
+testdata
+
+evals/fixtures/T03/:
+reference.patch
+testdata
+
+tool bash: exit=0
+T01 | 在 examples/order 模块新增 GET /v1/stats，返回订单计数聚合；需声明显式 auth 策略并通过 go test。
+T02 | 为 GET /v1/
+...[truncated]...
+事务，panic 回滚；Executor 经 sqltx 贯穿 repo。
+T10 | 支付成功后经 kit/jobs 入队 send-coupon 任务（有界队列，满则 503 背压），停机排空。
+
+tool bash: exit=0
+{"$schema": "https://ggo-framework.dev/schemas/eval-tasks-v1.json", "description": "Phase 4 量
+...[truncated]...
+ sqltx 贯穿 repo。", "verify": ["go test -race ./examples/order ./kit/data"], "fixture": "evals/fixtur

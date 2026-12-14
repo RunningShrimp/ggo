@@ -1,0 +1,323 @@
+assistant: I'll start by exploring the repository structure to understand the codebase.
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T06-nkivfiq1/work/cmd/ggo/testdata/diag
+...[truncated]...
+10 rs  staff       320 Dec 14 09:44 scripts
+drwxr-xr-x@  6 rs  staff       192 Dec 13 20:55 testkit
+
+tool bash: exit=0
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	golan
+...[truncated]...
+/analyzer
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T06-nkivfiq1/work/analyzer/testdata
+
+tool bash: exit=0
+total 0
+drwxr-xr-x@  8 rs  staff  256 Dec  9 01:06 .
+drwxr-xr-x@ 28 rs  staff  896 Dec 14 09:
+...[truncated]...
+rs  staff  7582 Dec 13 20:43 resilience_test.go
+-rw-------@ 1 rs  staff  2329 Dec  9 00:54 retry.go
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T06-nkivfiq1/work/examples/order:
+total
+...[truncated]...
+ders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T06-nkivfiq1/work/examples/migration/legacy/legacy.go
+
+tool read_file: package resilience
+
+import (
+	"container/list"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/ggo-
+...[truncated]...
+测试用）。
+func (rl *rateLimiter) Len() int {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	return rl.lru.Len()
+}
+
+tool read_file: package resilience
+
+import (
+	"time"
+)
+
+// BreakerOption 定制 BreakerConfig。
+type BreakerOption func(*
+...[truncated]...
+hIsFailure(f func(error) bool) BreakerOption {
+	return func(c *BreakerConfig) { c.IsFailure = f }
+}
+
+tool read_file: // examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
+// go run ./examples/order 启动一个完整 gGo 服务；
+// 演示
+...[truncated]...
+.Background()); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+tool read_file: // 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层：
+// 端点
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+app.go
+app_test.go
+bench_test.go
+binder.go
+binder_extra_test.go
+context.go
+context_test.go
+er
+...[truncated]...
+work/examples/orderkit/main.go:81:	limiter, err := resilience.RateLimit(resilience.RateLimitConfig{
+
+tool read_file: package main
+
+import (
+	"testing"
+	"time"
+
+	"github.com/ggo-framework/ggo/testkit"
+)
+
+func TestEvalT
+...[truncated]...
+ /v1/orders 不在限流范围。
+	app.Get("/v1/orders").AsUser("alice", "order:create").Do().AssertStatus(200)
+}
+
+tool read_file: // 订单服务层（docs/design/03 §1.1 垂直切片：service.go）。
+// 业务规则与错误码在这里集中裁决；HTTP 层（module.go）只做绑定与转发。
+package 
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool read_file: // Command orderkit 是生产级组装示例：kit/config → kit/obs → kit/auth →
+// kit/jobs → kit/resilience → core.A
+...[truncated]...
+
+
+func fatal(f string, a ...any) {
+	fmt.Fprintf(os.Stderr, "orderkit: "+f+"\n", a...)
+	os.Exit(2)
+}
+
+tool read_file: package resilience
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing
+...[truncated]...
+ int) error { return nil }); err == nil {
+		t.Fatal("non-idempotent retry should be rejected")
+	}
+}
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T06-nkivfiq1/work/evals/fixtures/T06/te
+...[truncated]...
+OrderModule(NewOrderService(NewOrderRepo()), WithCreateRateLimiter(orderCreateRateLimiter(10, 5))))
+
+tool bash: exit=0
+total 8
+drwxr-xr-x@  4 rs  staff   128 Dec 13 22:36 .
+drwxr-xr-x@ 18 rs  staff   576 Dec 14 0
+...[truncated]...
+ /v1/orders 不在限流范围。
+	app.Get("/v1/orders").AsUser("alice", "order:create").Do().AssertStatus(200)
+}
+
+tool bash: exit=0
+
+tool read_file: diff --git a/examples/order/module.go b/examples/order/module.go
+index da41215..b9f6406 100644
+--- a
+...[truncated]...
+v1/orders" {
++				lim(next).ServeHTTP(w, r)
++				return
++			}
++			next.ServeHTTP(w, r)
++		})
++	}
++}
+
+tool bash: exit=0
+=== vet order pkg ===
+# github.com/ggo-framework/ggo/examples/order
+# [github.com/ggo-framewo
+...[truncated]...
+/examples/order]
+vet: examples/order/eval_T06_check_test.go:11:75: undefined: WithCreateRateLimiter
+
+tool bash: exit=0
+# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.te
+...[truncated]...
+efined: orderCreateRateLimiter
+FAIL	github.com/ggo-framework/ggo/examples/order [build failed]
+FAIL
+
+tool read_file: package core
+
+import (
+	"fmt"
+	"net/http"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+)
+
+// AuthPolicy 是
+...[truncated]...
+if s != "" {
+			out = append(out, s)
+		}
+	}
+	if trailing {
+		out = append(out, "")
+	}
+	return out
+}
+
+tool read_file: // Package testkit 提供 gGo 框架的零端口内存级端到端测试底座
+// （docs/harness-and-boundaries.md §2、docs/design/03 §1）。
+...[truncated]...
+失败信息定位。
+func (r *RequestBuilder) String() string {
+	return fmt.Sprintf("%s %s", r.method, r.path)
+}
+
+tool bash: exit=0
+package testkit
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.c
+...[truncated]...
+ors) > 0 && !containsString(m.DeclaredErrors, code) {
+assert.go
+clock.go
+testkit.go
+testkit_test.go
+
+tool read_file: # gGo Framework — Agent Entrypoint
+
+> 2026-12-13 经人工裁决采用本形态（`docs/project/INSTANCE.md` 冲突记录 C-1），替换原
+...[truncated]...
+tor`.
+
+## 背诵测试（开工前复述）
+
+不看文件，逐条复述：命令区 6 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项待裁决。任何一条复述不出，先重读本文件再动手。
+
+tool bash: exit=0
+GO ?= go
+
+.PHONY: test test-race vet lint bench check cover build
+
+## test: run all unit test
+...[truncated]...
+ults-v2
+run.sh
+runner.py
+summarize.py
+summarize_test.py
+tasks.json
+tasks_v2.json
+verify_fixtures.py
+
+tool bash: exit=0
+# evals 冻结协议（P5-16）
+
+> 本文档冻结对照评测（evals/README.md 协议）的输入、工具与汇总口径。
+> 任何冻结件变更（tasks/夹具/校准器/汇总器/工
+...[truncated]...
+vals/tasks_v2.json:92:        "go test -race -count=1 ./examples/order -run ^TestEvalT06RateLimit$"
+
+tool bash: exit=0
+{
+  "id": "T06",
+  "category": "resilience",
+  "title": "接入限流",
+  "prompt": "给 POST /v1/order
+...[truncated]...
+-count=1 ./examples/order -run ^TestEvalT06RateLimit$"
+  ],
+  "tier": "M",
+  "cap_tokens": 250000
+}
+
+tool bash: exit=0
+examples/order/contract_parity_test.go:121:		core.WithModules(NewOrderModule(NewOrderService(
+...[truncated]...
+ath("id", "ord-000001").
+		AssertJSONPath("amount_yen", 300).
+		AssertJSONPath("status", "pending")
+
+tool bash: exit=0
+// 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+//
+...[truncated]...
+n true
+}
+
+func (r *OrderRepo) Len() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.byID)
+}
+
+tool bash: exit=0
+0  Checking patch examples/order/module.go...
+Checking patch examples/order/ratelimit.go...
+
+=== direct apply check ===
+exit=0
+
+tool bash: exit=0
+# gGo 量化评测基准（Phase 4）
+
+对照评测：同一组任务（`tasks.json`，10 个）分别在 **gGo Harness 开启** 与
+**关闭（裸 Go + 通用 l
+...[truncated]...
+rkflows/bench.yml`）。
+
+> 注：baseline.md 的 agent 侧 6 维数据需真实模型跑分填充；本仓库交付的
+> 是可复现的评测协议、任务集与汇总脚本，不虚构跑分数字。

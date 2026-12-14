@@ -1,0 +1,244 @@
+assistant: I'll start by exploring the repository structure to understand the codebase.
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-a0gnqr_m/work/cmd/ggo/testdata/diag
+...[truncated]...
+yzer
+cmd
+core
+docs
+evals
+examples
+go.mod
+go.sum
+kit
+ruoyi
+ruoyi.db-shm
+ruoyi.db-wal
+scripts
+testkit
+
+tool bash: exit=0
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	golan
+...[truncated]...
+emory v1.8.0 // indirect
+)
+---
+fatal: not a git repository (or any of the parent directories): .git
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-a0gnqr_m/work/core/schema.go:295://
+...[truncated]...
+urn nil, core.NewError(core.KindConflict, CodeInvalidState, "only pending orders can be cancelled")
+
+tool bash: exit=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T02-a0gnqr_m/work/cmd/ggo/export_cmd_te
+...[truncated]...
+j29j85643g9xy7bjc0000gn/T/eval-T02-a0gnqr_m/work/evals/results-v2/T01-harness-off-r5.transcript.txt
+
+tool bash: exit=0
+diff --git a/examples/order/contract.go b/examples/order/contract.go
+index f15f6dc..6c25682 1
+...[truncated]...
+stOrdersResp{Items: items[offset:end]}, nil
+ }
+ 
+ // Pay 与 Cancel 是互斥的状态迁移：repo 锁内裁决，冲突返回 409 语义错误。
+
+tool bash: exit=0
+// 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
+// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层
+...[truncated]...
+ *OrderActionReq) (*OrderActionResp, error) {
+	p, _ := c.Principal()
+	return m.svc.Cancel(p, req)
+}
+
+tool bash: exit=0
+package main
+
+import (
+	"testing"
+)
+
+func TestEvalT02Pagination(t *testing.T) {
+	_, app := ma
+...[truncated]...
+if len(page2.Items) != 0 {
+		t.Fatalf("offset beyond end must be empty, got %+v", page2.Items)
+	}
+}
+
+tool bash: exit=0
+ 	return m.svc.Cancel(p, req)
+ }
++
++// bufferWriter 缓冲响应，供 422 语义改写判断。
++type bufferWriter str
+...[truncated]...
+stOrdersResp{Items: items[offset:end]}, nil
+ }
+ 
+ // Pay 与 Cancel 是互斥的状态迁移：repo 锁内裁决，冲突返回 409 语义错误。
+
+tool bash: exit=0
+// 订单模块契约层（docs/design/03 §1.1 垂直切片：contract.go）。
+// 请求/响应结构只用 bind/validate 标签声明绑定源与校验规则；
+//
+...[truncated]...
+Forbidden, CodeOrderOwnership,
+			"order "+id+" does not belong to "+p.Subject)
+	}
+	return o, nil
+}
+
+tool bash: exit=0
+authorization_matrix_test.go
+contract.go
+contract_parity_test.go
+distributed_boundary_test.go
+...[truncated]...
+ls/fixtures/T02",
+31:        "go test -race -count=1 ./examples/order -run ^TestEvalT02Pagination$"
+
+tool bash: exit=0
+diff exit=0
+{
+  "$schema": "https://ggo-framework.dev/schemas/eval-tasks-v1.json",
+  "descrip
+...[truncated]...
+es/order -run ^TestEvalT05ConcurrentAccess$"
+      ],
+      "tier": "M",
+      "cap_tokens": 250000
+
+tool bash: exit=0
+// 订单垂直切片测试（docs/roadmap.md Phase 1 DoD：单元 + 权限边界 + 并发竞态）。
+// HTTP 层测试统一走 testkit（docs/design
+...[truncated]...
+r:create").
+examples/order/order_test.go:45:	ta.Post("/v1/orders").AsUser("alice", "order:create").
+
+tool bash: exit=0
+core/app.go:339:	return NewError(KindInvalidArgument, "", "request validation failed").WithVi
+...[truncated]...
+count: -1},
+53-		{row: "alice-full", col: "list", user: "alice", perms: full, want: 200, count: 1},
+
+tool bash: exit=0
+// Package core 提供 gGo 的微内核：应用生命周期、泛型契约路由、
+// 启动期预编译绑定/校验与结构化错误体系。本包仅依赖 Go 标准库。
+package core
+
+...[truncated]...
+hodByName("ValidateWithContext"); ok && isValidSig(m.Type, true) {
+		plan.hasCustomValCtx = true
+	}
+
+tool bash: exit=0
+	case KindInvalidArgument:
+		return "invalid_argument"
+	case KindUnauthenticated:
+		return "u
+...[truncated]...
+       `json:"trace_id,omitempty"`
+}
+
+type errorEnvelope struct {
+	Error errorWire `json:"error"`
+}
+
+tool bash: exit=0
+examples/order/eval_T02_check_test.go:10:	// limit 越界与负 offset：业务契约 422 + ORDER_PAGINATION_IN
+...[truncated]...
+les/order/eval_T02_check_test.go:16:		AssertStatus(422).AssertErrorCode("ORDER_PAGINATION_INVALID")
+
+tool bash: exit=0
+143:// WithHint 附加面向调用方的修复指引（链式）。
+144:func (e *Error) WithHint(hint string) *Error {
+149:// W
+...[truncated]...
+ server error").WithCause(err),
+=====
+core/router.go:174:func StatusCode(code int) EndpointOption {
+
+tool bash: exit=0
+45:	defaultVal string
+63:	srcQuery
+107:		if s.source == srcQuery {
+157:		src, name, defaultVa
+...[truncated]...
+faultVal}); derr != nil {
+473:				} else if derr := s.assign(fieldPtr, s.defaultVal); derr != nil {
+
+tool bash: exit=0
+	}
+	return "", false
+}
+
+// bind 执行计划绑定：path → query → header → default；JSON 字段在 decodeJSON 步骤
+...[truncated]...
+equired",
+				Message: fmt.Sprintf("parameter %q must not be empty", s.name)})
+		}
+	}
+	return out
+}
+
+tool bash: exit=0
+	}}
+}
+
+// Summary 设置 OpenAPI summary。
+func Summary(s string) EndpointOption {
+	return Endpoin
+...[truncated]...
+er[Req, Resp], opts ...EndpointOption) {
+	compileAndRegister(r, http.MethodGet, pattern, h, opts)
+}
+
+tool bash: exit=1
+
+tool bash: exit=0
+core/binder.go:92:	for _, seg := range splitSegments(pattern) {
+core/binder.go:106:	for _, s 
+...[truncated]...
+est.go
+router.go
+router_extra_test.go
+run_test.go
+schema.go
+validator.go
+validator_required_test.go
+
+tool bash: exit=0
+core/router.go:91:func (r *Router) Group(prefix string, mws ...Middleware) *Router {
+89:// Group 返回挂载于 prefix、附加中间件的子路由组。
+91:func (r *Router) Group(prefix string, mws ...Middleware) *Router {
+
+tool bash: exit=0
+package core
+
+import (
+	"fmt"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unsafe"
+)
+
+...[truncated]...
+ formatNum(lb))
+				}
+				return true, "", ""
+			})
+		}
+		if rules.max != nil {
+			ub := *rules.max
