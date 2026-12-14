@@ -5,7 +5,7 @@
 | 触发 | 必跑 | 通过条件 |
 |---|---|---|
 | 修 D-R3-01（toolchain） | ~~已完成 2026-12-14 21:26~~；后续每次改动仍跑 `bash scripts/check_vuln.sh` + 五门禁 | rc=0 且 audit total=0 |
-| 修 D-R3-02（模块路径/组织迁移） | `bash scripts/verify_release.sh v0.1.0` + 空目录 `go get` | `RESULT: PASS (missing=0)` |
+| 修 D-R3-02（模块路径/组织迁移） | 已完成 2026-12-14：`bash scripts/verify_release.sh v0.2.0` + 空目录 `go get` | `RESULT: PASS (missing=0)` |
 | CI 解锁 | `gh run list` + 同提交 `bash scripts/ci_local.sh` | 远端 success 且与本地同脚本一致 |
 | 本地 CI（当前权威） | `bash scripts/ci_local.sh` | `LOCAL-CI PASS`，退出码 0 |
 | 改 `core/` 热路径 | 六样本基准 + `scripts/check_perf.py` 对照 P6-11 基线 + 覆盖率 | 比值 <1.10、分配不增、覆盖 ≥85% |

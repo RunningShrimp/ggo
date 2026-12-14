@@ -78,7 +78,7 @@
 | X-09 | WAIT | X-01,P5-14 | 决策 4，须两家独立试点同类需求并满足[阶段条件](roadmap-phase-6.md#已有条件项) | G 仅最小响应包装器兼容。按 TestBoundedStream 三轮真实连接验收，失败保留普通 HTTP | - |
 | X-10 | WAIT | X-01,P5-10 | H 五次试用中 ≥2 次卡在复制，长索引另需两家需求。核实 M9 暂缓条件 | 拟 TestCopyExample 不覆盖非空目录，长索引复验确定性。未满足的部分仍暂缓 | - |
 | X-11 | WAIT | P6-03 | 已有业务侧存储工程、版本与独立验证授权 | [存储协议](ecosystem-reuse.md#怎样把候选升级到已验证)六类三轮 18/18，不计入 F | - |
-| X-PUB | DONE | X-01 | 对外发布：gh 推送仓库+tag v0.1.0+GitHub release（用户 2026-12-14 裁决：你来操作 gh 建仓库） | 完成（H034）：仓库 https://github.com/RunningShrimp/ggo public；origin/main=465330c；tag v0.1.0=60cf49b（ANCESTOR-OK）；release 上线；verify_release 通过 8/9、PENDING-PUBLISH=模块路径不对齐（组织迁移待用户）；GH Actions 因账户计费锁未执行，本机五门禁同提交全绿 |
+| X-PUB | DONE | X-01 | 对外发布：gh 推送仓库+tag v0.1.0+GitHub release（用户 2026-12-14 裁决：你来操作 gh 建仓库） | 完成（H034）：仓库 https://github.com/RunningShrimp/ggo public；origin/main=465330c；tag v0.1.0=60cf49b（ANCESTOR-OK）；release 上线；verify_release 通过 8/9、PENDING-PUBLISH=模块路径不对齐（组织迁移待用户）；GH Actions 因账户计费锁未执行，本机五门禁同提交全绿；2026-12-14 补：v0.2.0 已发布（tag 56093f7，verify_release PASS），PENDING-PUBLISH 关闭 |
 
 ## 选择下一项
 
@@ -622,3 +622,15 @@ PY
 **未解决事项**：`verify_release.sh v0.1.0` 全量仍 FAIL(missing=1)：空目录 `go get` 报 `module declares its path as: github.com/ggo-framework/ggo`。v0.1.0 早于重命名，需发布新标签（按 CHANGELOG 策略为次版本 v0.2.0）后复验；D-R3-02 由「待组织迁移」转为「待新标签发布」，缺陷计数不变。工作树未提交；CI 计费锁不变。
 
 **继续位置**：授权范围内无其他代码任务；发布新标签需用户明确授权。
+
+#### H037 · D-R3-02/D-R3-03 · 已完成 · 2026-12-14 22:56 · lead
+
+**基线和范围**：用户裁决「修复 P0；CI 使用 local ci，容器管理用 podman」。范围=发布 v0.2.0 关闭 D-R3-02；新增本地 CI 入口替代无法启动的 GitHub Actions（D-R3-03）。
+
+**已做工作**：新增 `scripts/ci_local.sh`（五门禁 + 三条依赖边界 + 供应链，`--out` 留证）；`.github/workflows/ci.yml` 复用同一脚本；CLI 版本与 CHANGELOG 升至 v0.2.0；提交 361ef03（CI）、5846e49（release）、56093f7（证据）；tag v0.2.0 与 main 已推送；GitHub release https://github.com/RunningShrimp/ggo/releases/tag/v0.2.0 上线。
+
+**复现与验收**：本地 CI `LOCAL-CI PASS`（`docs/acceptance/round3/evidence/r3-local-ci.txt`，head 5846e49，worktree clean）；`verify_release.sh v0.2.0 --skip-install` PASS；推送后全量 `RESULT: PASS (missing=0 mismatch=0)`；空目录 `go get github.com/RunningShrimp/ggo@v0.2.0` 与 `import _ ".../core"` 编译 rc=0。GitHub Actions 仍因计费锁未运行，B2 的 CI 历史记 UNKNOWN；容器演练未在本任务启动，后续统一 podman。
+
+**未解决事项**：D-R3-03 远端 run 仍缺（计费锁）；B1–B5 其余项未动。
+
+**继续位置**：B5 告警与值班为下一项（纯本地，无外部输入）。
