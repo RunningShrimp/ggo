@@ -1,0 +1,17 @@
+=== kit/data 六类事务行为 -count=3 ===
+rc=0
+pass=18 fail=0 failing=[]
+
+=== evals 离线夹具校验 ===
+CAL T01 raw_fail=True ref_pass=True OK
+CAL T02 raw_fail=True ref_pass=True OK
+CAL T03 raw_fail=True ref_pass=True OK
+CAL T04 raw_fail=True ref_pass=True OK
+CAL T05 raw_fail=True ref_pass=True OK
+CAL T06 raw_fail=True ref_pass=True OK
+CAL T07 raw_fail=True ref_pass=True OK
+CAL T08 raw_fail=True ref_pass=True OK
+CAL T09 raw_fail=True ref_pass=True OK
+CAL T10 raw_fail=True ref_pass=True OK
+CALIBRATION-OK 10 tasks
+fixtures_rc=0

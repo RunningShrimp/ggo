@@ -1,0 +1,7 @@
+22a17b340c9d91d39d1b6a9d1ac65604f708826b415cee28127e63818dbb6496  /tmp/ggo-r3-1275
+/tmp/ggo-r3-1275: go1.27.5
+	path	github.com/ggo-framework/ggo/cmd/ggo
+	mod	github.com/ggo-framework/ggo	v0.1.1-0.20261214110711-fafd081b1b3c+dirty	
+	dep	golang.org/x/mod	v0.43.0	h1:MFuq5J6s35W9D3IjkwyWc9vHh0nENOrt5K8Iof4ofmg=
+	dep	golang.org/x/sync	v0.25.0	h1:dJnifr0nMV8/SBnBvdo4eSGGnrc3O4FFx6IqvtLcmRs=
+fafd081b1b3ccf485fd58d1780eceb0aa4b31cbc

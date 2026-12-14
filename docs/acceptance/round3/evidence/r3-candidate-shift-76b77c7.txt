@@ -1,0 +1,9 @@
+=== candidate shift: fafd081 -> 76b77c743e0145bf547834728724b781b6eb90ff ===
+76b77c743e0145bf547834728724b781b6eb90ff 2026-12-14 21:35:28 +0800 docs: update README quick start, gates, and reference links
+diff_stat:
+ README.md | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+race_rc=0
+ok=17 fail=0
+biz pass=96 fail=0

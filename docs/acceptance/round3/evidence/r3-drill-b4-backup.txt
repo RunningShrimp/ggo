@@ -1,0 +1,11 @@
+drill_backup_restore
+  container: x04-pg
+  source_db: orders
+  target_db: drill_restore_20261214212457 (dropped after verify)
+  marker: drill-1797254697-46984
+  tables_checked: 6
+  count_mismatch: 0
+  dump_ms: 372
+  restore_verify_ms: 778
+  rto_ms: 1150
+  rpo_marker_present: 1

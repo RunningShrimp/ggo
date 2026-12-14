@@ -1,0 +1,64 @@
+{"Time":"2026-12-14T21:08:17.975131+08:00","Action":"start","Package":"example.com/x04-compat/mw-cache"}
+{"Time":"2026-12-14T21:08:18.582998+08:00","Action":"run","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract"}
+{"Time":"2026-12-14T21:08:18.583116+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract","Output":"=== RUN   TestCacheContract\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.583183+08:00","Action":"run","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/auth_reject"}
+{"Time":"2026-12-14T21:08:18.583197+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/auth_reject","Output":"=== RUN   TestCacheContract/auth_reject\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.59294+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/auth_reject","Output":"--- PASS: TestCacheContract/auth_reject (0.01s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.593022+08:00","Action":"pass","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/auth_reject","Elapsed":0.01}
+{"Time":"2026-12-14T21:08:18.593064+08:00","Action":"run","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/cancel_propagation"}
+{"Time":"2026-12-14T21:08:18.593075+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/cancel_propagation","Output":"=== RUN   TestCacheContract/cancel_propagation\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.596238+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/cancel_propagation","Output":"--- PASS: TestCacheContract/cancel_propagation (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.596307+08:00","Action":"pass","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/cancel_propagation","Elapsed":0}
+{"Time":"2026-12-14T21:08:18.596347+08:00","Action":"run","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/error_recorded_once"}
+{"Time":"2026-12-14T21:08:18.596361+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/error_recorded_once","Output":"=== RUN   TestCacheContract/error_recorded_once\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.604511+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/error_recorded_once","Output":"--- PASS: TestCacheContract/error_recorded_once (0.01s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.604589+08:00","Action":"pass","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/error_recorded_once","Elapsed":0.01}
+{"Time":"2026-12-14T21:08:18.604612+08:00","Action":"run","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/response_status"}
+{"Time":"2026-12-14T21:08:18.60463+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/response_status","Output":"=== RUN   TestCacheContract/response_status\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.607317+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/response_status","Output":"--- PASS: TestCacheContract/response_status (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.607381+08:00","Action":"pass","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/response_status","Elapsed":0}
+{"Time":"2026-12-14T21:08:18.607423+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract","Output":"--- PASS: TestCacheContract (0.02s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.607441+08:00","Action":"pass","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract","Elapsed":0.02}
+{"Time":"2026-12-14T21:08:18.607484+08:00","Action":"run","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract"}
+{"Time":"2026-12-14T21:08:18.607498+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract","Output":"=== RUN   TestCacheContract\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.607537+08:00","Action":"run","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/auth_reject"}
+{"Time":"2026-12-14T21:08:18.607557+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/auth_reject","Output":"=== RUN   TestCacheContract/auth_reject\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.609825+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/auth_reject","Output":"--- PASS: TestCacheContract/auth_reject (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.609877+08:00","Action":"pass","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/auth_reject","Elapsed":0}
+{"Time":"2026-12-14T21:08:18.609897+08:00","Action":"run","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/cancel_propagation"}
+{"Time":"2026-12-14T21:08:18.609907+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/cancel_propagation","Output":"=== RUN   TestCacheContract/cancel_propagation\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.611169+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/cancel_propagation","Output":"--- PASS: TestCacheContract/cancel_propagation (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.611222+08:00","Action":"pass","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/cancel_propagation","Elapsed":0}
+{"Time":"2026-12-14T21:08:18.611242+08:00","Action":"run","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/error_recorded_once"}
+{"Time":"2026-12-14T21:08:18.611252+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/error_recorded_once","Output":"=== RUN   TestCacheContract/error_recorded_once\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.61544+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/error_recorded_once","Output":"--- PASS: TestCacheContract/error_recorded_once (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.615496+08:00","Action":"pass","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/error_recorded_once","Elapsed":0}
+{"Time":"2026-12-14T21:08:18.615514+08:00","Action":"run","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/response_status"}
+{"Time":"2026-12-14T21:08:18.615524+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/response_status","Output":"=== RUN   TestCacheContract/response_status\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.617661+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/response_status","Output":"--- PASS: TestCacheContract/response_status (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.617705+08:00","Action":"pass","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/response_status","Elapsed":0}
+{"Time":"2026-12-14T21:08:18.617736+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract","Output":"--- PASS: TestCacheContract (0.01s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.617749+08:00","Action":"pass","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract","Elapsed":0.01}
+{"Time":"2026-12-14T21:08:18.617758+08:00","Action":"run","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract"}
+{"Time":"2026-12-14T21:08:18.617766+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract","Output":"=== RUN   TestCacheContract\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.617795+08:00","Action":"run","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/auth_reject"}
+{"Time":"2026-12-14T21:08:18.617814+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/auth_reject","Output":"=== RUN   TestCacheContract/auth_reject\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.619883+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/auth_reject","Output":"--- PASS: TestCacheContract/auth_reject (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.619929+08:00","Action":"pass","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/auth_reject","Elapsed":0}
+{"Time":"2026-12-14T21:08:18.619943+08:00","Action":"run","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/cancel_propagation"}
+{"Time":"2026-12-14T21:08:18.619953+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/cancel_propagation","Output":"=== RUN   TestCacheContract/cancel_propagation\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.621198+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/cancel_propagation","Output":"--- PASS: TestCacheContract/cancel_propagation (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.621242+08:00","Action":"pass","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/cancel_propagation","Elapsed":0}
+{"Time":"2026-12-14T21:08:18.621255+08:00","Action":"run","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/error_recorded_once"}
+{"Time":"2026-12-14T21:08:18.621263+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/error_recorded_once","Output":"=== RUN   TestCacheContract/error_recorded_once\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.625471+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/error_recorded_once","Output":"--- PASS: TestCacheContract/error_recorded_once (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.625521+08:00","Action":"pass","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/error_recorded_once","Elapsed":0}
+{"Time":"2026-12-14T21:08:18.625538+08:00","Action":"run","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/response_status"}
+{"Time":"2026-12-14T21:08:18.625558+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/response_status","Output":"=== RUN   TestCacheContract/response_status\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.627528+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/response_status","Output":"--- PASS: TestCacheContract/response_status (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.627572+08:00","Action":"pass","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract/response_status","Elapsed":0}
+{"Time":"2026-12-14T21:08:18.627587+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract","Output":"--- PASS: TestCacheContract (0.01s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:18.627597+08:00","Action":"pass","Package":"example.com/x04-compat/mw-cache","Test":"TestCacheContract","Elapsed":0.01}
+{"Time":"2026-12-14T21:08:18.627607+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-14T21:08:19.635097+08:00","Action":"output","Package":"example.com/x04-compat/mw-cache","Output":"ok  \texample.com/x04-compat/mw-cache\t1.660s\n"}
+{"Time":"2026-12-14T21:08:19.635186+08:00","Action":"pass","Package":"example.com/x04-compat/mw-cache","Elapsed":1.6600000000000001}

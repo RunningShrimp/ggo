@@ -1,0 +1,45 @@
+=== B2 探索性负载（非 72h，非试点，P 未定义）===
+start: 2026-12-14 21:29:26
+ready=200
+rss_kb_before=22096
+
+--- phase 1: 200 rps x 300s ---
+{
+  "url": "http://127.0.0.1:18080/readyz",
+  "planned": 60000,
+  "sent": 60000,
+  "dropped": 0,
+  "completed": 60000,
+  "ok": 60000,
+  "failed": 0,
+  "timeouts": 0,
+  "actual_rps": 199.53039363517516,
+  "p50_ms": 0.419,
+  "p95_ms": 0.745,
+  "p99_ms": 1.662,
+  "max_ms": 72.645
+}
+phase1_rc=0
+--- phase 2: 400 rps x 180s ---
+{
+  "url": "http://127.0.0.1:18080/readyz",
+  "planned": 72000,
+  "sent": 72000,
+  "dropped": 0,
+  "completed": 72000,
+  "ok": 72000,
+  "failed": 0,
+  "timeouts": 0,
+  "actual_rps": 399.3493255388073,
+  "p50_ms": 0.401,
+  "p95_ms": 0.858,
+  "p99_ms": 4.919,
+  "max_ms": 50.768
+}
+phase2_rc=0
+
+rss_kb_after=25744
+log_lines=132010
+error_lines=0
+non_200=132002
+end: 2026-12-14 21:37:30

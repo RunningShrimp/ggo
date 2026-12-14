@@ -1,0 +1,19 @@
+=== gates after adding scripts/loadgen (go go1.27.5) ===
+build_rc=0
+vet_rc=0
+fmt_rc=0
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/tmp.TrREwYY0sh/ggo: go1.27.5
+	path	github.com/ggo-framework/ggo/cmd/ggo
+No vulnerabilities found.
+vuln_rc=0
+{
+  "tool": "ggo-analyzer",
+  "mode": "audit",
+  "passed": true,
+  "violations": [],
+  "total": 0
+}
+audit_rc=0
+race_rc=0
+fail=0 ok=17
+ok  	github.com/ggo-framework/ggo/scripts/loadgen	1.770s

@@ -1,0 +1,10 @@
+R3 candidate manifest, 2026-12-14
+
+command: git ls-files -co --exclude-standard -- '*.go' go.mod go.sum | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256
+go_file_count: 139
+aggregate_sha256: b690cb754ad26788ea33a0d326a12fad8312a196191c444132ebb97c95d25ac8
+commit: fafd081b1b3ccf485fd58d1780eceb0aa4b31cbc
+
+artifact: /tmp/ggo-r3-1275 (go1.27.5, -trimpath)
+artifact_sha256: 22a17b340c9d91d39d1b6a9d1ac65604f708826b415cee28127e63818dbb6496
+note: go version -m shows +dirty only because docs/acceptance/round3/ is untracked.

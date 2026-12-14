@@ -1,0 +1,7 @@
+Preparing worktree (detached HEAD a499a89)
+new_ready: 1
+drill_rollback
+  base_rev: a499a89
+  shared_db: sqlite (同一文件，检验旧版可读新版数据)
+  rollback_ms: 523
+  business_probe: /captchaImage 200

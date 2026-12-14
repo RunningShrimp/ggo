@@ -52,3 +52,12 @@
 - [ ] D-ACC-03（P3）保持登记，随下次 scripts/ 触碰顺带修复。
 
 > 回填记录（2026-12-14 17:24，用户对话框裁决）：四问终裁**已确认**（A=PASS、B=PASS、C=No-Go、D=No-Go）；同时授权 X-04/X-05 真实环境窗口与 X-PUB 发布（gh 通道，目标仓库另按裁决）。索引已更新 docs/agent-index.md（受托验收段新增 R2 入口）。
+
+---
+
+> **R3 更正附注（2026-12-14，独立验收 round3）**
+>
+> 本页 B 项结论 `PASS` 与 `docs/production-acceptance.md:14` 的 B 退出条件不符：B 要求 A 通过**且 B1–B5 在隔离预生产通过**。本页所依据的是 A 级行为证据与发布资产完整性（A5/B1 面），未覆盖 B2 容量、B4 回退灾备、B5 值班告警。
+>
+> R3 已将 B 更正为 **UNKNOWN**，见 `docs/acceptance/round3/12-final-verdict.md`。A/C/D 结论不变。
+> 解锁条件：B2/B4/B5 各出三轮原始数据后重新裁决。

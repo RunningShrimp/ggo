@@ -1,0 +1,70 @@
+== R3 stage7 CLI/MCP probe, candidate fafd081, 2026-12-14 21:08:37 ==
+--- CLI version ---
+ggo 0.1.0
+rc=0
+--- build binary ---
+build ok
+--- MCP stdio handshake ---
+INIT_OK: True proto: 2024-11-05
+TOOLS: ['ggo_check_diff', 'ggo_contract_snapshot', 'ggo_endpoint_inspect', 'ggo_project_map', 'ggo_run_behavior_test']
+MCP_TOOL_COUNT: 5
+RC_AFTER_TERM: -15
+--- ggo check diff (inner loop) ---
+{
+  "tool": "ggo-analyzer",
+  "mode": "diff",
+  "passed": true,
+  "violations": [],
+  "total": 0
+}
+rc=0
+--- TODO scan (go files) ---
+./analyzer/rules.go:572:	Doc:  "reports context.Background()/context.TODO() calls inside functions that already take a ctx context.Context parameter",
+./analyzer/rules.go:605:				if fn.Name() == "Background" || fn.Name() == "TODO" {
+hits=3
+--- verify_release ---
+__pycache__
+check_adopters.py
+check_perf.py
+check_release_history.py
+ruoyi-dev.sh
+testdata
+verify_compat.sh
+verify_release.sh
+[OK] toolchain go1.27.3 >= 1.26.0
+[NOTE] Go 1.26 and 1.27 dual-toolchain runs with GOTOOLCHAIN=local are verified separately in X-01; this machine has go1.27.3 only
+[OK] tag v0.1.0 exists
+[OK] LICENSE at tag is Apache-2.0
+[OK] CONTRIBUTING.md at tag non-empty
+[OK] CHANGELOG.md first version 0.1.0 matches tag
+[OK] third-party notice covers golang.org/x/crypto
+[OK] third-party notice covers golang.org/x/tools
+[OK] third-party notice covers modernc.org/sqlite
+[OK] CLI version 0.1.0 matches tag
+[PENDING-PUBLISH] module github.com/ggo-framework/ggo@v0.1.0 not downloadable (tag not published; actual publish is X-01)
+RESULT: FAIL (missing=1 mismatch=0)
+verify_rc=1
+--- binary vuln scan ---
+=== Symbol Results ===
+
+Vulnerability #1: GO-2026-7038
+    Excessive memory consumption from unused JSON errors in decoding in
+    encoding/json
+  More info: https://pkg.go.dev/vuln/GO-2026-7038
+  Standard library
+    Found in: encoding/json/v2@go1.27.3
+    Fixed in: encoding/json/v2@go1.27.5
+    Vulnerable symbols found:
+      #1: json.Decoder.Decode
+      #2: json.Decoder.Decode
+      #3: json.Marshal
+      #4: json.Marshal
+      #5: json.MarshalEncode
+      Use '-show traces' to see the other 5 found symbols
+
+Your code is affected by 1 vulnerability from the Go standard library.
+This scan also found 0 vulnerabilities in packages you import and 6
+vulnerabilities in modules you require, but your code doesn't appear to call
+these vulnerabilities.
+Use '-show verbose' for more details.
+binary_vuln_rc=3

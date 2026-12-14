@@ -1,0 +1,16 @@
+R3 stage0 env freeze, 2026-12-14 21:02 +0800
+
+git status --short --branch : ## main...origin/main  (only ?? docs/acceptance/round3/)
+git rev-parse HEAD          : fafd081b1b3ccf485fd58d1780eceb0aa4b31cbc
+branch                      : main
+git diff --stat             : (empty)
+git diff --cached --stat    : (empty)
+git tag                     : v0.1.0
+git remote -v               : origin git@github.com:RunningShrimp/ggo.git (fetch/push)
+git log -1                  : fafd081 2026-12-14 19:07:11 +0800 ggo-agent docs: X-04/X-05 收口
+go version                  : go version go1.27.3 darwin/arm64
+go env GOMOD/GOWORK/OS/ARCH : /Users/rs/Desktop/project/gGo-framework/go.mod / (empty) darwin arm64
+uname -a                    : Darwin rsdeMac-mini.local 27.2.0 arm64
+hw.ncpu                     : 10
+hw.memsize                  : 25769803776 (24 GiB)
+go mod verify               : all modules verified

@@ -1,0 +1,55 @@
+=== go.mod head ===
+module github.com/ggo-framework/ggo
+
+go 1.26.0
+
+require (
+	golang.org/x/crypto v0.60.0
+	golang.org/x/tools v0.53.0
+	modernc.org/sqlite v1.34.5
+=== binary built with default toolchain go1.27.3 ===
+/tmp/ggo-r3: go1.27.3
+	path	github.com/ggo-framework/ggo/cmd/ggo
+	mod	github.com/ggo-framework/ggo	v0.1.1-0.20261214110711-fafd081b1b3c+dirty	
+=== Symbol Results ===
+
+Vulnerability #1: GO-2026-7038
+    Excessive memory consumption from unused JSON errors in decoding in
+    encoding/json
+  More info: https://pkg.go.dev/vuln/GO-2026-7038
+  Standard library
+    Found in: encoding/json/v2@go1.27.3
+    Fixed in: encoding/json/v2@go1.27.5
+    Vulnerable symbols found:
+      #1: json.Decoder.Decode
+      #2: json.Decoder.Decode
+      #3: json.Marshal
+      #4: json.Marshal
+      #5: json.MarshalEncode
+      Use '-show traces' to see the other 5 found symbols
+
+Your code is affected by 1 vulnerability from the Go standard library.
+This scan also found 0 vulnerabilities in packages you import and 6
+vulnerabilities in modules you require, but your code doesn't appear to call
+these vulnerabilities.
+Use '-show verbose' for more details.
+default_bin_rc=3
+
+=== binary rebuilt with go1.27.5 ===
+build_rc=0
+/tmp/ggo-r3-1275: go1.27.5
+	path	github.com/ggo-framework/ggo/cmd/ggo
+	mod	github.com/ggo-framework/ggo	v0.1.1-0.20261214110711-fafd081b1b3c+dirty	
+No vulnerabilities found.
+patched_bin_rc=0
+
+=== manifest sha (go sources + module files) ===
+b690cb754ad26788ea33a0d326a12fad8312a196191c444132ebb97c95d25ac8  -
+go_file_count=139
+
+=== queue snapshot ===
+DONE=37
+WAIT=8
+TODO=1
+DOING=1
+BLOCKED=1

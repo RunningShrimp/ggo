@@ -1,0 +1,31 @@
+=== commit ===
+fafd081b1b3ccf485fd58d1780eceb0aa4b31cbc
+?? docs/acceptance/round3/
+
+=== 1) go build ./... ===
+rc=0
+
+=== 2) go vet ./... ===
+rc=0
+
+=== 3) gofmt ===
+rc=0
+
+=== 4) ggo check audit ===
+{
+  "tool": "ggo-analyzer",
+  "mode": "audit",
+  "passed": true,
+  "violations": [],
+  "total": 0
+}
+rc=0
+
+=== 5) boundary: core deps ===
+rc=0
+
+=== 6) boundary: kit deps ===
+rc=0
+
+=== 7) boundary: harness leak ===
+rc=0

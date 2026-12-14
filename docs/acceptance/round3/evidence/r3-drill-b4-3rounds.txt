@@ -1,0 +1,69 @@
+--- round 1 backup_restore ---
+NOTICE:  relation "drill_ledger" already exists, skipping
+drill_backup_restore
+  container: x04-pg
+  source_db: orders
+  target_db: drill_restore_20261214212900 (dropped after verify)
+  marker: drill-1797254940-52014
+  tables_checked: 6
+  count_mismatch: 0
+  dump_ms: 157
+  restore_verify_ms: 296
+  rto_ms: 453
+  rpo_marker_present: 1
+rc_round_1=0
+--- round 2 backup_restore ---
+NOTICE:  relation "drill_ledger" already exists, skipping
+drill_backup_restore
+  container: x04-pg
+  source_db: orders
+  target_db: drill_restore_20261214212902 (dropped after verify)
+  marker: drill-1797254942-52128
+  tables_checked: 6
+  count_mismatch: 0
+  dump_ms: 220
+  restore_verify_ms: 295
+  rto_ms: 515
+  rpo_marker_present: 1
+rc_round_2=0
+--- round 3 backup_restore ---
+NOTICE:  relation "drill_ledger" already exists, skipping
+drill_backup_restore
+  container: x04-pg
+  source_db: orders
+  target_db: drill_restore_20261214212905 (dropped after verify)
+  marker: drill-1797254945-52230
+  tables_checked: 6
+  count_mismatch: 0
+  dump_ms: 200
+  restore_verify_ms: 319
+  rto_ms: 519
+  rpo_marker_present: 1
+rc_round_3=0
+--- round 1 rollback ---
+Preparing worktree (detached HEAD a499a89)
+new_ready: 1
+drill_rollback
+  base_rev: a499a89
+  shared_db: sqlite (同一文件，检验旧版可读新版数据)
+  rollback_ms: 986
+  business_probe: /captchaImage 200
+rc_round_1=0
+--- round 2 rollback ---
+Preparing worktree (detached HEAD a499a89)
+new_ready: 1
+drill_rollback
+  base_rev: a499a89
+  shared_db: sqlite (同一文件，检验旧版可读新版数据)
+  rollback_ms: 511
+  business_probe: /captchaImage 200
+rc_round_2=0
+--- round 3 rollback ---
+Preparing worktree (detached HEAD a499a89)
+new_ready: 1
+drill_rollback
+  base_rev: a499a89
+  shared_db: sqlite (同一文件，检验旧版可读新版数据)
+  rollback_ms: 520
+  business_probe: /captchaImage 200
+rc_round_3=0

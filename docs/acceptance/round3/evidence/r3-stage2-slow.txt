@@ -1,0 +1,52 @@
+=== go test -race -count=1 ./... ===
+race_rc=0
+ok  	github.com/ggo-framework/ggo/analyzer	18.204s
+ok  	github.com/ggo-framework/ggo/cmd/ggo	18.557s
+ok  	github.com/ggo-framework/ggo/cmd/ggo/mcp	8.410s
+ok  	github.com/ggo-framework/ggo/core	1.675s
+ok  	github.com/ggo-framework/ggo/examples/apimigration	1.629s
+ok  	github.com/ggo-framework/ggo/examples/migration	1.608s
+?   	github.com/ggo-framework/ggo/examples/migration/legacy	[no test files]
+ok  	github.com/ggo-framework/ggo/examples/order	1.830s
+ok  	github.com/ggo-framework/ggo/examples/orderkit	1.703s
+ok  	github.com/ggo-framework/ggo/examples/ruoyi	27.679s
+ok  	github.com/ggo-framework/ggo/kit/auth	2.041s
+ok  	github.com/ggo-framework/ggo/kit/config	1.337s
+ok  	github.com/ggo-framework/ggo/kit/data	1.372s
+?   	github.com/ggo-framework/ggo/kit/data/sqltx	[no test files]
+ok  	github.com/ggo-framework/ggo/kit/jobs	1.448s
+ok  	github.com/ggo-framework/ggo/kit/obs	3.393s
+ok  	github.com/ggo-framework/ggo/kit/resilience	1.527s
+ok  	github.com/ggo-framework/ggo/testkit	1.372s
+fail_lines=0 ok_lines=16
+
+=== go test -count=1 -cover ./core/... ===
+cover_rc=0
+ok  	github.com/ggo-framework/ggo/core	0.438s	coverage: 89.4% of statements
+
+=== go test -bench=. -benchmem -count=6 ./core/... ===
+bench_rc=0
+goos: darwin
+goarch: arm64
+pkg: github.com/ggo-framework/ggo/core
+cpu: Apple M4
+BenchmarkStaticRoute-10        	 6412059	       181.8 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6742333	       179.9 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6714572	       183.4 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6623528	       185.2 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6751274	       181.6 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6408669	       180.1 ns/op	     144 B/op	       3 allocs/op
+BenchmarkBindRoute-10          	 1984243	       604.6 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 1966178	       615.5 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 1991089	       606.1 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 1965556	       623.4 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 1946148	       610.0 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 1883802	       621.0 ns/op	     787 B/op	      11 allocs/op
+BenchmarkMiddlewareChain-10    	  625648	      1889 ns/op	    1288 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  643150	      1912 ns/op	    1288 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  642561	      2101 ns/op	    1287 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  498067	      2159 ns/op	    1287 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  630608	      1898 ns/op	    1288 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  645610	      1897 ns/op	    1288 B/op	      18 allocs/op
+PASS
+ok  	github.com/ggo-framework/ggo/core	22.528s

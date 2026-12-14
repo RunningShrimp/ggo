@@ -1,0 +1,82 @@
+=== toolchain resolution ===
+go version go1.27.5 darwin/arm64
+auto
+go1.27.5
+
+=== new gate: scripts/check_vuln.sh ===
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/tmp.BB3oyByax6/ggo: go1.27.5
+	path	github.com/ggo-framework/ggo/cmd/ggo
+No vulnerabilities found.
+check_vuln_rc=0
+
+=== 1 build ===
+build_rc=0
+=== 2 vet ===
+vet_rc=0
+=== 3 gofmt ===
+fmt_rc=0
+=== 4 audit ===
+{
+  "tool": "ggo-analyzer",
+  "mode": "audit",
+  "passed": true,
+  "violations": [],
+  "total": 0
+}
+audit_rc=0
+
+
+=== 5 go test -race -count=1 ./... (go1.27.5) ===
+race_rc=0
+ok  	github.com/ggo-framework/ggo/analyzer	22.936s
+ok  	github.com/ggo-framework/ggo/cmd/ggo	23.285s
+ok  	github.com/ggo-framework/ggo/cmd/ggo/mcp	10.287s
+ok  	github.com/ggo-framework/ggo/core	1.585s
+ok  	github.com/ggo-framework/ggo/examples/apimigration	1.384s
+ok  	github.com/ggo-framework/ggo/examples/migration	1.497s
+?   	github.com/ggo-framework/ggo/examples/migration/legacy	[no test files]
+ok  	github.com/ggo-framework/ggo/examples/order	1.775s
+ok  	github.com/ggo-framework/ggo/examples/orderkit	1.792s
+ok  	github.com/ggo-framework/ggo/examples/ruoyi	32.080s
+ok  	github.com/ggo-framework/ggo/kit/auth	2.147s
+ok  	github.com/ggo-framework/ggo/kit/config	1.359s
+ok  	github.com/ggo-framework/ggo/kit/data	1.457s
+?   	github.com/ggo-framework/ggo/kit/data/sqltx	[no test files]
+ok  	github.com/ggo-framework/ggo/kit/jobs	1.577s
+ok  	github.com/ggo-framework/ggo/kit/obs	3.457s
+ok  	github.com/ggo-framework/ggo/kit/resilience	1.571s
+ok  	github.com/ggo-framework/ggo/testkit	1.443s
+fail=0 ok=16
+
+=== 6 cover (go1.27.5) ===
+ok  	github.com/ggo-framework/ggo/core	0.436s	coverage: 89.4% of statements
+
+=== 7 bench x6 (go1.27.5) ===
+goos: darwin
+goarch: arm64
+pkg: github.com/ggo-framework/ggo/core
+cpu: Apple M4
+BenchmarkStaticRoute-10        	 6379698	       180.3 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6689196	       179.0 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6733702	       179.6 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6740984	       185.2 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6381612	       201.6 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6683002	       203.8 ns/op	     144 B/op	       3 allocs/op
+BenchmarkBindRoute-10          	 1987070	       603.1 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 1975983	       606.8 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 1976304	       606.2 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 1987153	       646.6 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 1904638	       643.4 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 1977142	       606.1 ns/op	     787 B/op	      11 allocs/op
+BenchmarkMiddlewareChain-10    	  640143	      2528 ns/op	    1287 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  600426	      1949 ns/op	    1288 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  634598	      2001 ns/op	    1288 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  643953	      2056 ns/op	    1288 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  608322	      1915 ns/op	    1288 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  646005	      1929 ns/op	    1287 B/op	      18 allocs/op
+PASS
+ok  	github.com/ggo-framework/ggo/core	23.413s
+
+=== 8 biz 3 rounds (go1.27.5) ===
+biz_rc=0
+biz pass=96 fail=0 failing=[]
