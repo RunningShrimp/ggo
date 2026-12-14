@@ -14,6 +14,8 @@
 
 以上测试、Lint、格式、静态分析、供应链五条是 CI 的硬门禁（`.github/workflows/ci.yml` 的 gate 步骤），任何一条失败即视为未完成，不得报告通过；构建命令 CI 不单独执行，vet 与 test 会编译全部包。`ggo check --mode=diff --format=json` 是内环秒级检查（见 `docs/harness-and-boundaries.md`），不能代替硬门禁；`make check` 只含 build、vet、test-race，不含格式检查、audit 与供应链扫描。
 
+本地 CI 入口：`bash scripts/ci_local.sh`（一次执行上述五条、三条依赖边界与供应链扫描；GitHub Actions 计费锁期间以该脚本输出为准，容器演练统一用 podman）。
+
 ## 项目概览（Source of Truth）
 
 本文件是人类与编码代理的唯一入口：保持简短，深入规格放 `docs/`，机械规则放 `analyzer/`。

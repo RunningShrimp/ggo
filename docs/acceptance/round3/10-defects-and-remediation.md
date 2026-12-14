@@ -68,6 +68,10 @@ govulncheck -mode=binary /tmp/ggo-fixed            # rc=0（已实证）
 - **回归要求**：`gh run list` 至少一条 success，且与本地门禁同提交。
 - **通过条件**：同提交 CI 绿 + 本地绿。
 - **关联**：B2、X-PUB。
+- **处置与验证（2026-12-14，用户裁决：CI 使用 local ci，容器管理用 podman）**：
+  - 新增 `scripts/ci_local.sh`：一次执行格式、build、vet、race 测试、audit、三条依赖边界与供应链扫描，任一步失败即非零退出；`.github/workflows/ci.yml` 改为调用同一脚本，避免两套门禁漂移。
+  - 本地 CI 首跑全绿（证据 `evidence/r3-local-ci.txt`）；GitHub Actions 仍因账户计费锁无法启动。
+  - 状态：由「没有任何 CI 入口」改为「本地 CI 为当前权威入口，远端 CI 待计费锁解除」。B2 的 CI 历史仍记 UNKNOWN，不把本地 CI 冒充 GitHub run。
 
 ---
 

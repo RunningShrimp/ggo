@@ -15,15 +15,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27.5"
-      - name: gofmt
-        run: test -z "$(gofmt -l . | grep -v -e testdata -e '.gomodcache')" || { gofmt -l .; exit 1; }
-      - name: go vet
-        run: go vet ./core/... ./kit/... ./testkit/... ./analyzer/... ./cmd/... ./examples/...
-      - name: go test -race
-        run: go test -race -count=1 ./...
-      - name: dogfood (ggo check --mode=audit)
-        run: go run ./cmd/ggo check --mode=audit --format=json
-      - name: supply chain (govulncheck -mode=binary)
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
-          bash scripts/check_vuln.sh
+      - name: install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - name: local ci (same gates as scripts/ci_local.sh)
+        run: bash scripts/ci_local.sh

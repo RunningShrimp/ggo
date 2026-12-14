@@ -65,7 +65,7 @@ test -z "$(gofmt -l . | grep -v -e testdata -e '.gomodcache')"
 go run ./cmd/ggo check --mode=audit --format=json
 ```
 
-五条都须退出 0，audit 还须 `passed=true` 且 `total=0`。改 core、kit、示例或业务模块时执行 [AGENTS.md 第 27–29 行](../AGENTS.md#L27-L29) 三条依赖检查，另确认 go list 本身无错误。改 core 热路径必跑 `go test -bench=. -benchmem -count=6 ./core/...`。阶段验收按[共同硬条件](roadmap-2027.md#两阶段共同硬条件)补覆盖率、基准与同机对照。diff、单包测试和 make check 均不能替代五条命令。
+五条都须退出 0，audit 还须 `passed=true` 且 `total=0`。改 core、kit、示例或业务模块时执行 [AGENTS.md 第 27–29 行](../AGENTS.md#L27-L29) 三条依赖检查，另确认 go list 本身无错误。改 core 热路径必跑 `go test -bench=. -benchmem -count=6 ./core/...`。阶段验收按[共同硬条件](roadmap-2027.md#两阶段共同硬条件)补覆盖率、基准与同机对照。diff、单包测试和 make check 均不能替代五条命令。GitHub Actions 计费锁期间，`bash scripts/ci_local.sh` 一次执行上述五条、三条依赖边界与供应链扫描，是当前权威本地 CI 入口（容器演练统一用 podman）。
 
 ### 何时继续，何时交还
 

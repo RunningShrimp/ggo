@@ -154,7 +154,7 @@ func (res *ResponseAssertion) Decode(target any) *ResponseAssertion
 ### 5.1 三层反馈闭环（Three-Loop Ratchet）
 
 1. **内环（Inner Loop，秒级）**：编码/AI 修改文件后立即运行 `ggo check --mode=diff --format=json`；未通过则直接依据 `suggested_fix` 与失败测试断言在单轮内自愈，不打扰人类。
-2. **外环（Outer Loop，PR 合并边界）**：CI 执行全量 `go test -race ./...`、`ggo check --mode=audit`、`golangci-lint`、安全扫描（`govulncheck`）与性能基准 `benchstat` 回归对比。
+2. **外环（Outer Loop，PR 合并边界）**：CI 执行全量 `go test -race ./...`、`ggo check --mode=audit`、`golangci-lint`、安全扫描（`govulncheck`）与性能基准 `benchstat` 回归对比。GitHub Actions 不可用时，`bash scripts/ci_local.sh` 是同等强度的本地外环入口（宿主直跑；容器演练统一用 podman）。
 3. **元环（Meta Loop，周级演进）**：复盘人类在 PR Review 中反复指出的缺陷类型，**优先编写一条新的 `ggo/analyzer` 规则或 `testkit` 断言，而不是往 `AGENTS.md` 追加冗长自然语言**；同时监控规则误报率防止过约束。
 
 ### 5.2 六项核心工程度量指标
