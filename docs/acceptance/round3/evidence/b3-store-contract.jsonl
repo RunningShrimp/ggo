@@ -1,0 +1,88 @@
+{"Time":"2026-12-14T23:06:46.499425+08:00","Action":"start","Package":"example.com/ggo-pilot-b3"}
+{"Time":"2026-12-14T23:06:46.649791+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract"}
+{"Time":"2026-12-14T23:06:46.649885+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract","Output":"=== RUN   TestStoreContract\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.676008+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Commit"}
+{"Time":"2026-12-14T23:06:46.67604+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Commit","Output":"=== RUN   TestStoreContract/Commit\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.681624+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Commit","Output":"--- PASS: TestStoreContract/Commit (0.01s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.681709+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Commit","Elapsed":0.01}
+{"Time":"2026-12-14T23:06:46.681754+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ReturnError"}
+{"Time":"2026-12-14T23:06:46.681794+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ReturnError","Output":"=== RUN   TestStoreContract/ReturnError\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.684343+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ReturnError","Output":"--- PASS: TestStoreContract/ReturnError (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.684379+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ReturnError","Elapsed":0}
+{"Time":"2026-12-14T23:06:46.68441+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Panic"}
+{"Time":"2026-12-14T23:06:46.684421+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Panic","Output":"=== RUN   TestStoreContract/Panic\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.687703+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Panic","Output":"--- PASS: TestStoreContract/Panic (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.687824+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Panic","Elapsed":0}
+{"Time":"2026-12-14T23:06:46.68789+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Cancel"}
+{"Time":"2026-12-14T23:06:46.687911+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Cancel","Output":"=== RUN   TestStoreContract/Cancel\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.707006+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Cancel","Output":"--- PASS: TestStoreContract/Cancel (0.02s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.707093+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Cancel","Elapsed":0.02}
+{"Time":"2026-12-14T23:06:46.707116+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/DuplicateSubmit"}
+{"Time":"2026-12-14T23:06:46.707123+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/DuplicateSubmit","Output":"=== RUN   TestStoreContract/DuplicateSubmit\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.746167+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/DuplicateSubmit","Output":"--- PASS: TestStoreContract/DuplicateSubmit (0.04s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.746288+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/DuplicateSubmit","Elapsed":0.04}
+{"Time":"2026-12-14T23:06:46.746321+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ConditionalWrite"}
+{"Time":"2026-12-14T23:06:46.746328+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ConditionalWrite","Output":"=== RUN   TestStoreContract/ConditionalWrite\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.755182+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ConditionalWrite","Output":"--- PASS: TestStoreContract/ConditionalWrite (0.01s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.755223+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ConditionalWrite","Elapsed":0.01}
+{"Time":"2026-12-14T23:06:46.755455+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract","Output":"--- PASS: TestStoreContract (0.11s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.755486+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract","Elapsed":0.11}
+{"Time":"2026-12-14T23:06:46.755532+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract"}
+{"Time":"2026-12-14T23:06:46.75555+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract","Output":"=== RUN   TestStoreContract\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.77772+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Commit"}
+{"Time":"2026-12-14T23:06:46.777776+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Commit","Output":"=== RUN   TestStoreContract/Commit\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.780469+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Commit","Output":"--- PASS: TestStoreContract/Commit (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.780528+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Commit","Elapsed":0}
+{"Time":"2026-12-14T23:06:46.780536+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ReturnError"}
+{"Time":"2026-12-14T23:06:46.78054+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ReturnError","Output":"=== RUN   TestStoreContract/ReturnError\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.782468+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ReturnError","Output":"--- PASS: TestStoreContract/ReturnError (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.782485+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ReturnError","Elapsed":0}
+{"Time":"2026-12-14T23:06:46.782491+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Panic"}
+{"Time":"2026-12-14T23:06:46.782495+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Panic","Output":"=== RUN   TestStoreContract/Panic\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.783717+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Panic","Output":"--- PASS: TestStoreContract/Panic (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.78373+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Panic","Elapsed":0}
+{"Time":"2026-12-14T23:06:46.783735+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Cancel"}
+{"Time":"2026-12-14T23:06:46.78374+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Cancel","Output":"=== RUN   TestStoreContract/Cancel\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.797907+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Cancel","Output":"--- PASS: TestStoreContract/Cancel (0.01s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.79797+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Cancel","Elapsed":0.01}
+{"Time":"2026-12-14T23:06:46.798079+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/DuplicateSubmit"}
+{"Time":"2026-12-14T23:06:46.7981+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/DuplicateSubmit","Output":"=== RUN   TestStoreContract/DuplicateSubmit\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.825429+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/DuplicateSubmit","Output":"--- PASS: TestStoreContract/DuplicateSubmit (0.03s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.82552+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/DuplicateSubmit","Elapsed":0.03}
+{"Time":"2026-12-14T23:06:46.825547+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ConditionalWrite"}
+{"Time":"2026-12-14T23:06:46.825553+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ConditionalWrite","Output":"=== RUN   TestStoreContract/ConditionalWrite\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.830409+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ConditionalWrite","Output":"--- PASS: TestStoreContract/ConditionalWrite (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.830495+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ConditionalWrite","Elapsed":0}
+{"Time":"2026-12-14T23:06:46.830675+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract","Output":"--- PASS: TestStoreContract (0.08s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.830705+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract","Elapsed":0.08}
+{"Time":"2026-12-14T23:06:46.830739+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract"}
+{"Time":"2026-12-14T23:06:46.830778+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract","Output":"=== RUN   TestStoreContract\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.848223+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Commit"}
+{"Time":"2026-12-14T23:06:46.848247+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Commit","Output":"=== RUN   TestStoreContract/Commit\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.851261+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Commit","Output":"--- PASS: TestStoreContract/Commit (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.851303+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Commit","Elapsed":0}
+{"Time":"2026-12-14T23:06:46.851315+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ReturnError"}
+{"Time":"2026-12-14T23:06:46.85132+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ReturnError","Output":"=== RUN   TestStoreContract/ReturnError\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.852906+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ReturnError","Output":"--- PASS: TestStoreContract/ReturnError (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.852941+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ReturnError","Elapsed":0}
+{"Time":"2026-12-14T23:06:46.852956+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Panic"}
+{"Time":"2026-12-14T23:06:46.852966+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Panic","Output":"=== RUN   TestStoreContract/Panic\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.85531+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Panic","Output":"--- PASS: TestStoreContract/Panic (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.85536+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Panic","Elapsed":0}
+{"Time":"2026-12-14T23:06:46.855393+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Cancel"}
+{"Time":"2026-12-14T23:06:46.855427+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Cancel","Output":"=== RUN   TestStoreContract/Cancel\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.868604+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Cancel","Output":"--- PASS: TestStoreContract/Cancel (0.01s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.86866+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/Cancel","Elapsed":0.01}
+{"Time":"2026-12-14T23:06:46.868682+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/DuplicateSubmit"}
+{"Time":"2026-12-14T23:06:46.868692+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/DuplicateSubmit","Output":"=== RUN   TestStoreContract/DuplicateSubmit\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.899934+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/DuplicateSubmit","Output":"--- PASS: TestStoreContract/DuplicateSubmit (0.03s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.899974+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/DuplicateSubmit","Elapsed":0.03}
+{"Time":"2026-12-14T23:06:46.899985+08:00","Action":"run","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ConditionalWrite"}
+{"Time":"2026-12-14T23:06:46.89999+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ConditionalWrite","Output":"=== RUN   TestStoreContract/ConditionalWrite\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.903607+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ConditionalWrite","Output":"--- PASS: TestStoreContract/ConditionalWrite (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.903661+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract/ConditionalWrite","Elapsed":0}
+{"Time":"2026-12-14T23:06:46.90384+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract","Output":"--- PASS: TestStoreContract (0.07s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:46.903849+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Test":"TestStoreContract","Elapsed":0.07}
+{"Time":"2026-12-14T23:06:46.903896+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-14T23:06:47.911281+08:00","Action":"output","Package":"example.com/ggo-pilot-b3","Output":"ok  \texample.com/ggo-pilot-b3\t1.412s\n"}
+{"Time":"2026-12-14T23:06:47.911335+08:00","Action":"pass","Package":"example.com/ggo-pilot-b3","Elapsed":1.412}

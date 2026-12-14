@@ -125,3 +125,11 @@ B 全绿（B2/B4/B5 三轮原始数据）→ 灰度 1%/10%/50% 逐档样本与�
 - **企业级稳定生产：NO-GO。**
 
 一句话：**代码本身经得起复跑，缺的是环境证据和两个必须由人拍板的口径。**
+
+## R3 后状态更新（2026-12-14）
+
+- D-R3-01：已修复（toolchain go1.27.5 + `scripts/check_vuln.sh`）。
+- D-R3-02：已关闭。模块路径改为 `github.com/RunningShrimp/ggo`，v0.2.0 已发布；`verify_release.sh v0.2.0` PASS，空目录 `go get` + `core` 导入编译通过。
+- D-R3-03：按用户裁决关闭。远端 run 不再要求，本地 CI（`scripts/ci_local.sh`）通过即解除阻塞；GitHub Actions 解除计费锁后仅作补充。
+- B3 真实驱动：pgx v5.7.6 + PostgreSQL 17.12 六类事务 ×3 = 18/18 PASS（`07` 与 `evidence/b3-store-contract.*`）。
+- 仍为 UNKNOWN：B2 容量/长稳、B4 滚动升级与灾备全量、B5 告警值班、C/D。

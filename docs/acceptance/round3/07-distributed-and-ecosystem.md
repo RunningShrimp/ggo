@@ -54,7 +54,17 @@ cd /Users/rs/Desktop/project/ggo-compat/mw-cache  && go test -json -race -count=
 
 覆盖：提交复用、错误回滚、panic 回滚并重抛、panic 后清理、执行器回退、非法构造。
 
-**边界**：该 18/18 跑在 **SQLite（modernc 驱动）** 上。按 `docs/ecosystem-reuse.md`，SQLite 通过不能外推到 PostgreSQL/pgx。X-04 试点虽使用 pgx + PostgreSQL 17，但其测试集中于幂等下单/事件/缓存，**没有**针对 pgx 的六类事务契约。故「真实驱动六类事务 18/18」判 **UNKNOWN**。
+**边界**：该 18/18 跑在 **SQLite（modernc 驱动）** 上。按 `docs/ecosystem-reuse.md`，SQLite 通过不能外推到 PostgreSQL/pgx。
+
+### 真实驱动（PostgreSQL + pgx，独立业务工程）
+
+- 工程：`/Users/rs/Desktop/project/ggo-pilot-b3`（module `example.com/ggo-pilot-b3`，replace 本仓）
+- 组合：Go 1.27.5 + pgx v5.7.6（`database/sql` stdlib）+ PostgreSQL 17.12（podman `x04-pg`）
+- 命令：`go test -json -race -count=3 -run '^TestStoreContract$' ./...`
+- 结果：rc=0；6 子用例 ×3 = **18 pass / 0 fail**（提交、返回错误、panic、取消、重复提交、并发条件写），每例检查真实行数、最终状态与连接归还
+- 证据：`evidence/b3-store-contract.jsonl`、`evidence/b3-store-contract.md`
+
+**结论**：B3「真实驱动六类事务 18/18」由 UNKNOWN 改为 **PASS**，限定上述版本组合；跨主机与 TLS 仍未覆盖。
 
 ## 分布式判据逐条
 
