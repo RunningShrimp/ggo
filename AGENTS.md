@@ -9,9 +9,10 @@
 - Lint：`go vet ./...`
 - 格式：`test -z "$(gofmt -l . | grep -v -e testdata -e '.gomodcache')"`
 - 静态分析门禁：`go run ./cmd/ggo check --mode=audit --format=json`
+- 供应链门禁：`bash scripts/check_vuln.sh`（构建候选二进制后 `govulncheck -mode=binary`）
 - 基准（改动 `core/` 热路径时）：`go test -bench=. -benchmem -count=6 ./core/...`
 
-以上测试、Lint、格式、静态分析四条是 CI 的硬门禁（`.github/workflows/ci.yml:18-25`），任何一条失败即视为未完成，不得报告通过；构建命令 CI 不单独执行，vet 与 test 会编译全部包。`ggo check --mode=diff --format=json` 是内环秒级检查（见 `docs/harness-and-boundaries.md`），不能代替硬门禁；`make check` 只含 build、vet、test-race，不含格式检查与 audit。
+以上测试、Lint、格式、静态分析、供应链五条是 CI 的硬门禁（`.github/workflows/ci.yml` 的 gate 步骤），任何一条失败即视为未完成，不得报告通过；构建命令 CI 不单独执行，vet 与 test 会编译全部包。`ggo check --mode=diff --format=json` 是内环秒级检查（见 `docs/harness-and-boundaries.md`），不能代替硬门禁；`make check` 只含 build、vet、test-race，不含格式检查、audit 与供应链扫描。
 
 ## 项目概览（Source of Truth）
 
@@ -64,4 +65,4 @@ Harness & MCP: `eval-harness`, `go-mcp-server-generator`.
 
 ## 背诵测试（开工前复述）
 
-不看文件，逐条复述：命令区 6 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项待裁决。任何一条复述不出，先重读本文件再动手。
+不看文件，逐条复述：命令区 7 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项待裁决。任何一条复述不出，先重读本文件再动手。

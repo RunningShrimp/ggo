@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.27"
+          go-version: "1.27.5"
       - name: gofmt
         run: test -z "$(gofmt -l . | grep -v -e testdata -e '.gomodcache')" || { gofmt -l .; exit 1; }
       - name: go vet
@@ -23,3 +23,7 @@ jobs:
         run: go test -race -count=1 ./...
       - name: dogfood (ggo check --mode=audit)
         run: go run ./cmd/ggo check --mode=audit --format=json
+      - name: supply chain (govulncheck -mode=binary)
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          bash scripts/check_vuln.sh
