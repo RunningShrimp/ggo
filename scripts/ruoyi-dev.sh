@@ -34,7 +34,8 @@ if [ -f "$PID_BACKEND" ] && kill -0 "$(cat "$PID_BACKEND")" 2>/dev/null; then
 else
   echo "building backend..."
   go build -o /tmp/ruoyi-server ./examples/ruoyi
-  nohup /tmp/ruoyi-server > /tmp/ruoyi-server.log 2>&1 &
+  # --demo：D-SEC-02 后未提供密钥会 fail-closed，演示脚本显式走内置演示密钥
+  nohup /tmp/ruoyi-server --demo > /tmp/ruoyi-server.log 2>&1 &
   echo $! > "$PID_BACKEND"
   echo "backend starting (pid $!)  log: /tmp/ruoyi-server.log"
 fi

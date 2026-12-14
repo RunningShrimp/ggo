@@ -33,12 +33,16 @@ func main() {
 	var (
 		addr   = flag.String("addr", ":8080", "监听地址")
 		dsn    = flag.String("db", "ruoyi.db", "SQLite 数据库文件")
-		secret = flag.String("jwt-secret", os.Getenv("RUOYI_JWT_SECRET"), "HS256 签名密钥（>=16 字节；缺省内置演示密钥）")
+		secret = flag.String("jwt-secret", os.Getenv("RUOYI_JWT_SECRET"), "HS256 签名密钥（>=16 字节；必填，或 --demo 使用内置演示密钥）")
+		demo   = flag.Bool("demo", false, "演示模式：未提供密钥时使用内置演示密钥（仅供本地演示，禁止用于生产）")
 	)
 	flag.Parse()
-	if len(*secret) < 16 {
-		*secret = "ruoyi-demo-secret-change-me!"
+	resolved, err := resolveJWTSecret(*secret, *demo)
+	if err != nil {
+		slog.Error(err.Error())
+		os.Exit(1)
 	}
+	*secret = resolved
 
 	bundle, err := openDB(*dsn)
 	if err != nil {

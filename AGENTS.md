@@ -49,7 +49,7 @@
 
 ## RuoYi 演示运行手册（命令与环境陷阱，属操作知识，不是规则）
 
-- Run: `cd examples/ruoyi && go run . -addr :8080` (`/readyz` probe), or `bash scripts/ruoyi-dev.sh` for one-command start/stop with pidfile and port-occupancy handling. Long-running processes must use nohup + pidfile: AI-session-spawned foreground servers get reaped when the session ends.
+- Run: `cd examples/ruoyi && go run . --demo -addr :8080` (`/readyz` probe; D-SEC-02 后密钥缺省 fail-closed，`--demo` 才用内置演示密钥，生产用 `--jwt-secret`/`RUOYI_JWT_SECRET`), or `bash scripts/ruoyi-dev.sh` for one-command start/stop with pidfile and port-occupancy handling. Long-running processes must use nohup + pidfile: AI-session-spawned foreground servers get reaped when the session ends.
 - Response contract (intentional deviation from upstream RuoYi): real HTTP status codes carry error classes (401/403/404/409/422); the success body is `{code,msg[,rows,total,data]}` with `code=200`. Upstream RuoYi returns HTTP 200 + `code:500` for errors.
 - Test environment: SQLite via the modernc driver, WAL mode, `_pragma` DSN (see `examples/ruoyi/db.go` `openDB`, incl. busy_timeout notes).
 - Port check before start: `lsof -iTCP:8080 -sTCP:LISTEN`. A stale IPv4 listener makes a new process silently bind IPv6-only while requests still hit the old binary.
