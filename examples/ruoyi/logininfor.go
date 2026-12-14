@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ggo-framework/ggo/core"
-	"github.com/ggo-framework/ggo/kit/jobs"
+	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/kit/jobs"
 )
 
 // ---- 登录日志（sys_logininfor）：RuoYi 登录轨迹的查询/删除/清空/解锁 ----

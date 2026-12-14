@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ggo-framework/ggo/testkit"
+	"github.com/RunningShrimp/ggo/testkit"
 )
 
 func TestEvalT07Observability(t *testing.T) {

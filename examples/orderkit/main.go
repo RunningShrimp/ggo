@@ -14,12 +14,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ggo-framework/ggo/core"
-	"github.com/ggo-framework/ggo/kit/auth"
-	"github.com/ggo-framework/ggo/kit/config"
-	"github.com/ggo-framework/ggo/kit/jobs"
-	"github.com/ggo-framework/ggo/kit/obs"
-	"github.com/ggo-framework/ggo/kit/resilience"
+	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/kit/auth"
+	"github.com/RunningShrimp/ggo/kit/config"
+	"github.com/RunningShrimp/ggo/kit/jobs"
+	"github.com/RunningShrimp/ggo/kit/obs"
+	"github.com/RunningShrimp/ggo/kit/resilience"
 )
 
 // AppConfig 生产配置：config.yaml → config.<env>.yaml → ORDERKIT_* 环境变量

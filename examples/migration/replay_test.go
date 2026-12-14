@@ -14,9 +14,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ggo-framework/ggo/examples/migration"
-	"github.com/ggo-framework/ggo/examples/migration/legacy"
-	"github.com/ggo-framework/ggo/testkit"
+	"github.com/RunningShrimp/ggo/examples/migration"
+	"github.com/RunningShrimp/ggo/examples/migration/legacy"
+	"github.com/RunningShrimp/ggo/testkit"
 )
 
 type frozenExpect struct {

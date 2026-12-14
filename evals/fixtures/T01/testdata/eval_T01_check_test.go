@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/ggo-framework/ggo/testkit"
+	"github.com/RunningShrimp/ggo/testkit"
 )
 
 // TestEvalT01Stats 冻结 T01 行为断言：GET /v1/stats 返回订单计数，

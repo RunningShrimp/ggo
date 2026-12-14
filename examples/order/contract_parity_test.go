@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ggo-framework/ggo/core"
+	"github.com/RunningShrimp/ggo/core"
 )
 
 func parityJSON(t *testing.T, v any) any {

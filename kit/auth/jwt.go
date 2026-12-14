@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ggo-framework/ggo/core"
+	"github.com/RunningShrimp/ggo/core"
 )
 
 // ErrUnauthenticated 是认证失败哨兵；core 侧映射为 401。

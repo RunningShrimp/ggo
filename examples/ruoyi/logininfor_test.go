@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ggo-framework/ggo/testkit"
+	"github.com/RunningShrimp/ggo/testkit"
 )
 
 // pollLogininfor 轮询登录日志列表直到 cond 成立（异步队列落库有延迟，deadline 内每 20ms 查一次）。

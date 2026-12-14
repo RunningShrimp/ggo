@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ggo-framework/ggo/core"
+	"github.com/RunningShrimp/ggo/core"
 )
 
 // AdminConfig 是管理面构造配置（docs/design/02 §2.3：仅绑内网回环/Pod IP，

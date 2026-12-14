@@ -25,9 +25,9 @@
 
 ## When 修改 `core/`、`kit/`、示例或业务模块（Repository Boundaries）
 
-- `core/` MUST have zero third-party runtime dependencies (Go 1.24+ stdlib only). 验证：`test -z "$(comm -23 <(go list -deps ./core/... | sort) <(go list std | sort) | grep -vE '^github.com/ggo-framework/ggo/core(/|$)')"`
-- `kit/*` packages may depend only on `core/` and stdlib. 验证：`test -z "$(comm -23 <(go list -deps ./kit/... | sort) <(go list std | sort) | grep -vE '^github.com/ggo-framework/ggo/(core|kit)(/|$)')"`
-- `testkit/`, `analyzer/`, and `cmd/ggo/` MUST NOT leak into `core/` runtime paths. 验证：`test -z "$(go list -deps ./core/... | grep -E '^github.com/ggo-framework/ggo/(testkit|analyzer|cmd)(/|$)')"`
+- `core/` MUST have zero third-party runtime dependencies (Go 1.24+ stdlib only). 验证：`test -z "$(comm -23 <(go list -deps ./core/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/core(/|$)')"`
+- `kit/*` packages may depend only on `core/` and stdlib. 验证：`test -z "$(comm -23 <(go list -deps ./kit/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/(core|kit)(/|$)')"`
+- `testkit/`, `analyzer/`, and `cmd/ggo/` MUST NOT leak into `core/` runtime paths. 验证：`test -z "$(go list -deps ./core/... | grep -E '^github.com/RunningShrimp/ggo/(testkit|analyzer|cmd)(/|$)')"`
 - Every HTTP endpoint MUST declare an explicit auth policy (`Public`, `RequireAuth`, or `RequirePerm`). 验证：`go run ./cmd/ggo check --mode=audit --format=json`（analyzer 规则 GGO004，识别 Get、Post、Put、Patch、Delete、Raw 注册调用）
 - Follow the Single Handling Rule for errors: either wrap and return (`%w`), or log once at the boundary — never both. 验证：`go run ./cmd/ggo check --mode=audit --format=json`（analyzer 规则 GGO002）
 

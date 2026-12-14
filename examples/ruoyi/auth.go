@@ -15,8 +15,8 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/ggo-framework/ggo/core"
-	"github.com/ggo-framework/ggo/kit/auth"
+	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/kit/auth"
 )
 
 // ---- RuoYi 响应形状（WithResponseEnvelope(false)：直接序列化 handler 返回值）----

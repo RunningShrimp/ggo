@@ -5,8 +5,8 @@ index da41215..e73e01d 100644
 @@ -5,17 +5,28 @@ package main
  
  import (
- 	"github.com/ggo-framework/ggo/core"
-+	"github.com/ggo-framework/ggo/kit/obs"
+ 	"github.com/RunningShrimp/ggo/core"
++	"github.com/RunningShrimp/ggo/kit/obs"
  )
  
  // OrderModule 实现 core.Module；OnStart/OnStop 按需可选。

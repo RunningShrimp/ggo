@@ -15,7 +15,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/ggo-framework/ggo/kit/data"
+	"github.com/RunningShrimp/ggo/kit/data"
 )
 
 //go:embed schema.sql

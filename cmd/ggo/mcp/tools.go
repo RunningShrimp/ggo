@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ggo-framework/ggo/analyzer"
+	"github.com/RunningShrimp/ggo/analyzer"
 )
 
 // toolDefinitions 返回 4 个工具的确定性 Schema。

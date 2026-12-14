@@ -15,13 +15,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ggo-framework/ggo/core"
-	"github.com/ggo-framework/ggo/kit/auth"
-	"github.com/ggo-framework/ggo/kit/data"
-	"github.com/ggo-framework/ggo/kit/jobs"
-	"github.com/ggo-framework/ggo/kit/obs"
-	"github.com/ggo-framework/ggo/kit/resilience"
-	"github.com/ggo-framework/ggo/testkit"
+	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/kit/auth"
+	"github.com/RunningShrimp/ggo/kit/data"
+	"github.com/RunningShrimp/ggo/kit/jobs"
+	"github.com/RunningShrimp/ggo/kit/obs"
+	"github.com/RunningShrimp/ggo/kit/resilience"
+	"github.com/RunningShrimp/ggo/testkit"
 )
 
 // ---- §A 构造器新旧映射与签名契约 ----

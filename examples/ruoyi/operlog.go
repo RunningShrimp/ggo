@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/ggo-framework/ggo/core"
-	"github.com/ggo-framework/ggo/kit/jobs"
+	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/kit/jobs"
 )
 
 // businessTypeMap 把 HTTP 方法映射为 RuoYi 操作类别（1新增 2修改 3删除）。

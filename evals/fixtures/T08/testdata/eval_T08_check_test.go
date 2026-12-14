@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/ggo-framework/ggo/kit/config"
+	"github.com/RunningShrimp/ggo/kit/config"
 )
 
 func TestEvalT08Config(t *testing.T) {

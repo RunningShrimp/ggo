@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ggo-framework/ggo/core"
-	"github.com/ggo-framework/ggo/kit/jobs"
+	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/kit/jobs"
 )
 
 func newWorker(t *testing.T, conc, size int) *jobs.Worker {

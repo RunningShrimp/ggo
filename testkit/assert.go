@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/ggo-framework/ggo/core"
+	"github.com/RunningShrimp/ggo/core"
 )
 
 // ResponseAssertion 对单次请求结果执行链式断言。

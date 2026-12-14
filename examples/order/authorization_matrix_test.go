@@ -7,7 +7,7 @@ package main
 import (
 	"testing"
 
-	"github.com/ggo-framework/ggo/testkit"
+	"github.com/RunningShrimp/ggo/testkit"
 )
 
 func matrixApp(t *testing.T) (*OrderRepo, *testkit.TestApp) {

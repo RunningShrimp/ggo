@@ -4,7 +4,7 @@
 package main
 
 import (
-	"github.com/ggo-framework/ggo/core"
+	"github.com/RunningShrimp/ggo/core"
 )
 
 // OrderModule 实现 core.Module；OnStart/OnStop 按需可选。

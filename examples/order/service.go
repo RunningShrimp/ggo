@@ -3,7 +3,7 @@
 package main
 
 import (
-	"github.com/ggo-framework/ggo/core"
+	"github.com/RunningShrimp/ggo/core"
 )
 
 // skuPrices 演示价目表；生产环境由配置中心或定价服务提供。

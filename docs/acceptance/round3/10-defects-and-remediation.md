@@ -47,6 +47,11 @@ govulncheck -mode=binary /tmp/ggo-fixed            # rc=0（已实证）
 - **回归要求**：`verify_release.sh` PASS；另在空目录 `GOFLAGS=-mod=mod go get` 实测。
 - **通过条件**：干净容器内可下载并编译通过。
 - **关联**：X-PUB、B1、阶段 8「干净环境安装」。
+- **修复与验证（2026-12-14，用户裁决：改模块路径）**：
+  - 模块路径改为 `github.com/RunningShrimp/ggo`，替换 74 个文件（go.mod、代码导入、CLI testdata 模块、18 个评测参考补丁、发布脚本、AGENTS 门禁命令、README/CHANGELOG）；analyzer 夹具桩目录迁到 `testdata/src/github.com/RunningShrimp/ggo/core`；`examples/orderkit` 两个被 .gitignore 忽略的测试同步替换。
+  - 发现并修复发布校验假阳性：`go mod download` 不校验 go.mod 声明路径，旧检查会对不匹配路径返回 PASS；现改为空模块 `GOFLAGS=-mod=mod go get`。
+  - 复跑：五门禁全绿（build/vet/gofmt/race 17 ok 0 FAIL/audit total=0）、三条依赖边界空、check_vuln rc=0、离线校准 v1 10/10 + v2 13/13。
+  - 现状：`verify_release.sh v0.1.0` 仍 `RESULT: FAIL (missing=1)`——v0.1.0 早于重命名，空目录 `go get` 报 `module declares its path as: github.com/ggo-framework/ggo`。需发布新标签（次版本 v0.2.0）后复验；D-R3-02 从「待组织迁移」转为「待新标签发布」。
 
 ---
 

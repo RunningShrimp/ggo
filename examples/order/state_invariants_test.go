@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ggo-framework/ggo/testkit"
+	"github.com/RunningShrimp/ggo/testkit"
 )
 
 var statePerms = []string{"order:create", "order:pay", "order:cancel"}

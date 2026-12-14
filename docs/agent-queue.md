@@ -610,3 +610,15 @@ PY
 **共同检查**：五组同名测试各 3 条 pass 事件齐全（无空集/跳过/替身抵扣）；未覆盖项如实登记（证书轮换=明文回环 N/A、跨主机分区未测、统计围栏为 ≥ 语义、消费者重平衡细分未单列）；试点组合通过≠生产可用（docs/distributed-ecosystem.md:104 连续生产 30 天另计）；X-05 数据库验证不计入 F（组件为缓存/代理，非数据库）。
 
 **未解决事项**：X-03（脱敏样本）、X-06（bench 矩阵窗口）、X-08（试用者）、X-09/X-10/X-11 维持 WAIT（外部条件）；P6-06 WAIT（M9 生产条件未核验）；试点工程与 compat 工程未入 git（独立演示工程，收口提交仅主仓 docs/队列）；GH Actions 计费锁与组织迁移（X-PUB 遗留）仍待用户。
+
+#### H036 · D-R3-02 · 已完成（本地；发布待新标签） · 2026-12-14 21:53 · lead
+
+**基线和范围**：用户 2026-12-14 裁决「改模块路径并全量替换导入」（不建 ggo-framework 组织）。范围=`github.com/ggo-framework/ggo` → `github.com/RunningShrimp/ggo`：代码导入、CLI testdata 模块、analyzer 夹具桩、evals 参考补丁与校准、发布校验脚本、AGENTS 门禁命令、README/CHANGELOG；历史验收证据与评测样本保持旧路径（当时运行的记录）。
+
+**已做工作**：74 个文件替换 + `examples/orderkit` 两个被 .gitignore 忽略的测试同步替换；analyzer 桩目录迁移到 `testdata/src/github.com/RunningShrimp/ggo/core`；README 安装说明改为「路径已对齐、v0.1.0 早于重命名」；CHANGELOG 增 Unreleased 破坏性变更；`verify_release.sh` 的 MODULE 更新，并修复安装检查假阳性——原 `go mod download` 不校验 go.mod 声明路径，改为空模块 `GOFLAGS=-mod=mod go get`；离线校准存档按新夹具重基（v1/v2）。
+
+**复现与验收**：FMT-CLEAN、BUILD-OK、VET-OK、audit passed=True total=0、DEP1/2/3 空；`go test -race -count=1 ./...` 17 ok 0 FAIL（/tmp/h036-tests.txt）；`bash scripts/check_vuln.sh` rc=0（二进制 path=github.com/RunningShrimp/ggo/cmd/ggo，go1.27.5，No vulnerabilities found）；`verify_fixtures.py` v1 10/10、v2 13/13 CALIBRATION-OK；`verify_release.sh v0.1.0 --skip-install` PASS。
+
+**未解决事项**：`verify_release.sh v0.1.0` 全量仍 FAIL(missing=1)：空目录 `go get` 报 `module declares its path as: github.com/ggo-framework/ggo`。v0.1.0 早于重命名，需发布新标签（按 CHANGELOG 策略为次版本 v0.2.0）后复验；D-R3-02 由「待组织迁移」转为「待新标签发布」，缺陷计数不变。工作树未提交；CI 计费锁不变。
+
+**继续位置**：授权范围内无其他代码任务；发布新标签需用户明确授权。

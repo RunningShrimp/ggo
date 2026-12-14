@@ -2,7 +2,7 @@
 // declare an explicit auth policy.
 package authn
 
-import "github.com/ggo-framework/ggo/core"
+import "github.com/RunningShrimp/ggo/core"
 
 type createReq struct{ Name string }
 type createResp struct{ ID string }

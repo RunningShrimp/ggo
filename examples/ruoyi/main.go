@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/ggo-framework/ggo/core"
+	"github.com/RunningShrimp/ggo/core"
 )
 
 // moduleFunc 是函数式 core.Module 适配器。

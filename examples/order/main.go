@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/ggo-framework/ggo/core"
+	"github.com/RunningShrimp/ggo/core"
 )
 
 // demoVerifier 从演示头构造 Principal；缺 X-Demo-User 视为未认证。

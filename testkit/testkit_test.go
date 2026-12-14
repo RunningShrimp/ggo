@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ggo-framework/ggo/core"
+	"github.com/RunningShrimp/ggo/core"
 )
 
 // ---- 测试夹具：最小订单模块 ----

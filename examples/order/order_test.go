@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/ggo-framework/ggo/core"
-	"github.com/ggo-framework/ggo/testkit"
+	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/testkit"
 )
 
 func newOrderApp(t *testing.T) *testkit.TestApp {

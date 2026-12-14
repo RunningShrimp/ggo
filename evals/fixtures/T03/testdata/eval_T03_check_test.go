@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/ggo-framework/ggo/testkit"
+	"github.com/RunningShrimp/ggo/testkit"
 )
 
 // stubStock 库存替身：计数并可注入失败。

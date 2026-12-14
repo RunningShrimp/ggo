@@ -1,4 +1,4 @@
-module github.com/ggo-framework/ggo
+module github.com/RunningShrimp/ggo
 
 go 1.26.0
 

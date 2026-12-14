@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/ggo-framework/ggo/cmd/ggo/mcp"
+	"github.com/RunningShrimp/ggo/cmd/ggo/mcp"
 )
 
 // cmdMCP 启动 stdio MCP server（docs/harness-and-boundaries.md §4）。

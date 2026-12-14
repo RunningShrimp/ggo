@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ggo-framework/ggo/core"
+	"github.com/RunningShrimp/ggo/core"
 )
 
 func TestNewLoggerRequiresService(t *testing.T) {

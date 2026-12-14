@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/ggo-framework/ggo/analyzer"
+	"github.com/RunningShrimp/ggo/analyzer"
 )
 
 const version = "0.1.0"

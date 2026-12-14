@@ -15,7 +15,7 @@ import (
 // corePkg is the import path of the framework kernel. Rules resolve
 // framework symbols against this path through type information, so import
 // aliases and dot-imports are handled correctly.
-const corePkg = "github.com/ggo-framework/ggo/core"
+const corePkg = "github.com/RunningShrimp/ggo/core"
 
 // ruleFix carries the advisory "报错即 Prompt" suggested_fix per rule. It is
 // applied by the run layer; analysistest fixtures only assert messages.

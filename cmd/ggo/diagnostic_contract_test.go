@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ggo-framework/ggo/analyzer"
+	"github.com/RunningShrimp/ggo/analyzer"
 )
 
 func repoRoot(t *testing.T) string {

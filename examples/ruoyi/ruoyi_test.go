@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ggo-framework/ggo/core"
-	"github.com/ggo-framework/ggo/testkit"
+	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/testkit"
 )
 
 // newRuoYiApp 组装一个内存外的临时 SQLite 全链路 TestApp（登录→JWT→鉴权→CRUD→健康）。

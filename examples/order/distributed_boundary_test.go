@@ -31,9 +31,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ggo-framework/ggo/core"
-	"github.com/ggo-framework/ggo/kit/jobs"
-	"github.com/ggo-framework/ggo/testkit"
+	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/kit/jobs"
+	"github.com/RunningShrimp/ggo/testkit"
 )
 
 // ---- 场景 1：报价桥与调用预算 ----

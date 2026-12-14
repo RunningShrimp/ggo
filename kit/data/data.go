@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ggo-framework/ggo/core"
-	"github.com/ggo-framework/ggo/kit/data/sqltx"
+	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/kit/data/sqltx"
 )
 
 // TxManager 在事务边界内执行 fn：nil 提交、error/panic 回滚；外层事务默认

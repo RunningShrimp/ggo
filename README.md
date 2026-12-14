@@ -15,7 +15,7 @@ cd ggo
 
 本仓库需要 [Go 1.26.0 或更高版本](go.mod)。先在仓库根目录启动[订单示例](examples/order/)，再用 `curl` 发送请求。
 
-> [go.mod](go.mod) 里的模块路径还是 `github.com/ggo-framework/ggo`，和托管地址不一致，`go get` 暂时装不到这个框架。想在自己的项目里引用，请用上面克隆的本仓库，在自己的 `go.mod` 里加一行 `replace github.com/ggo-framework/ggo => <本仓库本地路径>`。
+> 模块路径为 `github.com/RunningShrimp/ggo`，与托管地址一致。公开标签 `v0.1.0` 早于这次重命名，`go get` 需等下一个版本发布；在那之前，请克隆本仓库，在自己的 `go.mod` 里加一行 `replace github.com/RunningShrimp/ggo => <本仓库本地路径>`。
 
 ```sh
 go run ./examples/order
@@ -93,7 +93,7 @@ import (
 	"context"
 	"log"
 
-	"github.com/ggo-framework/ggo/core"
+	"github.com/RunningShrimp/ggo/core"
 )
 
 type greeter struct{}

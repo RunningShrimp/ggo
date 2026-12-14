@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/ggo-framework/ggo/core"
+	"github.com/RunningShrimp/ggo/core"
 )
 
 // APIKeyConfig 是 API Key Verifier 构造配置（docs/design/02 §4.2）。

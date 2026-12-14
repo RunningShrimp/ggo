@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ggo-framework/ggo/core"
+	"github.com/RunningShrimp/ggo/core"
 )
 
 // tokenBucket 是惰性补充的令牌桶：每次 Allow 按流逝时间补桶。

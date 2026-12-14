@@ -10,8 +10,8 @@ index 0000000..d830c2d
 +	"context"
 +	"errors"
 +
-+	"github.com/ggo-framework/ggo/core"
-+	"github.com/ggo-framework/ggo/kit/jobs"
++	"github.com/RunningShrimp/ggo/core"
++	"github.com/RunningShrimp/ggo/kit/jobs"
 +)
 +
 +// CouponJobType 优惠券投递任务类型。

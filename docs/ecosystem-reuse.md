@@ -84,7 +84,7 @@ package data_test
 import (
 	"context"
 	"database/sql"
-	"github.com/ggo-framework/ggo/kit/data"
+	"github.com/RunningShrimp/ggo/kit/data"
 	"testing"
 	"time"
 )

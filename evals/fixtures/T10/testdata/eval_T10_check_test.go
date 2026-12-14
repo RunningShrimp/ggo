@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ggo-framework/ggo/core"
-	"github.com/ggo-framework/ggo/kit/jobs"
+	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/kit/jobs"
 )
 
 func TestEvalT10JobsBackpressure(t *testing.T) {

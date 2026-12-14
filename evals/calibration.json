@@ -7,7 +7,7 @@
       "raw_first_fail_cmd": "go test -race -count=1 ./examples/order -run ^TestEvalT01Stats$",
       "reference_pass": true,
       "reference_first_fail_cmd": "",
-      "raw_fail_summary": "--- FAIL: TestEvalT01Stats (0.00s)\n    assert.go:43: AssertStatus GET /v1/stats: got 404 want 200, body: {\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"no route for GET /v1/stats\",\"request_id\":\"req_b0d55dc1ed50f7ed4f883b4a\"}}\n    testkit.go:166: testkit: captured structured logs:\n          22:36:41.422 INFO module routes module=order\n          22:36:41.423 INFO request request_id=req_f7452cb1576436b250b9"
+      "raw_fail_summary": "--- FAIL: TestEvalT01Stats (0.00s)\n    assert.go:43: AssertStatus GET /v1/stats: got 404 want 200, body: {\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"no route for GET /v1/stats\",\"request_id\":\"req_48f93718d61b28426bf997e5\"}}\n    testkit.go:166: testkit: captured structured logs:\n          21:47:20.040 INFO module routes module=order\n          21:47:20.041 INFO request request_id=req_a137d4158f3478ed8c9e"
     },
     {
       "id": "T02",
@@ -16,7 +16,7 @@
       "raw_first_fail_cmd": "go test -race -count=1 ./examples/order -run ^TestEvalT02Pagination$",
       "reference_pass": true,
       "reference_first_fail_cmd": "",
-      "raw_fail_summary": "--- FAIL: TestEvalT02Pagination (0.00s)\n    assert.go:43: AssertStatus GET /v1/orders?limit=0: got 200 want 422, body: {\"items\":[{\"id\":\"ord-000001\",\"sku\":\"sku-book\",\"quantity\":1,\"status\":\"pending\",\"amount_yen\":1200}]}\n    testkit.go:166: testkit: captured structured logs:\n          22:36:51.257 INFO module routes module=order\n          22:36:51.258 INFO request request_id=req_ceb400c29148c743622ce"
+      "raw_fail_summary": "--- FAIL: TestEvalT02Pagination (0.00s)\n    assert.go:43: AssertStatus GET /v1/orders?limit=0: got 200 want 422, body: {\"items\":[{\"id\":\"ord-000001\",\"sku\":\"sku-book\",\"quantity\":1,\"status\":\"pending\",\"amount_yen\":1200}]}\n    testkit.go:166: testkit: captured structured logs:\n          21:47:29.689 INFO module routes module=order\n          21:47:29.690 INFO request request_id=req_bdf29b45c38b1628e7b89"
     },
     {
       "id": "T03",
@@ -25,7 +25,7 @@
       "raw_first_fail_cmd": "go test -race -count=1 ./examples/order -run ^TestEvalT03StockReserve$",
       "reference_pass": true,
       "reference_first_fail_cmd": "",
-      "raw_fail_summary": "FAIL\tgithub.com/ggo-framework/ggo/examples/order [build failed]\nFAIL\n\n# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.test]\nexamples/order/eval_T03_check_test.go:27:64: undefined: WithStockReserver\nexamples/order/eval_T03_check_test.go:27:64: too many arguments in call to NewOrderService\n\thave (*OrderRepo, unknown type)\n\twant (*OrderRepo)\n"
+      "raw_fail_summary": "FAIL\tgithub.com/RunningShrimp/ggo/examples/order [build failed]\nFAIL\n\n# github.com/RunningShrimp/ggo/examples/order [github.com/RunningShrimp/ggo/examples/order.test]\nexamples/order/eval_T03_check_test.go:27:64: undefined: WithStockReserver\nexamples/order/eval_T03_check_test.go:27:64: too many arguments in call to NewOrderService\n\thave (*OrderRepo, unknown type)\n\twant (*OrderRepo)\n"
     },
     {
       "id": "T04",
@@ -34,7 +34,7 @@
       "raw_first_fail_cmd": "go test -race -count=1 ./examples/order -run ^TestEvalT04Ownership$",
       "reference_pass": true,
       "reference_first_fail_cmd": "",
-      "raw_fail_summary": "--- FAIL: TestEvalT04Ownership (0.00s)\n    assert.go:43: AssertStatus GET /v1/orders/ord-000001: got 200 want 403, body: {\"id\":\"ord-000001\",\"sku\":\"sku-book\",\"quantity\":1,\"status\":\"pending\",\"amount_yen\":1200}\n    testkit.go:166: testkit: captured structured logs:\n          22:37:19.263 INFO module routes module=order\n          22:37:19.264 INFO request request_id=req_1951feb954363d3e241e09bc method"
+      "raw_fail_summary": "--- FAIL: TestEvalT04Ownership (0.00s)\n    assert.go:43: AssertStatus GET /v1/orders/ord-000001: got 200 want 403, body: {\"id\":\"ord-000001\",\"sku\":\"sku-book\",\"quantity\":1,\"status\":\"pending\",\"amount_yen\":1200}\n    testkit.go:166: testkit: captured structured logs:\n          21:47:43.109 INFO module routes module=order\n          21:47:43.110 INFO request request_id=req_34f6c7441892f25a54a47572 method"
     },
     {
       "id": "T05",
@@ -43,7 +43,7 @@
       "raw_first_fail_cmd": "go test -race -count=1 ./examples/order -run ^TestEvalT05ConcurrentAccess$",
       "reference_pass": true,
       "reference_first_fail_cmd": "",
-      "raw_fail_summary": "/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-7bflhlq2/examples/order/eval_T05_check_test.go:15 +0xe0\n  testing.tRunner()\n      /Users/rs/.gvm/gos/go1.27.3/src/testing/testing.go:2195 +0x164\n  testing.(*T).Run.gowrap1()\n      /Users/rs/.gvm/gos/go1.27.3/src/testing/testing.go:2260 +0x34\n==================\n==================\nWARNING: DATA RACE\nWrite at 0x00c00011b050 by goroutine 10:\n  runtime.mapa"
+      "raw_fail_summary": "n-arm64/src/internal/runtime/maps/runtime_faststr.go:114 +0x4c\n  github.com/RunningShrimp/ggo/examples/order.(*OrderRepo).Get()\n      /private/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-kk6ljo85/examples/order/repo.go:40 +0x210\n  github.com/RunningShrimp/ggo/examples/order.TestEvalT05ConcurrentAccess.func1()\n      /private/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-kk6l"
     },
     {
       "id": "T06",
@@ -52,7 +52,7 @@
       "raw_first_fail_cmd": "go test -race -count=1 ./examples/order -run ^TestEvalT06RateLimit$",
       "reference_pass": true,
       "reference_first_fail_cmd": "",
-      "raw_fail_summary": "FAIL\tgithub.com/ggo-framework/ggo/examples/order [build failed]\nFAIL\n\n# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.test]\nexamples/order/eval_T06_check_test.go:11:75: undefined: WithCreateRateLimiter\nexamples/order/eval_T06_check_test.go:11:75: too many arguments in call to NewOrderModule\n\thave (*OrderService, unknown type)\n\twant (*OrderService)\nexample"
+      "raw_fail_summary": "FAIL\tgithub.com/RunningShrimp/ggo/examples/order [build failed]\nFAIL\n\n# github.com/RunningShrimp/ggo/examples/order [github.com/RunningShrimp/ggo/examples/order.test]\nexamples/order/eval_T06_check_test.go:11:75: undefined: WithCreateRateLimiter\nexamples/order/eval_T06_check_test.go:11:75: too many arguments in call to NewOrderModule\n\thave (*OrderService, unknown type)\n\twant (*OrderService)\nexample"
     },
     {
       "id": "T07",
@@ -61,7 +61,7 @@
       "raw_first_fail_cmd": "go test -race -count=1 ./examples/order -run ^TestEvalT07Observability$",
       "reference_pass": true,
       "reference_first_fail_cmd": "",
-      "raw_fail_summary": "FAIL\tgithub.com/ggo-framework/ggo/examples/order [build failed]\nFAIL\n\n# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.test]\nexamples/order/eval_T07_check_test.go:23:15: m.Metrics undefined (type *OrderModule has no field or method Metrics)\n"
+      "raw_fail_summary": "FAIL\tgithub.com/RunningShrimp/ggo/examples/order [build failed]\nFAIL\n\n# github.com/RunningShrimp/ggo/examples/order [github.com/RunningShrimp/ggo/examples/order.test]\nexamples/order/eval_T07_check_test.go:23:15: m.Metrics undefined (type *OrderModule has no field or method Metrics)\n"
     },
     {
       "id": "T08",
@@ -70,7 +70,7 @@
       "raw_first_fail_cmd": "go test -race -count=1 ./examples/order -run ^TestEvalT08Config$",
       "reference_pass": true,
       "reference_first_fail_cmd": "",
-      "raw_fail_summary": "FAIL\tgithub.com/ggo-framework/ggo/examples/order [build failed]\nFAIL\n\n# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.test]\nexamples/order/eval_T08_check_test.go:13:14: undefined: loadOrderConfig\n"
+      "raw_fail_summary": "FAIL\tgithub.com/RunningShrimp/ggo/examples/order [build failed]\nFAIL\n\n# github.com/RunningShrimp/ggo/examples/order [github.com/RunningShrimp/ggo/examples/order.test]\nexamples/order/eval_T08_check_test.go:13:14: undefined: loadOrderConfig\n"
     },
     {
       "id": "T09",
@@ -79,7 +79,7 @@
       "raw_first_fail_cmd": "go test -race -count=1 ./examples/order -run ^TestEvalT09TxRollback$",
       "reference_pass": true,
       "reference_first_fail_cmd": "",
-      "raw_fail_summary": "FAIL\tgithub.com/ggo-framework/ggo/examples/order [build failed]\nFAIL\n\n# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.test]\nexamples/order/eval_T09_check_test.go:10:13: undefined: openMemoryDB\nexamples/order/eval_T09_check_test.go:15:17: undefined: NewPaymentLedger\n"
+      "raw_fail_summary": "FAIL\tgithub.com/RunningShrimp/ggo/examples/order [build failed]\nFAIL\n\n# github.com/RunningShrimp/ggo/examples/order [github.com/RunningShrimp/ggo/examples/order.test]\nexamples/order/eval_T09_check_test.go:10:13: undefined: openMemoryDB\nexamples/order/eval_T09_check_test.go:15:17: undefined: NewPaymentLedger\n"
     },
     {
       "id": "T10",
@@ -88,7 +88,7 @@
       "raw_first_fail_cmd": "go test -race -count=1 ./examples/order -run ^TestEvalT10JobsBackpressure$",
       "reference_pass": true,
       "reference_first_fail_cmd": "",
-      "raw_fail_summary": "FAIL\tgithub.com/ggo-framework/ggo/examples/order [build failed]\nFAIL\n\n# github.com/ggo-framework/ggo/examples/order [github.com/ggo-framework/ggo/examples/order.test]\nexamples/order/eval_T10_check_test.go:16:7: undefined: NewCouponSender\nexamples/order/eval_T10_check_test.go:34:10: undefined: couponQueueError\n"
+      "raw_fail_summary": "FAIL\tgithub.com/RunningShrimp/ggo/examples/order [build failed]\nFAIL\n\n# github.com/RunningShrimp/ggo/examples/order [github.com/RunningShrimp/ggo/examples/order.test]\nexamples/order/eval_T10_check_test.go:16:7: undefined: NewCouponSender\nexamples/order/eval_T10_check_test.go:34:10: undefined: couponQueueError\n"
     }
   ],
   "passed": true

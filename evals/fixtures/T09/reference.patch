@@ -12,8 +12,8 @@ index 0000000..67aaf29
 +
 +	_ "modernc.org/sqlite"
 +
-+	"github.com/ggo-framework/ggo/kit/data"
-+	"github.com/ggo-framework/ggo/kit/data/sqltx"
++	"github.com/RunningShrimp/ggo/kit/data"
++	"github.com/RunningShrimp/ggo/kit/data/sqltx"
 +)
 +
 +// openMemoryDB 打开共享内存 SQLite：台账测试与演示复用同一 DSN。

@@ -11,8 +11,8 @@ index da41215..200d77d 100644
 +	"log/slog"
 +	"net/http"
 +
- 	"github.com/ggo-framework/ggo/core"
-+	"github.com/ggo-framework/ggo/kit/obs"
+ 	"github.com/RunningShrimp/ggo/core"
++	"github.com/RunningShrimp/ggo/kit/obs"
  )
  
  // OrderModule 实现 core.Module；OnStart/OnStop 按需可选。

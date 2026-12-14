@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ggo-framework/ggo/testkit"
+	"github.com/RunningShrimp/ggo/testkit"
 )
 
 func TestEvalT06RateLimit(t *testing.T) {

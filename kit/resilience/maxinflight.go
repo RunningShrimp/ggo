@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/ggo-framework/ggo/core"
+	"github.com/RunningShrimp/ggo/core"
 )
 
 // ErrCircuitOpen 是熔断器处于 Open 态时的快速失败哨兵错误。

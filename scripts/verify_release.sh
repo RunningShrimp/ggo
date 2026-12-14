@@ -11,7 +11,8 @@
 #   git show <TAG>:CHANGELOG.md     non-empty and its first version heading equals <TAG>;
 #   third-party notice file covers every direct dependency in <TAG>:go.mod;
 #   CLI version constant in <TAG>:cmd/ggo/main.go matches <TAG>;
-#   GOWORK=off go mod download -json github.com/ggo-framework/ggo@<TAG>.
+#   clean install: empty module + GOFLAGS=-mod=mod go get github.com/RunningShrimp/ggo@<TAG>.
+#   (go mod download does not validate the declared module path, so it is not used here.)
 #
 # Exit codes: 0 pass; 1 release assets missing; 2 version or toolchain mismatch.
 set -u
@@ -37,7 +38,7 @@ if [ -z "$ROOT" ]; then
   ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 fi
 
-MODULE=github.com/ggo-framework/ggo
+MODULE=github.com/RunningShrimp/ggo
 missing=0
 mismatch=0
 HAS_TAG=0
@@ -155,15 +156,17 @@ fi
 
 # --- clean module download (publish-dependent) ---
 if [ "$SKIP_INSTALL" -eq 1 ]; then
-  note "clean module download skipped (--skip-install)"
+  note "clean install check skipped (--skip-install)"
 elif [ "$HAS_TAG" -eq 0 ]; then
   pending "clean module download skipped: tag $TAG does not exist locally"
 else
-  if (cd "$ROOT" && GOWORK=off go mod download -json "$MODULE@$TAG" >/dev/null 2>&1); then
-    ok "clean module download $MODULE@$TAG"
+  probe=$(mktemp -d)
+  if (cd "$probe" && go mod init installprobe >/dev/null 2>&1 && GOFLAGS=-mod=mod go get "$MODULE@$TAG" >/dev/null 2>&1); then
+    ok "clean install go get $MODULE@$TAG"
   else
-    pending "module $MODULE@$TAG not downloadable (tag not published; actual publish is X-01)"
+    pending "module $MODULE@$TAG not installable (go get rejects the path, or the tag predates it; publish a new tag to close)"
   fi
+  rm -rf "$probe"
 fi
 
 if [ "$mismatch" -gt 0 ]; then RC=2; elif [ "$missing" -gt 0 ]; then RC=1; else RC=0; fi

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ggo-framework/ggo/kit/jobs"
+	"github.com/RunningShrimp/ggo/kit/jobs"
 )
 
 func TestEvalT10bStartStopDrain(t *testing.T) {

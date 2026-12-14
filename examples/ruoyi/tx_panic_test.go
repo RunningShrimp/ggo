@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/ggo-framework/ggo/kit/data"
-	"github.com/ggo-framework/ggo/kit/data/sqltx"
+	"github.com/RunningShrimp/ggo/kit/data"
+	"github.com/RunningShrimp/ggo/kit/data/sqltx"
 )
 
 // TestTxPanicRollback 用业务示例已有的真实 SQLite 驱动（modernc）固化事务

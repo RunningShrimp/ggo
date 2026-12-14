@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ggo-framework/ggo/core"
+	"github.com/RunningShrimp/ggo/core"
 )
 
 // 测试身份头规范：TestAuthVerifier 依据这些请求头构造 Principal，

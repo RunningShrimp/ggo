@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ggo-framework/ggo/kit/data"
-	"github.com/ggo-framework/ggo/kit/data/sqltx"
+	"github.com/RunningShrimp/ggo/kit/data"
+	"github.com/RunningShrimp/ggo/kit/data/sqltx"
 	_ "modernc.org/sqlite"
 )
 
