@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -222,9 +223,9 @@ func TestJWKSVerifier(t *testing.T) {
 			"e": base64.RawURLEncoding.EncodeToString(eBytes),
 		}},
 	}
-	fetches := 0
+	var fetches atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fetches++
+		fetches.Add(1)
 		_ = json.NewEncoder(w).Encode(doc)
 	}))
 	defer srv.Close()
@@ -241,31 +242,37 @@ func TestJWKSVerifier(t *testing.T) {
 	if !ok || rsaKey.N.Cmp(pub.N) != 0 {
 		t.Fatal("unexpected key material")
 	}
-	first := fetches
+	first := fetches.Load()
 	// 命中缓存：不再发起网络请求
 	if _, err := v.Key(context.Background(), "rsa-1"); err != nil {
 		t.Fatalf("cached Key: %v", err)
 	}
-	if fetches != first {
-		t.Fatalf("cache hit triggered refetch (%d -> %d)", first, fetches)
+	if fetches.Load() != first {
+		t.Fatalf("cache hit triggered refetch (%d -> %d)", first, fetches.Load())
 	}
 	// 未命中 kid：singleflight 再拉取一次后仍 not found
 	if _, err := v.Key(context.Background(), "missing"); err == nil {
 		t.Fatal("missing kid must error")
 	}
-	// 并发未命中只触发一次拉取
-	fetches = 0
+	// 并发未命中只触发一次拉取。用刷新后能命中的 kid：flight 完成后的迟到调用
+	// 会命中缓存，计数不再依赖 8 个 goroutine 的相对调度。
+	v.mu.Lock()
+	v.keys = map[string]any{}
+	v.mu.Unlock()
+	fetches.Store(0)
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, _ = v.Key(context.Background(), "missing-2")
+			if _, err := v.Key(context.Background(), "rsa-1"); err != nil {
+				t.Errorf("concurrent Key: %v", err)
+			}
 		}()
 	}
 	wg.Wait()
-	if fetches != 1 {
-		t.Fatalf("concurrent miss fetched %d times, want 1", fetches)
+	if got := fetches.Load(); got != 1 {
+		t.Fatalf("concurrent miss fetched %d times, want 1", got)
 	}
 	// 构造期端点不可达 Fail-Fast
 	if _, err := NewJWKSVerifier(context.Background(), WithURL("http://127.0.0.1:1/jwks")); err == nil {
