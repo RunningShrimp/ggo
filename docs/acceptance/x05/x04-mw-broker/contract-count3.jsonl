@@ -1,0 +1,64 @@
+{"Time":"2026-12-14T19:04:43.964094+08:00","Action":"start","Package":"example.com/x04-compat/mw-broker"}
+{"Time":"2026-12-14T19:04:44.080466+08:00","Action":"run","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract"}
+{"Time":"2026-12-14T19:04:44.080674+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract","Output":"=== RUN   TestBrokerContract\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.080704+08:00","Action":"run","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/auth_reject"}
+{"Time":"2026-12-14T19:04:44.080705+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/auth_reject","Output":"=== RUN   TestBrokerContract/auth_reject\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.080711+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/auth_reject","Output":"--- PASS: TestBrokerContract/auth_reject (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.080713+08:00","Action":"pass","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/auth_reject","Elapsed":0}
+{"Time":"2026-12-14T19:04:44.08072+08:00","Action":"run","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/cancel_propagation"}
+{"Time":"2026-12-14T19:04:44.080722+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/cancel_propagation","Output":"=== RUN   TestBrokerContract/cancel_propagation\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.080725+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/cancel_propagation","Output":"--- PASS: TestBrokerContract/cancel_propagation (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.080727+08:00","Action":"pass","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/cancel_propagation","Elapsed":0}
+{"Time":"2026-12-14T19:04:44.080742+08:00","Action":"run","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/error_recorded_once"}
+{"Time":"2026-12-14T19:04:44.080743+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/error_recorded_once","Output":"=== RUN   TestBrokerContract/error_recorded_once\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.080768+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/error_recorded_once","Output":"--- PASS: TestBrokerContract/error_recorded_once (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.080774+08:00","Action":"pass","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/error_recorded_once","Elapsed":0}
+{"Time":"2026-12-14T19:04:44.080796+08:00","Action":"run","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/response_status"}
+{"Time":"2026-12-14T19:04:44.080808+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/response_status","Output":"=== RUN   TestBrokerContract/response_status\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.080816+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/response_status","Output":"--- PASS: TestBrokerContract/response_status (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.08082+08:00","Action":"pass","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/response_status","Elapsed":0}
+{"Time":"2026-12-14T19:04:44.080828+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract","Output":"--- PASS: TestBrokerContract (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.080835+08:00","Action":"pass","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract","Elapsed":0}
+{"Time":"2026-12-14T19:04:44.080859+08:00","Action":"run","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract"}
+{"Time":"2026-12-14T19:04:44.08086+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract","Output":"=== RUN   TestBrokerContract\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.080868+08:00","Action":"run","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/auth_reject"}
+{"Time":"2026-12-14T19:04:44.080869+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/auth_reject","Output":"=== RUN   TestBrokerContract/auth_reject\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.080891+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/auth_reject","Output":"--- PASS: TestBrokerContract/auth_reject (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.080898+08:00","Action":"pass","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/auth_reject","Elapsed":0}
+{"Time":"2026-12-14T19:04:44.080901+08:00","Action":"run","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/cancel_propagation"}
+{"Time":"2026-12-14T19:04:44.080902+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/cancel_propagation","Output":"=== RUN   TestBrokerContract/cancel_propagation\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.080959+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/cancel_propagation","Output":"--- PASS: TestBrokerContract/cancel_propagation (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.080964+08:00","Action":"pass","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/cancel_propagation","Elapsed":0}
+{"Time":"2026-12-14T19:04:44.08098+08:00","Action":"run","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/error_recorded_once"}
+{"Time":"2026-12-14T19:04:44.080983+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/error_recorded_once","Output":"=== RUN   TestBrokerContract/error_recorded_once\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.081065+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/error_recorded_once","Output":"--- PASS: TestBrokerContract/error_recorded_once (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.081072+08:00","Action":"pass","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/error_recorded_once","Elapsed":0}
+{"Time":"2026-12-14T19:04:44.081074+08:00","Action":"run","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/response_status"}
+{"Time":"2026-12-14T19:04:44.081075+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/response_status","Output":"=== RUN   TestBrokerContract/response_status\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.081102+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/response_status","Output":"--- PASS: TestBrokerContract/response_status (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.081112+08:00","Action":"pass","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/response_status","Elapsed":0}
+{"Time":"2026-12-14T19:04:44.081159+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract","Output":"--- PASS: TestBrokerContract (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.081162+08:00","Action":"pass","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract","Elapsed":0}
+{"Time":"2026-12-14T19:04:44.081181+08:00","Action":"run","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract"}
+{"Time":"2026-12-14T19:04:44.081182+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract","Output":"=== RUN   TestBrokerContract\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.0812+08:00","Action":"run","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/auth_reject"}
+{"Time":"2026-12-14T19:04:44.081202+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/auth_reject","Output":"=== RUN   TestBrokerContract/auth_reject\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.08122+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/auth_reject","Output":"--- PASS: TestBrokerContract/auth_reject (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.081241+08:00","Action":"pass","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/auth_reject","Elapsed":0}
+{"Time":"2026-12-14T19:04:44.081244+08:00","Action":"run","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/cancel_propagation"}
+{"Time":"2026-12-14T19:04:44.081244+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/cancel_propagation","Output":"=== RUN   TestBrokerContract/cancel_propagation\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.081273+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/cancel_propagation","Output":"--- PASS: TestBrokerContract/cancel_propagation (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.081276+08:00","Action":"pass","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/cancel_propagation","Elapsed":0}
+{"Time":"2026-12-14T19:04:44.081287+08:00","Action":"run","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/error_recorded_once"}
+{"Time":"2026-12-14T19:04:44.081289+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/error_recorded_once","Output":"=== RUN   TestBrokerContract/error_recorded_once\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.081308+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/error_recorded_once","Output":"--- PASS: TestBrokerContract/error_recorded_once (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.081331+08:00","Action":"pass","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/error_recorded_once","Elapsed":0}
+{"Time":"2026-12-14T19:04:44.081334+08:00","Action":"run","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/response_status"}
+{"Time":"2026-12-14T19:04:44.081335+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/response_status","Output":"=== RUN   TestBrokerContract/response_status\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.081344+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/response_status","Output":"--- PASS: TestBrokerContract/response_status (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.081347+08:00","Action":"pass","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract/response_status","Elapsed":0}
+{"Time":"2026-12-14T19:04:44.081361+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract","Output":"--- PASS: TestBrokerContract (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:44.081366+08:00","Action":"pass","Package":"example.com/x04-compat/mw-broker","Test":"TestBrokerContract","Elapsed":0}
+{"Time":"2026-12-14T19:04:44.081376+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-14T19:04:45.088183+08:00","Action":"output","Package":"example.com/x04-compat/mw-broker","Output":"ok  \texample.com/x04-compat/mw-broker\t1.124s\n"}
+{"Time":"2026-12-14T19:04:45.088216+08:00","Action":"pass","Package":"example.com/x04-compat/mw-broker","Elapsed":1.124}

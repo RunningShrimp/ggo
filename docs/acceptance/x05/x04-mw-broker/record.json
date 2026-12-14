@@ -1,0 +1,13 @@
+{
+  "component": "x04-mw-broker (NATS JetStream consumer middleware)",
+  "module_path": "example.com/x04-compat/mw-broker",
+  "component_version": "nats-server 2.10.29 / nats.go v1.46.0",
+  "ggo_tag": "v0.1.0",
+  "report": "report.md",
+  "checks": {
+    "auth_reject": "pass",
+    "cancel_propagation": "pass",
+    "error_recorded_once": "pass",
+    "response_status": "pass"
+  }
+}
