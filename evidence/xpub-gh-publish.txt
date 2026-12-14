@@ -1,0 +1,19 @@
+X-PUB 对外发布证据（2026-12-14）
+
+授权：用户 2026-12-14 对话框裁决——unlock-path 含「X-PUB 发布目标」，随后消息「环境使用podman隔离、你来操作gh建仓库」。
+目标：gh 可代建仓库 = RunningShrimp/ggo（模块路径 github.com/ggo-framework/ggo 与仓库不匹配，公开模块安装项记 PENDING-PUBLISH，属裁决 B 的既定后果）。
+
+仓库：https://github.com/RunningShrimp/ggo （public，gh repo create 输出确认）
+分支：origin/main = superproject-init@465330c（docs: 队列登记 X-PUB WAIT 行与 X-04/X-05 窗口授权留痕）
+标签：v0.1.0 = annotated tag 06f4395 -> commit 60cf49b（release: v0.1.0 本地预演资料；merge-base --is-ancestor ANCESTOR-OK）
+Release：https://github.com/RunningShrimp/ggo/releases/tag/v0.1.0（name=gGo v0.1.0，draft=false，prerelease=false，notes=CHANGELOG v0.1.0 节）
+
+verify_release.sh v0.1.0（本机，全量含安装检查）：RC=1 RESULT: FAIL (missing=1 mismatch=0)
+  通过项：tag 存在 / LICENSE Apache-2.0 / CONTRIBUTING 非空 / CHANGELOG 首版本匹配 / 三方 notice 覆盖 x/crypto+x/tools+modernc.org/sqlite / CLI 版本 0.1.0 匹配 / go1.27.3>=1.26
+  PENDING-PUBLISH：module github.com/ggo-framework/ggo@v0.1.0 not downloadable —— 仓库在 RunningShrimp 名下，Go 模块路径不对齐；待用户建组织 ggo-framework 后迁移（gh 无法代建组织）。
+
+GitHub Actions：push main 触发 ci 与 bench 两工作流，均未执行——
+  "The job was not started because your account is locked due to a billing issue."
+  账户计费锁属用户侧事项，agent 无法解除；本机五门禁同提交 fresh 全绿（/tmp/xpub-gates-tests.txt、/tmp/xpub-gates-audit.json）。远端 CI 待账户解锁后手动 Re-run 验证。
+
+发布时间：2026-12-14 18:05 前后（Asia/Shanghai）；发布人：lead（经 gh，ssh 协议，账户 RunningShrimp）

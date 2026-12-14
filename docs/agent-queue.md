@@ -78,7 +78,7 @@
 | X-09 | WAIT | X-01,P5-14 | 决策 4，须两家独立试点同类需求并满足[阶段条件](roadmap-phase-6.md#已有条件项) | G 仅最小响应包装器兼容。按 TestBoundedStream 三轮真实连接验收，失败保留普通 HTTP | - |
 | X-10 | WAIT | X-01,P5-10 | H 五次试用中 ≥2 次卡在复制，长索引另需两家需求。核实 M9 暂缓条件 | 拟 TestCopyExample 不覆盖非空目录，长索引复验确定性。未满足的部分仍暂缓 | - |
 | X-11 | WAIT | P6-03 | 已有业务侧存储工程、版本与独立验证授权 | [存储协议](ecosystem-reuse.md#怎样把候选升级到已验证)六类三轮 18/18，不计入 F | - |
-| X-PUB | WAIT | X-01 | 对外发布：gh 推送仓库+tag v0.1.0+GitHub release（gh 使用已获用户授权 2026-12-14） | 发布目标待裁决：A 用户网页建组织 ggo-framework（与模块路径 github.com/ggo-framework/ggo 对齐，推荐）/ B 发 RunningShrimp/ggo（路径不匹配，verify_release 公开安装项记 PENDING-PUBLISH）/ C 自定义目标；目标确认后执行 gh repo create + push superproject-init + push v0.1.0 + release；不可逆对外动作未获目标确认不执行 | 对话框两次 600s 超时记 WAIT 不视为同意 |
+| X-PUB | DONE | X-01 | 对外发布：gh 推送仓库+tag v0.1.0+GitHub release（用户 2026-12-14 裁决：你来操作 gh 建仓库） | 完成（H034）：仓库 https://github.com/RunningShrimp/ggo public；origin/main=465330c；tag v0.1.0=60cf49b（ANCESTOR-OK）；release 上线；verify_release 通过 8/9、PENDING-PUBLISH=模块路径不对齐（组织迁移待用户）；GH Actions 因账户计费锁未执行，本机五门禁同提交全绿 |
 
 ## 选择下一项
 
@@ -575,6 +575,15 @@ PY
 **未解决事项**：增益有效对照如需继续须更大 cap 或按预算分层重跑（评测改进项，未排期）；X-PUB 发布与 X-03..X-06/X-08..X-11 维持 WAIT（外部条件）；P6-06 WAIT（M9 生产条件未核验）。
 
 **继续位置**：授权范围内队列任务全部 DONE；等待 X-PUB 授权（git 无 remote，需用户提供目标）或新一轮裁决。恢复入口=evals/results-v2 与 08 §5。
+
+#### H034 · X-PUB · 已完成 · 2026-12-14 18:06 · lead
+
+- 基线和范围：HEAD 465330c（superproject-init，工作树净）；范围=对外发布仓库+标签+release，不动 lib 代码。
+- 已做工作：gh repo create RunningShrimp/ggo --public；push origin superproject-init:main；push origin v0.1.0（annotated 06f4395->60cf49b，ANCESTOR-OK）；gh release create v0.1.0（notes=CHANGELOG v0.1.0 节）；verify_release v0.1.0 全量复核；evidence/xpub-gh-publish.txt 落盘。
+- 复现与验收：gh repo view / gh release view 输出 public、draft=false、prerelease=false；verify_release RC=1 FAIL(missing=1)——唯一缺失项 PENDING-PUBLISH（模块路径 github.com/ggo-framework/ggo 与 RunningShrimp/ggo 不对齐，组织迁移须用户网页建 ggo-framework）；其余 8 检查全 OK。
+- 共同检查：发布内容=tag 60cf49b 快照（R1/R2 验收基准）；main 头 465330c 树净；GitHub Actions ci/bench 因账户计费锁未启动（account is locked due to a billing issue），本机五门禁同提交 fresh 全绿（/tmp/xpub-gates-tests.txt、/tmp/xpub-gates-audit.json）。
+- 未解决事项：①模块路径对齐（须用户建组织 ggo-framework 后迁移，公开 go get 依赖此）；②GH Actions 计费锁（用户侧，解锁后 Re-run 验证远端门禁）。
+- 继续位置：X-04/X-05 已获授权按 podman 容器隔离执行（试点独立工程+真实中间件容器），另起 H035。
 
 #### H034 · ACC-R2 · 已完成 · 2026-12-14 16:58 · lead
 
