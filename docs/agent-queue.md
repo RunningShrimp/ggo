@@ -633,4 +633,6 @@ PY
 
 **未解决事项**：D-R3-03 远端 run 仍缺（计费锁）；B1–B5 其余项未动。
 
+**补充（2026-12-14 23:00）**：收口后复跑本地 CI 一次命中 `TestJWKSVerifier` 抖动（并发 miss fetched 2 times，测试未同步 8 个 goroutine 且计数有读写竞争）。已修测试（atomic 计数 + 改用刷新后可命中的 kid，消除调度依赖），`-race -count=50` 与全量本地 CI 均通过（6b20c45，日志 `evidence/r3-local-ci-postfix.txt`）；库代码未改，v0.2.0 标签不变。
+
 **继续位置**：B5 告警与值班为下一项（纯本地，无外部输入）。
