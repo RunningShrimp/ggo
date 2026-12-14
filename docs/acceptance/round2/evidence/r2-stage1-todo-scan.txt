@@ -1,0 +1,2 @@
+./analyzer/rules.go:572:	Doc:  "reports context.Background()/context.TODO() calls inside functions that already take a ctx context.Context parameter",
+./analyzer/rules.go:605:				if fn.Name() == "Background" || fn.Name() == "TODO" {

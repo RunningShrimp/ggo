@@ -1,0 +1,18 @@
+=== R2 D-SEC-01 govulncheck rescan on go1.27.5 (GOTOOLCHAIN channel)  2026-12-14 16:50:49  ===
+go version go1.27.5 darwin/arm64
+BUILDS-OK
+--- build info (ggo) ---
+/tmp/r2-sec-bin/ggo: go1.27.5
+	path	github.com/ggo-framework/ggo/cmd/ggo
+	mod	github.com/ggo-framework/ggo	v0.1.1-0.20261214064926-a499a89c447c+dirty	
+	dep	golang.org/x/mod	v0.43.0	h1:MFuq5J6s35W9D3IjkwyWc9vHh0nENOrt5K8Iof4ofmg=
+--- source scan ./... ---
+SOURCE-RC=0
+No vulnerabilities found.
+--- binary scans ---
+BIN-ggo-RC=0
+No vulnerabilities found.
+BIN-orderkit-RC=0
+No vulnerabilities found.
+BIN-ruoyi-RC=0
+No vulnerabilities found.

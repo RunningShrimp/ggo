@@ -1,0 +1,18 @@
+Apple M4
+10
+25769803776
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+---
+/Users/rs/Desktop/project/gGo-framework/go.mod
+
+darwin
+arm64
+auto
+---
+go 1.26.0
+---
+all modules verified
+---
+      30

@@ -1,0 +1,11 @@
+== R2 stage7 CLI/MCP probe, candidate a499a89,  2026-12-14 16:53:37  ==
+--- CLI: ggo version ---
+ggo 0.1.0
+--- CLI: ggo mcp stdin EOF exit ---
+EOF-EXIT-RC=0
+--- MCP stdio probe (process-group isolated, built binary, subcommand ggo mcp; tool set compared order-independently) ---
+INIT-OK: True
+MCP-TOOLS: ['ggo_project_map', 'ggo_endpoint_inspect', 'ggo_check_diff', 'ggo_run_behavior_test', 'ggo_contract_snapshot']
+TOOLS-MATCH-5: True
+--- contract snapshot/parity test (targeted fresh) ---
+ok  	github.com/ggo-framework/ggo/cmd/ggo/mcp	1.144s

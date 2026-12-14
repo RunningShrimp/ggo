@@ -1,0 +1,12 @@
+== R2 D-SEC-02 smoke, candidate a499a89,  2026-12-14 16:48:38  ==
+--- state 1: no secret (expect refuse) ---
+rc=1
+2026/12/14 16:48:39 ERROR ruoyi: jwt secret is required: set --jwt-secret or RUOYI_JWT_SECRET (>= 16 bytes), or pass --demo for the built-in demo secret
+--- state 2: short secret (expect refuse) ---
+rc=1
+2026/12/14 16:48:39 ERROR ruoyi: jwt secret too short: got 5 bytes, need >= 16 (set --jwt-secret or RUOYI_JWT_SECRET)
+--- state 3: --demo (expect readyz ok) ---
+readyz=200
+bash: line 1: 72134 Terminated: 15          timeout 40 go run . --demo -addr :8091 > /tmp/r2-smoke3.log 2>&1
+2026/12/14 16:48:40 INFO ruoyi: listening addr=:8091
+{"time":"2026-12-14T16:48:40.087648+08:00","level":"INFO","msg":"listening","addr":":8091"}

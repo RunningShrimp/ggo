@@ -1,0 +1,22 @@
+--- FAIL: TestAuthorizationMatrix (0.01s)
+    --- FAIL: TestAuthorizationMatrix/bob-full/get (0.00s)
+        assert.go:43: AssertStatus GET /v1/orders/ord-000001: got 200 want 403, body: {"id":"ord-000001","sku":"sku-book","quantity":1,"status":"pending","amount_yen":1200}
+        testkit.go:166: testkit: captured structured logs:
+              16:48:29.497 INFO module routes module=order
+              16:48:29.498 INFO request request_id=req_c1f91bcae879a4d75bcbad94 method=POST path=/v1/orders status=201 bytes=87 duration_ms=0
+              16:48:29.498 INFO request request_id=req_2b76618909d7056bdecd8186 method=GET path=/v1/orders/ord-000001 status=200 bytes=87 duration_ms=0
+    --- FAIL: TestAuthorizationMatrix/bob-full/pay (0.00s)
+        assert.go:43: AssertStatus POST /v1/orders/ord-000001/pay: got 200 want 403, body: {"id":"ord-000001","status":"paid"}
+        testkit.go:166: testkit: captured structured logs:
+              16:48:29.498 INFO module routes module=order
+              16:48:29.498 INFO request request_id=req_8ef301a9e873d66d520cf2fc method=POST path=/v1/orders status=201 bytes=87 duration_ms=0
+              16:48:29.498 INFO request request_id=req_54af8ce7a429a083c5620a67 method=POST path=/v1/orders/ord-000001/pay status=200 bytes=36 duration_ms=0
+    --- FAIL: TestAuthorizationMatrix/bob-full/cancel (0.00s)
+        assert.go:43: AssertStatus POST /v1/orders/ord-000001/cancel: got 200 want 403, body: {"id":"ord-000001","status":"cancelled"}
+        testkit.go:166: testkit: captured structured logs:
+              16:48:29.498 INFO module routes module=order
+              16:48:29.498 INFO request request_id=req_e582ca6bb88286da3505dd00 method=POST path=/v1/orders status=201 bytes=87 duration_ms=0
+              16:48:29.498 INFO request request_id=req_c6dcfeab92e0b1274ed444a5 method=POST path=/v1/orders/ord-000001/cancel status=200 bytes=41 duration_ms=0
+FAIL
+FAIL	github.com/ggo-framework/ggo/examples/order	0.679s
+FAIL

@@ -73,6 +73,7 @@
 | X-05 | WAIT | P6-05 | 获得独立维护者同意使用的固定版本兼容记录 | F 两个独立中间件四类行为通过，数据库报告不重复计数 | - |
 | X-06 | WAIT | P6-05,X-01 | 有可核实且获同意的生产采用记录及真实发布历史 | 两家独立组织各满 30 天，版本节奏另按[年度指标](roadmap-2027.md#工程质量)计，不为凑数发版 | - |
 | X-07 | DONE | X-02 | 窗口已获批（2026-12-14 用户授权）：v2 任务集冒烟→冻结→全量批跑 | 重做两组对照及六维汇总。模型变动不跨版本归因 | 完成（H033）：130/130 样本，capped 口径=A 双报（用户裁决），回填 08 §5 与 12 |
+| ACC-R2 | DONE | R2 独立验收（用户 mandate 2026-12-14 16:35，候选 a499a89） | 十三报告 docs/acceptance/round2/：门禁/业务/变异/基准/安全复扫/发布完整性/CLI-MCP 探针/X-07 三样本抽审 | 终树五门禁全绿（16 ok 0 FAIL、audit passed=True total=0，evidence/r2-final-gates.txt）；四问终裁 A=PASS B=PASS C=No-Go D=No-Go | H034 |
 | X-08 | WAIT | P6-06 | 具备五名独立试用者及获准使用的评审记录 | R6 定位时间中位数降低 ≥20%，漏判不增加才保留 | - |
 | X-09 | WAIT | X-01,P5-14 | 决策 4，须两家独立试点同类需求并满足[阶段条件](roadmap-phase-6.md#已有条件项) | G 仅最小响应包装器兼容。按 TestBoundedStream 三轮真实连接验收，失败保留普通 HTTP | - |
 | X-10 | WAIT | X-01,P5-10 | H 五次试用中 ≥2 次卡在复制，长索引另需两家需求。核实 M9 暂缓条件 | 拟 TestCopyExample 不覆盖非空目录，长索引复验确定性。未满足的部分仍暂缓 | - |
@@ -573,3 +574,17 @@ PY
 **未解决事项**：增益有效对照如需继续须更大 cap 或按预算分层重跑（评测改进项，未排期）；X-PUB 发布与 X-03..X-06/X-08..X-11 维持 WAIT（外部条件）；P6-06 WAIT（M9 生产条件未核验）。
 
 **继续位置**：授权范围内队列任务全部 DONE；等待 X-PUB 授权（git 无 remote，需用户提供目标）或新一轮裁决。恢复入口=evals/results-v2 与 08 §5。
+
+#### H034 · ACC-R2 · 已完成 · 2026-12-14 16:58 · lead
+
+**基线和范围**：R2 独立验收（用户 mandate；候选变更成立——R1 后 8 个提交 af82f54..a499a89 已合入，按独立验收规则另起 docs/acceptance/round2/，十三报告+evidence/，不与 R1 拼接）。范围=阶段 0-8 全量复测+四问终裁。不含 X-PUB 与任何 WAIT 项推进。
+
+**已做工作**：基线冻结（manifest 849 文件聚合 SHA f3f35260…、队列 32 DONE/9 WAIT）；五门禁+三依赖全绿、全量 -race 16 ok 0 FAIL；业务三轮套件 96/0/0（修正 R1 报告正则省写——真实测试名带 Test 前缀，先 go test -list 核名）；变异探测恰 3 格失败（/tmp/acc-mut-r2，service.go:53 所有权判定改 return true）；基准 6 样本 183.2/903.65/2022 ns、预算 6/6 PASS、覆盖率 89.4%，对 P6-11 稳定基线最大 +1.9%（BindRoute 双峰判读：R1 的 597.8 ns 系异常快窗口）；govulncheck go1.27.5（GOTOOLCHAIN 通道，gvm 路径直切版本错配已留痕）源码+三制品全 rc=0；D-SEC-02 三态冒烟 PASS；verify_release v0.1.0 PASS（missing=0，R1 时 missing=7）+ 三制品 SHA256 + 标签祖先关系确认；MCP 探针 5 工具集合一致+EOF 退出 rc=0（入口是 ggo mcp 子命令，cmd/ggo/main.go:36——直接 go build ./cmd/ggo/mcp 产出 ar 归档不可执行）；X-07 summarize 重算一致+3 样本人工核对 3/3 自洽。
+
+**复现与验收**：终树五门禁全绿（evidence/r2-final-gates.txt：BUILD-OK/VET-OK/FMT-CLEAN/TEST-RC=0 16 ok 0 FAIL/audit passed=True total=0）；关键证据 12 份在 docs/acceptance/round2/evidence/；终裁见 round2/12-final-verdict.md（A/B PASS、C/D No-Go；P3 缺陷降至 1 项=D-ACC-03，D-ACC-05 已确认关闭）。R2 新发现缺陷 0（两处过程性发现已留痕：正则省写、gvm 通道）。
+
+**共同检查**：报告数值全部来自本会话新鲜输出，未引用未复核的开发侧声明；对 R1 数据仅做一致性对表（X-07 六维）并独立重算成立。
+
+**未解决事项**：C/D 维持 No-Go（外部条件 X-03..06/08..11、P6-06、CI 历史）；X-PUB 待授权（git 无 remote）；D-ACC-03 P3 未修（影响极小）；增益续测需更大 cap 未排期。
+
+**继续位置**：等待用户对四问终裁确认或异议；R2 之后的新触发条件见 round2/11-retest-plan.md（BindRoute 对照锚=P6-11 十轮基线 886.7 ns，R1 快窗口值不作判据）。恢复入口=docs/acceptance/round2/00-acceptance-summary.md。

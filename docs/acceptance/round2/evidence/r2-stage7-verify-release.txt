@@ -1,0 +1,12 @@
+[OK] toolchain go1.27.3 >= 1.26.0
+[NOTE] Go 1.26 and 1.27 dual-toolchain runs with GOTOOLCHAIN=local are verified separately in X-01; this machine has go1.27.3 only
+[OK] tag v0.1.0 exists
+[OK] LICENSE at tag is Apache-2.0
+[OK] CONTRIBUTING.md at tag non-empty
+[OK] CHANGELOG.md first version 0.1.0 matches tag
+[OK] third-party notice covers golang.org/x/crypto
+[OK] third-party notice covers golang.org/x/tools
+[OK] third-party notice covers modernc.org/sqlite
+[OK] CLI version 0.1.0 matches tag
+[NOTE] clean module download skipped (--skip-install)
+RESULT: PASS (missing=0 mismatch=0)

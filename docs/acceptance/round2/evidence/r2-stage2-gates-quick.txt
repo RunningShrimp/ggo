@@ -1,0 +1,11 @@
+== R2 quick gates, candidate a499a89,  2026-12-14 16:45:08  ==
+BUILD-OK
+VET-OK
+FMT-GREP-RC=1
+AUDIT passed True total 0
+== DEP1 core stdlib only ==
+DEP1-OK
+== DEP2 kit==core+stdlib ==
+DEP2-OK
+== DEP3 harness not in core ==
+DEP3-OK

@@ -1,0 +1,27 @@
+== R2 bench 6x, candidate a499a89,  2026-12-14 16:46:27  ==
+goos: darwin
+goarch: arm64
+pkg: github.com/ggo-framework/ggo/core
+cpu: Apple M4
+BenchmarkStaticRoute-10        	 6602168	       185.7 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6044338	       184.9 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6652519	       181.3 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6651294	       180.6 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6419616	       187.0 ns/op	     144 B/op	       3 allocs/op
+BenchmarkStaticRoute-10        	 6667335	       181.5 ns/op	     144 B/op	       3 allocs/op
+BenchmarkBindRoute-10          	 1314348	       947.2 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 1350626	      1022 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 1234285	       894.0 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 1544215	       913.3 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 1773151	       692.6 ns/op	     787 B/op	      11 allocs/op
+BenchmarkBindRoute-10          	 1793205	       682.7 ns/op	     787 B/op	      11 allocs/op
+BenchmarkMiddlewareChain-10    	  577405	      2013 ns/op	    1287 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  635744	      1912 ns/op	    1287 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  637898	      2349 ns/op	    1287 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  541347	      2031 ns/op	    1287 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  616155	      2269 ns/op	    1287 B/op	      18 allocs/op
+BenchmarkMiddlewareChain-10    	  543422	      2011 ns/op	    1288 B/op	      18 allocs/op
+PASS
+ok  	github.com/ggo-framework/ggo/core	23.151s
+== coverage ==
+ok  	github.com/ggo-framework/ggo/core	0.450s	coverage: 89.4% of statements

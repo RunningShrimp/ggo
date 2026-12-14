@@ -1,0 +1,10 @@
+=== R2 artifact SHA256, candidate a499a89 (tag v0.1.0 -> 60cf49b)  2026-12-14 16:52:14  ===
+50221a075db0d615584ffec42277b18ac2d074febf2a091b243ab0a13d2b7653  /tmp/r2-sec-bin/ggo
+751d0e892a00039ccf3ab9d19a5371a8451a43344713bfe2c4b762b5449b4f87  /tmp/r2-sec-bin/orderkit
+70151b3ab1192ccfa8df022e023abe777fe6c81db1588b574b3d884d377d3886  /tmp/r2-sec-bin/ruoyi
+--- tag commit ---
+60cf49b0c69baa36641d5326095a9061b2d93428 2026-12-14 09:10:28 +0800 release: v0.1.0 本地预演资料（X-01 本地预演授权，2026-12-14）
+--- HEAD ---
+a499a89c447cbdd547a2975487c868aa420a17ee 2026-12-14 14:49:26 +0800 docs: X-07 v2 复评收口（capped 口径=A 双报，用户裁决）
+--- merge-base check: is tag ancestor of HEAD? ---
+ANCESTOR-OK

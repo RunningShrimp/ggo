@@ -1,0 +1,5 @@
+== R2 X-07 3-sample manual audit, 3 samples ==
+evals/results-v2/T10b-harness-on-r1.json: pass=True capped=False tokens=158551/250000 chg=38 transcript_bytes=5627 write_ops~1 verify_all_passed=True gates_all_passed=True agent_error=None CONSISTENT=True
+evals/results-v2/T07a-harness-on-r1.json: pass=False capped=True tokens=269277/250000 chg=0 transcript_bytes=7799 write_ops~0 verify_all_passed=False gates_all_passed=True agent_error=None CONSISTENT=True
+evals/results-v2/T09a-harness-off-r1.json: pass=True capped=False tokens=249579/250000 chg=237 transcript_bytes=7480 write_ops~1 verify_all_passed=True gates_all_passed=True agent_error=None CONSISTENT=True
+AUDIT-END
