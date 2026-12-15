@@ -1,5 +1,5 @@
-local-ci 2026-12-14T23:51:58Z
-head 0ce935b
+local-ci 2026-12-15T01:55:37Z
+head 349b89e
 worktree clean
 go version go1.27.5 darwin/arm64
 Darwin 27.2.0 arm64
@@ -11,25 +11,25 @@ Darwin 27.2.0 arm64
 === vet ===
 
 === test -race ===
-ok  	github.com/RunningShrimp/ggo/analyzer	19.247s
-ok  	github.com/RunningShrimp/ggo/cmd/ggo	19.973s
-ok  	github.com/RunningShrimp/ggo/cmd/ggo/mcp	9.218s
-ok  	github.com/RunningShrimp/ggo/core	1.553s
-ok  	github.com/RunningShrimp/ggo/examples/apimigration	1.379s
-ok  	github.com/RunningShrimp/ggo/examples/migration	1.369s
+ok  	github.com/RunningShrimp/ggo/analyzer	22.382s
+ok  	github.com/RunningShrimp/ggo/cmd/ggo	23.629s
+ok  	github.com/RunningShrimp/ggo/cmd/ggo/mcp	10.880s
+ok  	github.com/RunningShrimp/ggo/core	1.510s
+ok  	github.com/RunningShrimp/ggo/examples/apimigration	1.313s
+ok  	github.com/RunningShrimp/ggo/examples/migration	1.302s
 ?   	github.com/RunningShrimp/ggo/examples/migration/legacy	[no test files]
-ok  	github.com/RunningShrimp/ggo/examples/order	1.711s
-ok  	github.com/RunningShrimp/ggo/examples/orderkit	1.504s
-ok  	github.com/RunningShrimp/ggo/examples/ruoyi	28.764s
-ok  	github.com/RunningShrimp/ggo/kit/auth	1.908s
-ok  	github.com/RunningShrimp/ggo/kit/config	1.330s
-ok  	github.com/RunningShrimp/ggo/kit/data	1.333s
+ok  	github.com/RunningShrimp/ggo/examples/order	1.494s
+ok  	github.com/RunningShrimp/ggo/examples/orderkit	1.360s
+ok  	github.com/RunningShrimp/ggo/examples/ruoyi	36.453s
+ok  	github.com/RunningShrimp/ggo/kit/auth	2.034s
+ok  	github.com/RunningShrimp/ggo/kit/config	1.152s
+ok  	github.com/RunningShrimp/ggo/kit/data	1.144s
 ?   	github.com/RunningShrimp/ggo/kit/data/sqltx	[no test files]
-ok  	github.com/RunningShrimp/ggo/kit/jobs	1.457s
-ok  	github.com/RunningShrimp/ggo/kit/obs	3.349s
-ok  	github.com/RunningShrimp/ggo/kit/resilience	1.462s
-ok  	github.com/RunningShrimp/ggo/scripts/loadgen	1.694s
-ok  	github.com/RunningShrimp/ggo/testkit	1.355s
+ok  	github.com/RunningShrimp/ggo/kit/jobs	1.249s
+ok  	github.com/RunningShrimp/ggo/kit/obs	3.173s
+ok  	github.com/RunningShrimp/ggo/kit/resilience	1.258s
+ok  	github.com/RunningShrimp/ggo/scripts/loadgen	1.479s
+ok  	github.com/RunningShrimp/ggo/testkit	1.178s
 
 === audit ===
 {
@@ -47,7 +47,7 @@ ok  	github.com/RunningShrimp/ggo/testkit	1.355s
 === dep: harness not in core ===
 
 === supply chain ===
-/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/tmp.JlzXRb1R8N/ggo: go1.27.5
+/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/tmp.3zw5NeOXAR/ggo: go1.27.5
 	path	github.com/RunningShrimp/ggo/cmd/ggo
 No vulnerabilities found.
 
