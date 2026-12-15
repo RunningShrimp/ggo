@@ -1,6 +1,6 @@
 # 10 · 缺陷与整改（R3）
 
-计数：**P0 = 0，P1 = 1，P2 = 3，P3 = 5**；另有 1 项待人工裁决（AU-2）；AU-1 已裁决关闭。P1 已修复；P2 中 1 项已更正、2 项待外部（D-R3-02 组织、D-R3-03 CI）。
+计数：**P0 = 0，P1 = 1（已修复），P2 = 4（全部关闭/更正/已修复），P3 = 5（3 已修复，2 未修：D-R3-07 待改 GitHub release notes、D-R3-10 库侧行为待裁决）**；另有 1 项待人工裁决（AU-2）；AU-1 已裁决关闭。
 
 ---
 
@@ -104,6 +104,7 @@ govulncheck -mode=binary /tmp/ggo-fixed            # rc=0（已实证）
 - **根因**：把 `run` 动作计入 pass。
 - **修复建议**：改数字并统一记账口径（与 X-04 一致：只数 pass/fail 动作）。
 - **通过条件**：报告数字与 JSONL 解析一致。
+- **修复（2026-12-15）**：两份报告统一为「pass 动作 16 = 15 个用例 pass（3 轮 ×（1 父 + 4 子））+ 1 个包级 pass；fail 动作 0」，与 `contract-count3.jsonl` 解析一致（`Action=="pass"` 共 16，其中带 Test 字段 15）。
 - **关联**：X-05。
 
 ---
@@ -117,6 +118,7 @@ govulncheck -mode=binary /tmp/ggo-fixed            # rc=0（已实证）
 - **证据**：`evidence/r3-stage7-cli-mcp-probe.txt`。
 - **根因**：新增 `ggo_contract_snapshot` 后未回改方案。
 - **通过条件**：文档与 `tools/list` 一致。
+- **修复（2026-12-15）**：`docs/production-acceptance.md:43` 与 `docs/roadmap-2027.md:322` 的「四个 MCP 工具」改为「五个 MCP 工具」（`tools/list` 返回 5 个，见 `evals/PROTOCOL.md` 冻结工具集合）。
 - **关联**：P7-02、X-08。
 
 ---
@@ -152,6 +154,7 @@ git status --short                 # M evals/calibration.json
 - **修复建议**：加 `--write` 开关（默认不写）；或只写 `/tmp`；或把易变字段从存档中剥离。
 - **回归要求**：干净树上连跑两次，`git status` 均无输出。
 - **通过条件**：校验只读且结果可复现。
+- **修复（2026-12-15，提交 8ce8965）**：`--out` 缺省改为空串（不落盘），仅显式 `--out` 时写报告；`docs/acceptance/round3/08-ai-friendly.md` 与 `evals/PROTOCOL.md` 摘要同步。回归：干净树连跑两次 `python3 evals/verify_fixtures.py` 均 `CALIBRATION-OK 10 tasks`、rc=0、`git status` 无输出；显式 `--out` 仍写文件。证据 `evidence/r3-dr308-regression.txt`。
 - **关联**：X-07、evals。
 
 ---

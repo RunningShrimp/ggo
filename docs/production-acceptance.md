@@ -40,7 +40,7 @@
 | 状态、事务、并发 | `examples/order/state_invariants_test.go:39–120`、`kit/data/data_test.go:156`、`examples/ruoyi/tx_panic_test.go:14–67` | 6/6 状态迁移。每轮 100 次同单支付与取消竞争，各一成功一冲突且终态匹配。错误和 panic 后零残留，取消前归还连接，原 panic 保留 |
 | 配置、观测、鉴权 | `kit/config/config_test.go:35`、`kit/obs/obs_test.go:22`、`kit/auth/auth_test.go:68` | 配置覆盖顺序及非法输入符合约定，敏感值泄漏 0，伪造或失效身份得到拒绝，边界错误只记录一次 |
 | 韧性、任务、存储 | `kit/resilience/resilience_test.go:191`、`kit/jobs/jobs_test.go:40,117`、[R5](roadmap-phase-6.md#r5-本地故障回放) | 超时终止、队满可见、无无限重试。提交后入队失败不可重复扣款。五类故障各三轮，已确认任务去向可核对 |
-| 契约、CLI 与 Agent 工具 | [迁移前快照](api-freeze.md)、[R3](roadmap-phase-5.md#r3-跨版本契约比较)、`cmd/ggo/diagnostic_contract_test.go:80–118` | 同版本运行时、在线与离线 OpenAPI、MCP 的方法和完整路径集合相等。按输出能力核对凭证方案、权限实参、字段与错误码。订单 5/5，缺失或冲突拒发。诊断七组、两条建议、退出码 0/1/2、四个 MCP 工具及 R3 十例均复验 |
+| 契约、CLI 与 Agent 工具 | [迁移前快照](api-freeze.md)、[R3](roadmap-phase-5.md#r3-跨版本契约比较)、`cmd/ggo/diagnostic_contract_test.go:80–118` | 同版本运行时、在线与离线 OpenAPI、MCP 的方法和完整路径集合相等。按输出能力核对凭证方案、权限实参、字段与错误码。订单 5/5，缺失或冲突拒发。诊断七组、两条建议、退出码 0/1/2、五个 MCP 工具及 R3 十例均复验 |
 | 应用与迁移 | [迁移和生产验证](roadmap-phase-6.md#进入条件与回退) | 真实旧客户端访问新服务、新旧服务共存、旧服务回读新数据。关键读写、权限和错误语义未批准差异 0。管理端另验部门、角色和行级数据隔离，禁止用演示身份代替 |
 
 ### A3 工程门禁与分层

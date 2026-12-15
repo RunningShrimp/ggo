@@ -11,7 +11,7 @@
 go test -json -race -count=3 -timeout 300s .   # 2026-12-14
 ```
 
-- 退出码 0；pass 动作 **16**（父 + 四子测试 ×3 轮）；fail 动作 **0**。
+- 退出码 0；pass 动作 **16** = 15 个用例 pass（父 + 四子测试 ×3 轮）+ 1 个包级 pass；fail 动作 **0**。
 - 原始 JSONL：`contract-count3.jsonl`（同目录）。
 
 ## 四类行为判定

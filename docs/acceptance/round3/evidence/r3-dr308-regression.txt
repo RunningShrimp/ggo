@@ -1,0 +1,14 @@
+D-R3-08 回归（evals/verify_fixtures.py 默认只校验不落盘）
+2026-12-15T02:29:05Z，head 8ce8965，worktree clean
+
+=== 干净树连跑两次（python3 evals/verify_fixtures.py）===
+run 1：CALIBRATION-OK 10 tasks，rc=0，git status --short 无输出
+run 2：CALIBRATION-OK 10 tasks，rc=0，git status --short 无输出
+
+=== 显式 --out 仍写报告 ===
+python3 evals/verify_fixtures.py --only T01 --out /tmp/cal-v1-test.json → report: /tmp/cal-v1-test.json，CALIBRATION-OK 1 tasks
+python3 evals/verify_fixtures.py --tasks evals/tasks_v2.json --only T01 --out /tmp/cal-v2-test.json → report: /tmp/cal-v2-test.json，CALIBRATION-OK 1 tasks
+
+=== 改动 ===
+--out 缺省由 evals/calibration.json 改为 ""（不写）；仅显式 --out 时写。
+evals/calibration.json 不再被默认运行改写。

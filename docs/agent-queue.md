@@ -648,3 +648,15 @@ PY
 **未解决事项**：B2 容量/长稳（缺 P 与 72h 连续窗口）、B4 滚动升级/灾备全量（缺真实双版本/集群）；B5 值班人 ≤10min 确认（真人）、逐笔 10/10 关联（kit/jobs 不传递入队 trace，需 API 裁决）、5xx/p99 端到端送达（需故障注入或真实异常流量）；D-R3-03 远端 run 已裁决关闭（计费锁解除后可作补充）；AU-2 仍待裁决。
 
 **继续位置**：授权范围内无其他可执行项，均等外部输入（业务 P、预生产环境、值班人）；恢复入口 docs/acceptance/round3/12-final-verdict.md#r3-后状态更新2026-12-14 与 09-production-readiness.md。
+
+#### H039 · D-R3-05/06/08 · 已完成 · 2026-12-15 10:40 · lead
+
+**基线和范围**：目标「继续，直到没有下一步」复核时发现 P3 三项仍为本地可执行：D-R3-05（X-05 报告计数）、D-R3-06（方案文档 MCP 工具数）、D-R3-08（校准器改写跟踪文件）。
+
+**已做工作**：①D-R3-08：`evals/verify_fixtures.py` 的 `--out` 缺省由 `evals/calibration.json` 改为空串（默认只校验不落盘），仅显式 `--out` 写报告并打印 report 路径；docstring、`evals/PROTOCOL.md` 摘要（verify_fixtures.py → 656e1149a374476b + 变更注）同步。②D-R3-05：`docs/acceptance/x05/x04-mw-{broker,cache}/report.md` 统一为「pass 动作 16 = 15 个用例 pass + 1 个包级 pass；fail 动作 0」，与 contract-count3.jsonl 解析一致（Action=="pass" 16，带 Test 15）。③D-R3-06：`docs/production-acceptance.md:43` 与 `docs/roadmap-2027.md:322`「四个 MCP 工具」→「五个 MCP 工具」。同步 10-defects 计数与修复记录、08-ai-friendly 段落、00/12 缺陷计数、12 R3 后更新段。
+
+**复现与验收**：干净树连跑两次 `python3 evals/verify_fixtures.py` → CALIBRATION-OK 10 tasks、rc=0、git status 无输出；显式 `--out` 仍写文件（证据 `docs/acceptance/round3/evidence/r3-dr308-regression.txt`）；`bash scripts/ci_local.sh` 在最终树 LOCAL-CI PASS（证据 `evidence/r3-local-ci-final.txt`）。
+
+**未解决事项**：D-R3-07（编辑 GitHub release v0.1.0 notes，需发布侧授权/联网）；D-R3-10 库侧（需与 V-1/api-freeze 裁决）；B2/B4/B5 仍待外部输入（见 H038）。
+
+**继续位置**：授权范围内无其他可执行项。

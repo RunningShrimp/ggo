@@ -14,10 +14,12 @@
 |---|---|
 | evals/tasks.json | 92da74935251c9de |
 | evals/run.sh | 668655845cade4e3 |
-| evals/verify_fixtures.py | 0b1d8f9146093fdf |
+| evals/verify_fixtures.py | 656e1149a374476b |
 | evals/summarize.py | c8a1e829418b5b99 |
 | evals/summarize_test.py | b6cb1b89caea2b91 |
 | evals/README.md | a6839f8735cb3795 |
+
+> 2026-12-15（D-R3-08）：`verify_fixtures.py` 的 `--out` 缺省改为不写（显式给出才落盘）；摘要更新为 `656e1149a374476b`，十题校准复跑 CALIBRATION-OK 10 tasks（`docs/acceptance/round3/evidence/r3-dr308-regression.txt`）。
 
 十题夹具摘要（baseline=缺陷起点，T01–T03/T06–T10 为 none 即原始树；reference=参考补丁；check=testdata 行为断言聚合）：
 

@@ -30,7 +30,7 @@ tools/list → 5 个工具：
 - 全部工具可列出；本轮未逐一调用 5 个工具做正向/负向断言 → 调用面 **部分 UNKNOWN**。
 - `cmd/ggo/mcp` 的 `TestContractParity`、`TestContractSnapshot*`、`TestInitializeHandshake`、`TestToolsListDeterministic` 全过。
 
-**文档不一致（D-R3-06）**：`docs/production-acceptance.md` A2 行写「四个 MCP 工具」，实际 5 个。
+**文档不一致（D-R3-06，2026-12-15 已修）**：`docs/production-acceptance.md` A2 行原写「四个 MCP 工具」，实际 5 个；已改为「五个 MCP 工具」（`docs/roadmap-2027.md` 同处一并更正）。
 
 ## OpenAPI 与运行时一致性
 
@@ -48,7 +48,7 @@ python3 evals/verify_fixtures.py
 
 即：10 道任务的评分器能同时做到「原始错误答案判失败」与「参考解答判通过」，评分器不是恒真。
 
-副作用（D-R3-08）：该脚本会重写 `evals/calibration.json`（时间戳/request_id/临时路径），使工作树变脏。本轮已 `git checkout` 还原；按只读要求应加 `--write` 开关。
+副作用（D-R3-08，2026-12-15 已修）：该脚本此前会重写 `evals/calibration.json`（时间戳/request_id/临时路径），使工作树变脏。现默认只校验不落盘，显式 `--out` 才写报告；干净树连跑两次 `git status` 无输出，见 `evidence/r3-dr308-regression.txt`。
 
 正式 AI 评测（10 任务 × 2 对照组 × 5 次）**未执行**：缺模型授权、数据范围与费用授权。Pass@1 / Token / 验证税 / 时延 / 返工率 / 违规密度六项 = **UNKNOWN**，不得用离线校准替代。
 
