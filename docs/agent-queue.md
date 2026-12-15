@@ -636,3 +636,15 @@ PY
 **补充（2026-12-14 23:00）**：收口后复跑本地 CI 一次命中 `TestJWKSVerifier` 抖动（并发 miss fetched 2 times，测试未同步 8 个 goroutine 且计数有读写竞争）。已修测试（atomic 计数 + 改用刷新后可命中的 kid，消除调度依赖），`-race -count=50` 与全量本地 CI 均通过（6b20c45，日志 `evidence/r3-local-ci-postfix.txt`）；库代码未改，v0.2.0 标签不变。
 
 **继续位置**：B5 告警与值班为下一项（纯本地，无外部输入）。
+
+#### H038 · B1/B3/B5 · 已完成（本地可执行项） · 2026-12-15 09:55 · lead
+
+**基线和范围**：用户 2026-12-14「继续选择B1到B5之间实施」。B2 缺业务容量 P 与 72h 环境、B4 缺真实双版本/集群，不推进；B1/B3/B5 的可本地验证部分完成。D-R3-03 已由用户裁决关闭（本地 CI 为权威，不等远端 run）。
+
+**已做工作**：①B3：独立工程 /Users/rs/Desktop/project/ggo-pilot-b3（PostgreSQL 17.12 podman x04-pg + pgx v5.7.6），TestStoreContract 六类事务（Commit/ReturnError/Panic/Cancel/DuplicateSubmit/ConditionalWrite）×3=18/18，07 由 UNKNOWN 改 PASS（限定版本组合，跨主机/TLS 未覆盖）。②B1：TestExposureDemoHeaderRejected、TestExposureAdminMetricsAndPprof；docs/security/asvs-applicable.md（ASVS 5.0.0 L2 条款表）；deploy/orderkit 清单/README；06-security 有证据项改 PASS、需环境项保留 UNKNOWN。修 D-R3-09：白名单此前只在测试里套，生产 main 未套，业务端口实际暴露 /docs——白名单进装配。修 D-R3-10：kit/config 用 json tag 推导 env 名，HMACSecret→ORDERKIT_JWT_HMACSECRET，清单变量名取不到值——AppConfig 补 json tag。真实进程冒烟：/docs、/metrics、pprof 全 404，匿名写 401，管理面 /metrics 200 含计数与版本。③B5：orderkit 补 obs.HTTPMetricsMiddleware（total/duration/inflight）、ggo_build_info、管理面 :9091；kit/obs inflight Set(1)+Add(-1) 改 Add(1)；deploy/orderkit 加 alerts.yml（5xx>0.5%、p99>1s、up==0、absent）与 runbook.md；scripts/drill_b5_alerts.sh 用真 Prometheus v2.55.1 + Alertmanager v0.27.0（d.m.daocloud 镜像，podman）→ webhook，杀实例三轮送达 71.5/72.3/72.0s 且实例/遥测两告警均解析。演练中修两处假 PASS：脚本命中上轮旧记录算出负延迟；遥测规则用惰性序列 ggo_http_requests_total 的 absent 永不解析，改 ggo_build_info。promtool 规则单测 6 组正反例（alerts_test.yml，含期望标签补 job）。
+
+**复现与验收**：bash scripts/ci_local.sh 在 0ce935b/ead4c61 上 LOCAL-CI PASS（17 ok + 2 无测试包、audit total=0、三条依赖边界、供应链 0 漏洞），证据 docs/acceptance/round3/evidence/{r3-local-ci-final.txt,r3-local-ci-b1.txt,r3-local-ci-b1b5.txt}；promtool test rules SUCCESS（r3-b5-rules-test.txt）；送达原文 r3-b5-alerts.txt；暴露面冒烟 b1-exposure-smoke.txt；B3 证据 b3-store-contract.{jsonl,md}。
+
+**未解决事项**：B2 容量/长稳（缺 P 与 72h 连续窗口）、B4 滚动升级/灾备全量（缺真实双版本/集群）；B5 值班人 ≤10min 确认（真人）、逐笔 10/10 关联（kit/jobs 不传递入队 trace，需 API 裁决）、5xx/p99 端到端送达（需故障注入或真实异常流量）；D-R3-03 远端 run 已裁决关闭（计费锁解除后可作补充）；au-2 仍待裁决。
+
+**继续位置**：授权范围内无其他可执行项，均等外部输入（业务 P、预生产环境、值班人）；恢复入口 docs/acceptance/round3/12-final-verdict.md#r3-后状态更新2026-12-14 与 09-production-readiness.md。
