@@ -67,7 +67,7 @@ R2 的 PASS 依据是「A 级行为证据 + 发布资产完整性」，未触及
 |---|---|---|---|
 | 0 基线 | 1 | 0 | 0 |
 | 1 功能 | 1 | 0 | 2（无断言扫描、2 个无独立测试包） |
-| 2 架构 | 1 | 0 | 2（V-1、V-2 无机械校验） |
+| 2 架构 | 1 | 0 | 0（2026-12-15：V-1/V-2 已由 GGO008/GGO009 补机械校验，见 R3 后状态更新） |
 | 3 业务 | 1 | 0 | 2（写成功响应失败、跨部门隔离） |
 | 4 性能 | 1 | 0 | 3（负载/突发/长稳） |
 | 5 安全 | 1（源码） | 1（制品） | 4（ASVS、暴露面、部署清单、运行期脱敏） |
@@ -136,4 +136,5 @@ B 全绿（B2/B4/B5 三轮原始数据）→ 灰度 1%/10%/50% 逐档样本与�
 - B5：送达三轮 PASS（71.5/72.3/72.0s，实例与遥测告警均解析）；演练过程中修掉脚本的陈旧记录匹配与 `absent()` 惰性序列两处假 PASS 来源。值班人确认与逐笔关联仍 UNKNOWN。
 - D-R3-05/06/08：已修复（X-05 报告计数改为「15 用例 pass + 1 包级 pass」；`docs/production-acceptance.md` 与 `docs/roadmap-2027.md` 的「四个 MCP 工具」改「五个」；`evals/verify_fixtures.py` 默认只校验不落盘，`--out` 才写，PROTOCOL 摘要同步）。
 - D-R3-07/10：已修复（v0.1.0 release notes 性能行标注异常快窗口与 P6-11 稳定基线，并列 R3 实测；`kit/config` 缺 json tag 时回退 yaml tag，新增 `TestYAMLTagFallbackKey`）。AU-2 已裁决：接受 B 更正为 UNKNOWN。
+- V-1/V-2 验证缺口：按用户 2026-12-15 对话框裁决新增 GGO008（导出且返回 `error` 的 `New*` 构造器须 functional options，可带前导 `context.Context`）与 GGO009（`core/` 热路径/运行时闭包禁止 `reflect` API，启动期编译放行，行注释登记残余）。规则运行中发现并修复 `core/validator.go` required 默认闭包热路径 `ft.Kind()`；Map required 的 `NewAt`/`v.Len()` 为唯一登记残余（U-P507-2）。`examples/ruoyi` 两个构造器迁移为 options。audit total=0；启发式边界见 AGENTS.md 验证缺口表。
 - 仍为 UNKNOWN：B2 容量/长稳、B4 滚动升级与灾备全量、B5 送达与确认、C/D。

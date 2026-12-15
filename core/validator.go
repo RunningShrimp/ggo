@@ -224,11 +224,12 @@ func makeValidators(field string, ft reflect.Type, offset uintptr, rules validat
 // 与 go-playground/validator 的 required 语义对齐：零值即为缺失。
 func makeRequiredCheck(ft reflect.Type) func(unsafe.Pointer) bool {
 	timeT := reflect.TypeOf(time.Time{})
+	kind := ft.Kind() // 启动期捕获，避免热路径闭包每次调用 ft.Kind()
 	switch {
 	case ft == timeT:
 		return func(p unsafe.Pointer) bool { return !(*(*time.Time)(p)).IsZero() }
 	}
-	switch ft.Kind() {
+	switch kind {
 	case reflect.String:
 		return func(p unsafe.Pointer) bool { return len(*(*string)(p)) > 0 }
 	case reflect.Bool:
@@ -238,8 +239,8 @@ func makeRequiredCheck(ft reflect.Type) func(unsafe.Pointer) bool {
 	case reflect.Map:
 		// Map 的运行时布局无稳定公开承诺，保留反射读取（唯一残余，见验证缺口登记表）。
 		return func(p unsafe.Pointer) bool {
-			v := reflect.NewAt(ft, p).Elem()
-			return v.Len() > 0
+			v := reflect.NewAt(ft, p).Elem() // ggo:allow GGO009 — U-P507-2 登记的 Map required 唯一残余
+			return v.Len() > 0               // ggo:allow GGO009 — U-P507-2 登记的 Map required 唯一残余
 		}
 	case reflect.Ptr:
 		// 指针字段是单个指针字：非 nil 即非零。
@@ -251,7 +252,7 @@ func makeRequiredCheck(ft reflect.Type) func(unsafe.Pointer) bool {
 	case reflect.Struct:
 		return func(p unsafe.Pointer) bool { return true } // 嵌套 struct 无 required 语义
 	default: // 全部数值类型
-		return func(p unsafe.Pointer) bool { return numValue(p, ft.Kind()) != 0 }
+		return func(p unsafe.Pointer) bool { return numValue(p, kind) != 0 }
 	}
 }
 

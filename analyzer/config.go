@@ -41,6 +41,8 @@ func DefaultConfig() Config {
 			"GGO005": SevError,
 			"GGO006": SevWarn,
 			"GGO007": SevWarn,
+			"GGO008": SevError,
+			"GGO009": SevError,
 		},
 		BaselinePath: ".ggo-baseline.json",
 	}
@@ -241,7 +243,7 @@ func normalizeRuleID(k string) (string, error) {
 	// Accept both "GGO002" and "GGO002_explicit_auth".
 	id, suffix, _ := strings.Cut(k, "_")
 	switch id {
-	case "GGO001", "GGO002", "GGO003", "GGO004", "GGO005", "GGO006", "GGO007":
+	case "GGO001", "GGO002", "GGO003", "GGO004", "GGO005", "GGO006", "GGO007", "GGO008", "GGO009":
 		_ = suffix
 		return id, nil
 	}

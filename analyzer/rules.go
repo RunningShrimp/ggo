@@ -27,6 +27,8 @@ var ruleFix = map[string]string{
 	"GGO005": "Propagate the ctx parameter (or use context.WithoutCancel(ctx) for intentionally detached work).",
 	"GGO006": "Set an explicit Timeout on the http.Client (e.g. &http.Client{Timeout: 5 * time.Second}).",
 	"GGO007": "Use bounded label values (route template, status class); never raw IDs or URL paths.",
+	"GGO008": "Convert the constructor to functional options returning error: NewX(opts ...XOption) (*X, error) (an optional leading context.Context is allowed for constructors performing I/O).",
+	"GGO009": "Move reflection into startup plan compilation (compileBindPlan/deriveSchema/makeValidators) and call only precompiled closures on the request path; register a sanctioned residual with a // ggo:allow GGO009 line comment.",
 }
 
 // shared helpers ----------------------------------------------------------
@@ -440,7 +442,7 @@ func runGGO003(pass *analysis.Pass) (interface{}, error) {
 	}
 	for _, f := range pass.Files {
 		// V-3（2026-12-13 裁决）：GGO003 覆盖模块内 _test.go。测试桩的合法
-		// 例外用行注释 ggo:allow 留痕（仅 GGO003 支持该豁免）。
+		// 例外用带 GGO003 的行注释 ggo:allow 留痕（GGO008/GGO009 各自识别本规则号）。
 		allow := allowLines(pass, f)
 		for _, decl := range f.Decls {
 			fd, ok := decl.(*ast.FuncDecl)
@@ -830,7 +832,238 @@ func isURLSelector(pass *analysis.Pass, seg *ast.SelectorExpr) bool {
 	return false
 }
 
+// GGO008 — constructors with validation use functional options -----------
+
+var ggo008 = &analysis.Analyzer{
+	Name: "GGO008",
+	Doc:  "reports exported constructors that return error without functional options (optional leading context.Context then opts ...Option) (V-1, 2026-12-15)",
+	Run:  runGGO008,
+}
+
+func runGGO008(pass *analysis.Pass) (interface{}, error) {
+	for _, f := range pass.Files {
+		if fileIsTest(pass, f) {
+			continue
+		}
+		for _, decl := range f.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok || fd.Recv != nil || !isConstructorName(fd.Name.Name) {
+				continue
+			}
+			obj, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func)
+			if !ok {
+				continue
+			}
+			sig, ok := obj.Type().(*types.Signature)
+			if !ok || !hasErrorResult(sig) {
+				continue // constructors without validation/error reporting are out of scope
+			}
+			if functionalOptionsShape(sig) {
+				continue
+			}
+			if hasDirectiveNear(pass, fd, "ggo:allow GGO008") {
+				continue
+			}
+			pass.Reportf(fd.Pos(), "constructor %s returns error without functional options; use NewX(opts ...XOption) (*X, error) so validation failures surface as errors", fd.Name.Name)
+		}
+	}
+	return nil, nil
+}
+
+func isConstructorName(name string) bool {
+	return ast.IsExported(name) && strings.HasPrefix(name, "New") && len(name) > len("New")
+}
+
+func hasErrorResult(sig *types.Signature) bool {
+	errT := types.Universe.Lookup("error").Type()
+	res := sig.Results()
+	for i := 0; i < res.Len(); i++ {
+		if types.Identical(res.At(i).Type(), errT) {
+			return true
+		}
+	}
+	return false
+}
+
+// functionalOptionsShape accepts NewX(opts ...Option) or
+// NewX(ctx context.Context, opts ...Option), and requires error as the last
+// result. Option must be a function-typed element (functional option).
+func functionalOptionsShape(sig *types.Signature) bool {
+	params := sig.Params()
+	n := params.Len()
+	if n == 0 {
+		return false
+	}
+	if !sig.Variadic() {
+		return false
+	}
+	opts := params.At(n - 1)
+	elem, ok := opts.Type().(*types.Slice)
+	if !ok {
+		return false
+	}
+	if _, ok := elem.Elem().Underlying().(*types.Signature); !ok {
+		return false
+	}
+	if n-1 > 1 {
+		return false
+	}
+	for i := 0; i < n-1; i++ {
+		if !isContextContextType(params.At(i).Type()) {
+			return false
+		}
+	}
+	res := sig.Results()
+	if res.Len() == 0 {
+		return false
+	}
+	return types.Identical(res.At(res.Len()-1).Type(), types.Universe.Lookup("error").Type())
+}
+
+func isContextContextType(t types.Type) bool {
+	named, ok := t.(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "context" && named.Obj().Name() == "Context"
+}
+
+// GGO009 — hot-path reflection ---------------------------------------------
+
+var ggo009 = &analysis.Analyzer{
+	Name: "GGO009",
+	Doc:  "reports reflection API calls on the core request hot path (inside function literals or request-path functions); startup plan compilation is allowed; // ggo:allow GGO009 on the line exempts registered residuals (V-2, 2026-12-15)",
+	Flags: newFlagSet(map[string]string{
+		"hot-packages": corePkg,
+	}),
+	Run: runGGO009,
+}
+
+func runGGO009(pass *analysis.Pass) (interface{}, error) {
+	hotPkgs := splitList(flagOr(pass, "hot-packages", corePkg))
+	if !inPackageList(pass.Pkg.Path(), hotPkgs) {
+		return nil, nil
+	}
+	for _, f := range pass.Files {
+		if fileIsTest(pass, f) {
+			continue
+		}
+		allow := allowRuleLines(pass, f, "GGO009")
+		reported := make(map[int]bool)
+		report := func(call *ast.CallExpr) {
+			line := pass.Fset.Position(call.Pos()).Line
+			if reported[line] || allow[line] {
+				return
+			}
+			reported[line] = true
+			pass.Reportf(call.Pos(), "reflection API used on request hot path; compile binding/validation plans at startup instead")
+		}
+		// Runtime callbacks: any reflect call inside a function literal.
+		ast.Inspect(f, func(n ast.Node) bool {
+			lit, ok := n.(*ast.FuncLit)
+			if !ok {
+				return true
+			}
+			ast.Inspect(lit.Body, func(m ast.Node) bool {
+				if call, ok := m.(*ast.CallExpr); ok && isReflectCall(pass, call) {
+					report(call)
+				}
+				return true
+			})
+			return true
+		})
+		// Request-path functions: hot names or explicit HTTP serving types.
+		for _, decl := range f.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok || fd.Body == nil || !isHotPathFunc(pass, fd) {
+				continue
+			}
+			ast.Inspect(fd.Body, func(m ast.Node) bool {
+				if call, ok := m.(*ast.CallExpr); ok && isReflectCall(pass, call) {
+					report(call)
+				}
+				return true
+			})
+		}
+	}
+	return nil, nil
+}
+
+func inPackageList(path string, pkgs []string) bool {
+	for _, p := range pkgs {
+		if path == p || strings.HasPrefix(path, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func allowRuleLines(pass *analysis.Pass, f *ast.File, rule string) map[int]bool {
+	allow := make(map[int]bool)
+	for _, cg := range f.Comments {
+		for _, c := range cg.List {
+			if strings.Contains(c.Text, "ggo:allow") && strings.Contains(c.Text, rule) {
+				allow[pass.Fset.Position(c.Pos()).Line] = true
+			}
+		}
+	}
+	return allow
+}
+
+func isReflectCall(pass *analysis.Pass, call *ast.CallExpr) bool {
+	fun := call.Fun
+	for {
+		switch f := fun.(type) {
+		case *ast.ParenExpr:
+			fun = f.X
+			continue
+		case *ast.IndexExpr:
+			fun = f.X
+			continue
+		case *ast.IndexListExpr:
+			fun = f.X
+			continue
+		}
+		break
+	}
+	sel, ok := fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	obj := pass.TypesInfo.ObjectOf(sel.Sel)
+	return obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "reflect"
+}
+
+func isHotPathFunc(pass *analysis.Pass, fd *ast.FuncDecl) bool {
+	switch fd.Name.Name {
+	case "ServeHTTP", "dispatch", "dispatchTemplate", "bind", "validate", "validateWithContext",
+		"decodeJSON", "writeSuccess", "writeError", "writeJSONOK", "writeHealth", "handleReadyz", "Handler":
+		return true
+	}
+	obj, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func)
+	if !ok {
+		return false
+	}
+	sig, ok := obj.Type().(*types.Signature)
+	if !ok {
+		return false
+	}
+	params := sig.Params()
+	for i := 0; i < params.Len(); i++ {
+		if isHTTPHotParam(params.At(i).Type()) {
+			return true
+		}
+	}
+	return false
+}
+
+func isHTTPHotParam(t types.Type) bool {
+	if ptr, ok := t.(*types.Pointer); ok {
+		named, ok := ptr.Elem().(*types.Named)
+		return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "net/http" && named.Obj().Name() == "Request"
+	}
+	named, ok := t.(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "net/http" && named.Obj().Name() == "ResponseWriter"
+}
+
 // All returns the built-in analyzers in stable rule order.
 func All() []*analysis.Analyzer {
-	return []*analysis.Analyzer{ggo001, ggo002, ggo003, ggo004, ggo005, ggo006, ggo007}
+	return []*analysis.Analyzer{ggo001, ggo002, ggo003, ggo004, ggo005, ggo006, ggo007, ggo008, ggo009}
 }

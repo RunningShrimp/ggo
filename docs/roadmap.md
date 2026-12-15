@@ -39,7 +39,7 @@
 ## Phase 2：架构门禁 `analyzer` + 无头工具链 `cmd/ggo`
 
 ### 交付物
-- `analyzer/`：基于 `go/analysis` 实现首批 7 条规则（`GGO001`–`GGO007`），支持 `--mode diff` / `--mode audit`、`.ggo-baseline.json` 历史基线机制以及“报错即 Prompt”的 JSON 诊断格式。
+- `analyzer/`：基于 `go/analysis` 实现 9 条规则（`GGO001`–`GGO009`；V-1/V-2 裁决后新增 `GGO008`/`GGO009`），支持 `--mode diff` / `--mode audit`、`.ggo-baseline.json` 历史基线机制以及“报错即 Prompt”的 JSON 诊断格式。
 - `cmd/ggo/`：
   - `ggo check [--mode=diff|audit] [--format=json]`（内环秒级门禁，确定性退出码 `0/1/2/3`）
   - `ggo map --compact`（基于 Go AST 生成低 Token 模块与路由契约拓扑）
@@ -47,7 +47,7 @@
   - `ggo new` 与 `ggo gen module`（垂直切片脚手架生成，自动带 `<3000` 字符 `AGENTS.md`）
 
 ### 验收标准（DoD）
-- 使用 `analysistest` 为 `GGO001`–`GGO007` 全部编写正反例夹具测试。
+- 使用 `analysistest` 为 `GGO001`–`GGO009` 全部编写正反例夹具测试。
 - 在 `examples/order/` 上运行 `ggo check --mode=audit --format=json` 退出码为 `0`；故意制造越权路由或跨模块穿透导入时，准确拦截并输出可操作 `suggested_fix`。
 - `ggo docs llms` 生成的 `llms.txt` 体积 `< 4KB` 且与代码路由 100% 同步。
 

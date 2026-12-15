@@ -1,7 +1,7 @@
 // Package analyzer implements the deterministic architecture-boundary and
 // safety gates of the gGo framework (docs/harness-and-boundaries.md §3).
 //
-// Rules GGO001..GGO007 are go/analysis analyzers driven by AST + type
+// Rules GGO001..GGO009 are go/analysis analyzers driven by AST + type
 // information. The package adds three pieces on top of the bare analyzers:
 //
 //   - a configuration surface (ggo.yaml, subset parser in config.go),

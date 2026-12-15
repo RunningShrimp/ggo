@@ -672,3 +672,15 @@ PY
 **未解决事项**：B2/B4/B5 外部输入（用户确认暂无，保持 UNKNOWN）；V-1 验证缺口（AGENTS.md 待裁决表，未动）。
 
 **继续位置**：授权范围内无其他可执行项。
+
+#### H041 · V-1/V-2 analyzer 规则（GGO008/GGO009） · 已完成（用户对话框裁决） · 2026-12-15 15:05 · lead
+
+**基线**：用户 2026-12-15 对话框裁决：V-1（带校验构造器须 functional options 返回 error）与 V-2（热路径无反射、验证计划启动期编译）均选“新增 analyzer 规则”。
+
+**已做工作**：①`analyzer/rules.go`：新增 GGO008（非测试文件顶层导出 `New*` 且存在 `error` 结果时，要求参数为可选前导 `context.Context` + 末参 variadic 函数选项、末返 `error`；行注释 `ggo:allow GGO008` 豁免）与 GGO009（`hot-packages` 默认 `core`；函数字面量内、热路径名称表或含 `*http.Request`/`http.ResponseWriter` 参数的函数内的 `reflect` 包调用报错；启动期计划编译函数放行；同线 `ggo:allow GGO009` 豁免）；`ruleFix`/`All()` 接入。②`analyzer/config.go`：默认 severity GGO008/GGO009=`error`，`normalizeRuleID` 接受 GGO008/GGO009 及别名后缀。③夹具：新增 `testdata/src/ggo/rules/ggo008/constructors.go`（位置参数/配置结构/非函数变参/混合参数/无参数均违规，合规 options、带 ctx options 放行，豁免行通过）与 `ggo009/hotpath.go`（闭包、热路径名称、HTTP 签名违规；启动期函数放行；行豁免通过）；`rules_test`/`config_test` 同步。④`core/validator.go`：GGO009 实际命中 `makeRequiredCheck` 默认闭包热路径上的 `ft.Kind()`，改为启动期捕获 `kind`；Map required 的 `reflect.NewAt` 与 `v.Len()` 两行以 `ggo:allow GGO009` 登记（U-P507-2）。⑤`examples/ruoyi`：`NewStore`/`NewAuthService` 迁为 functional options（`WithDB`/`WithLogs` 与 `WithAuthDB`/`WithSecret`/`WithIssuer`/`WithAudience`/`WithTTL`/`WithLoginLog`），main 与测试调用点更新。⑥文档：AGENTS.md 验证缺口表 V-1/V-2 标已裁决并更新规则数至 GGO001 to GGO009；`docs/harness-and-boundaries.md`、`docs/design/03-harness-tooling-design.md`、`docs/roadmap.md`、`README.md`、`CHANGELOG.md`（Unreleased）、round3 00/03/12 同步。
+
+**复现与验收**：`go test -race -count=1 ./analyzer` 全过（含新规则夹具）；`go test -race -count=1 ./core/... ./examples/ruoyi/... ./analyzer` 全过；最终树 `bash scripts/ci_local.sh` LOCAL-CI PASS（五门禁、三边界、供应链；17 包 ok + 2 无测试包，audit `passed=true total=0`，0 漏洞；证据 `docs/acceptance/round3/evidence/r3-local-ci-final.txt`）。
+
+**未解决事项**：GGO008 将“带校验”机械限定为返回 `error` 的导出 `New*`（无 `error` 结果的 `NewError`/`NewRegistry`/`NewServer` 不在范围）；GGO009 为静态启发式，不覆盖经 helper 传递的 reflect 或未列入热路径名称/HTTP 签名的函数；B2/B4/B5 仍待外部输入保持 UNKNOWN。
+
+**继续位置**：授权范围内无其他可执行项。

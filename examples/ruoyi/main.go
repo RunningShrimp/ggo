@@ -59,13 +59,19 @@ func main() {
 		slog.Error("ruoyi: init loginlog queue", "err", err)
 		os.Exit(1)
 	}
-	store, err := NewStore(bundle.DB, queue)
+	store, err := NewStore(WithDB(bundle.DB), WithLogs(queue))
 	if err != nil {
 		slog.Error("ruoyi: init store", "err", err)
 		os.Exit(1)
 	}
-	authSvc, err := NewAuthService(bundle.DB, []byte(*secret), "ruoyi-ggo", "ruoyi-web", 30*time.Minute,
-		WithLoginLog(loginLogQ))
+	authSvc, err := NewAuthService(
+		WithAuthDB(bundle.DB),
+		WithSecret([]byte(*secret)),
+		WithIssuer("ruoyi-ggo"),
+		WithAudience("ruoyi-web"),
+		WithTTL(30*time.Minute),
+		WithLoginLog(loginLogQ),
+	)
 	if err != nil {
 		slog.Error("ruoyi: init auth", "err", err)
 		os.Exit(1)

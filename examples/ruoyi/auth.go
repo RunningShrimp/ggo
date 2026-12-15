@@ -139,8 +139,23 @@ type AuthService struct {
 	loginLog LoginLogEnqueuer // 可选：登录成功/失败异步落 sys_logininfor（nil 则不记录）
 }
 
-// AuthOption 是 NewAuthService 的可选依赖注入项。
+// AuthOption 是 NewAuthService 的函数式选项。
 type AuthOption func(*AuthService)
+
+// WithAuthDB 注入数据库连接池。
+func WithAuthDB(db *sql.DB) AuthOption { return func(s *AuthService) { s.db = db } }
+
+// WithSecret 设置 HS256 签名密钥。
+func WithSecret(secret []byte) AuthOption { return func(s *AuthService) { s.secret = secret } }
+
+// WithIssuer 设置 JWT iss。
+func WithIssuer(issuer string) AuthOption { return func(s *AuthService) { s.issuer = issuer } }
+
+// WithAudience 设置 JWT aud。
+func WithAudience(audience string) AuthOption { return func(s *AuthService) { s.audience = audience } }
+
+// WithTTL 设置 token 有效期（<=0 回退 30m）。
+func WithTTL(ttl time.Duration) AuthOption { return func(s *AuthService) { s.ttl = ttl } }
 
 // WithLoginLog 注入登录日志队列（登录成功/失败都会异步写一条 sys_logininfor）。
 func WithLoginLog(q LoginLogEnqueuer) AuthOption {
@@ -148,18 +163,18 @@ func WithLoginLog(q LoginLogEnqueuer) AuthOption {
 }
 
 // NewAuthService 构造期校验签名材料（>=16 字节，对齐 kit/auth HS256 门槛）。
-func NewAuthService(db *sql.DB, secret []byte, issuer, audience string, ttl time.Duration, opts ...AuthOption) (*AuthService, error) {
-	if len(secret) < 16 {
-		return nil, fmt.Errorf("ruoyi: jwt secret must be >= 16 bytes")
-	}
-	if ttl <= 0 {
-		ttl = 30 * time.Minute
-	}
-	s := &AuthService{db: db, secret: secret, issuer: issuer, audience: audience, ttl: ttl}
+func NewAuthService(opts ...AuthOption) (*AuthService, error) {
+	s := &AuthService{}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
 		}
+	}
+	if len(s.secret) < 16 {
+		return nil, fmt.Errorf("ruoyi: jwt secret must be >= 16 bytes")
+	}
+	if s.ttl <= 0 {
+		s.ttl = 30 * time.Minute
 	}
 	return s, nil
 }

@@ -45,11 +45,13 @@ rules:
   GGO005_context_propagation: error
   GGO006_http_client_timeout: warn
   GGO007_low_cardinality_metric: warn
+  GGO008_constructor_options: error
+  GGO009_hot_path_reflection: error
 
 baseline: ".ggo-baseline.json"
 ```
 
-### 2.2 七条规则精确判定算法
+### 2.2 九条规则精确判定算法
 
 | 规则 ID | AST / Type 静态分析判定逻辑 | 误报规避策略 |
 | :--- | :--- | :--- |
@@ -60,6 +62,8 @@ baseline: ".ggo-baseline.json"
 | `GGO005` | 若当前函数参数列表包含 `context.Context` 类型形参，而函数体内调用 `context.Background()` 或 `context.TODO()`，则报错提示改用入参 `ctx` 或 `context.WithoutCancel(ctx)` | 排除 `main()`、测试函数 `Test*`/`Benchmark*` 与显式标注的异步分离辅助函数 |
 | `GGO006` | 检查 `&http.Client{...}` 复合字面量或 `http.DefaultClient` 引用，核验是否显式设置 `Timeout` 字段 | 排除 `*_test.go` |
 | `GGO007` | 检查指标记录方法（如 `WithLabelValues(...)` / `attribute.String(...)`）的实参表达式，若出现 `r.URL.Path`、`r.RequestURI` 或变量名匹配 `(?i)(user|order|trace|request|session)_?id` 则告警 | 仅针对指标包调用点触发，不影响 `slog` 结构化日志（日志允许高基数字段） |
+| `GGO008` | 遍历非测试文件顶层 `*ast.FuncDecl`：导出 `New*` 且有 `error` 结果时，要求参数为可选前导 `context.Context` 加末尾 variadic 函数类型选项，且末返 `error` | 忽略无 `error` 结果的构造器、非导出函数与测试文件；`ggo:allow GGO008` 行注释豁免；“带校验”机械限定为返回 `error` 的导出 `New*` |
+| `GGO009` | 对 `hot-packages`（默认 `github.com/RunningShrimp/ggo/core`）非测试文件：函数字面量内，以及热路径名称表或含 `*http.Request`/`http.ResponseWriter` 参数的函数体内的 `reflect` 包调用（含 `reflect.Value`/`reflect.Type` 方法）报错 | 启动期计划编译函数放行；`ggo:allow GGO009` 同线注释豁免已登记残余；静态启发式，不证明经 helper 的传递路径无反射 |
 
 ### 2.3 抗行号漂移的历史基线（`.ggo-baseline.json`）
 

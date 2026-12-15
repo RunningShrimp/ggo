@@ -32,6 +32,8 @@ var ruleFixtures = map[string]string{
 	"GGO005": "ggo/rules/ggo005",
 	"GGO006": "ggo/rules/ggo006",
 	"GGO007": "ggo/rules/ggo007",
+	"GGO008": "ggo/rules/ggo008",
+	"GGO009": "ggo/rules/ggo009",
 }
 
 // TestRules runs every built-in analyzer over its own fixture package. The
@@ -41,6 +43,7 @@ func TestRules(t *testing.T) {
 	setFlag(t, ggo001, "modules-root", "ggo/internal/modules")
 	setFlag(t, ggo001, "allowed-shared", "ggo/internal/platform")
 	setFlag(t, ggo003, "modules-root", "ggo/internal/modules")
+	setFlag(t, ggo009, "hot-packages", "ggo/rules/ggo009")
 
 	for _, a := range All() {
 		a := a

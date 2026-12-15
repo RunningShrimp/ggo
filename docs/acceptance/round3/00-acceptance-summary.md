@@ -12,7 +12,7 @@
 | C 全量生产 | **No-Go** |
 | D 企业级稳定 | **No-Go** |
 
-> **R3 后更新（2026-12-14）**：B3 真实驱动 18/18（PostgreSQL + pgx）、B5 告警送达三轮 PASS（71.5–72.3s，含解析）、B1 本地暴露面与 ASVS 已收口。B 仍为 **UNKNOWN**——B2 容量、B4 滚动升级/灾备全量、B5 值班人确认与逐笔关联仍无证据。详见 [12-final-verdict](12-final-verdict.md#r3-后状态更新2026-12-14)。
+> **R3 后更新（2026-12-14）**：B3 真实驱动 18/18（PostgreSQL + pgx）、B5 告警送达三轮 PASS（71.5–72.3s，含解析）、B1 本地暴露面与 ASVS 已收口。B 仍为 **UNKNOWN**——B2 容量、B4 滚动升级/灾备全量、B5 值班人确认与逐笔关联仍无证据。V-1/V-2 验证缺口于 2026-12-15 由新增 GGO008/GGO009 补上机械校验（audit total=0）。详见 [12-final-verdict](12-final-verdict.md#r3-后状态更新2026-12-14)。
 
 缺陷：P0=0，**P1=1（已修复）**，P2=4（全部关闭/更正/已修复），P3=5（全部已修复）；待裁决 0（AU-1/AU-2 已裁决）。
 
@@ -29,7 +29,7 @@
 |---|---|---|---|
 | 01 | 01-environment-and-baseline.md | 0 | 基线冻结、manifest、候选制品 SHA |
 | 02 | 02-requirements-traceability.md | 1 | 20 条能力 + A2 七组矩阵追溯；2 个无独立测试包登记 |
-| 03 | 03-architecture-and-quality.md | 2 | 五门禁全绿；八原则 6 机械 + 2 抽样 |
+| 03 | 03-architecture-and-quality.md | 2 | 五门禁全绿；八原则均机械覆盖（V-1/V-2 由 GGO008/GGO009） |
 | 04 | 04-business-correctness.md | 3 | 96/0/0；变异恰 3 格失败 |
 | 05 | 05-performance-and-stability.md | 4 | 中位 181.7 / 612.75 / 1905 ns；6/6（H028 口径）；覆盖 89.4% |
 | 06 | 06-security.md | 5 | 源码 0 漏洞；默认制品 1 个 P1；运行期 UNKNOWN |

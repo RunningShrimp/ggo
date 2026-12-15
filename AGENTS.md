@@ -22,7 +22,7 @@
 
 1. Architecture & ADRs: `docs/architecture.md`. Core & Kit API spec: `docs/core-api-spec.md`.
 2. Harness, Analyzer & CLI/MCP: `docs/harness-and-boundaries.md`. Design specs: `docs/design/` (`01-core-internals.md` to `04-security-concurrency-perf.md`).
-3. Roadmap & DoD: `docs/roadmap.md`. Mechanical rules: `analyzer/rules.go` (GGO001 to GGO007).
+3. Roadmap & DoD: `docs/roadmap.md`. Mechanical rules: `analyzer/rules.go` (GGO001 to GGO009).
 4. Dependency direction is one-way: `core/` (stdlib only), then `kit/*`, then business code. `testkit/`, `analyzer/` and `cmd/ggo/` are harness and stay beside that chain, never inside it.
 
 ## When 修改 `core/`、`kit/`、示例或业务模块（Repository Boundaries）
@@ -35,12 +35,12 @@
 
 前两条的验证命令刻意不用 Go 模板语法（双花括号）：SuperProject 的占位符检查会把双花括号当成未填实的占位符。改写它们时请保持这一点。
 
-## 验证缺口登记表（规则原文保留，尚无诚实可用的机械校验，须在 G4 由人裁决）
+## 验证缺口登记表（规则原文保留，裁决状态与机械校验如下）
 
 | 编号 | 规则（替换前 `AGENTS.md` 的原文） | 为什么现在没有验证命令 | 待裁决选项 |
 |---|---|---|---|
-| V-1 | All constructors with validation MUST use functional options returning `error`. | 无 analyzer 规则；文本检查无法判定语义 | 新增 analyzer 规则；或由人明示保留为未验证规则 |
-| V-2 | Keep hot paths reflection-free; compile binding/validation plans at startup only. | `core/` 自身合法使用 reflect（`core/binder.go`、`core/schema.go`、`core/validator.go`），文本检查分不清冷热路径 | 基准门禁加评审清单；或新增 analyzer 规则 |
+| V-1 | All constructors with validation MUST use functional options returning `error`. | 无 analyzer 规则；文本检查无法判定语义 | **已裁决（2026-12-15 用户裁决）**：新增 analyzer 规则 GGO008（非测试文件中导出的返回 `error` 的 `New*` 构造器必须为“可选前导 `context.Context` + `opts ...Option`”函数选项形态；把“带校验”机械限定为返回 `error` 的导出 `New*`，无 `error` 结果的构造器不在规则范围；行注释 `ggo:allow GGO008` 豁免）。验证命令同 GGO002/GGO004。 |
+| V-2 | Keep hot paths reflection-free; compile binding/validation plans at startup only. | `core/` 自身合法使用 reflect（`core/binder.go`、`core/schema.go`、`core/validator.go`），文本检查分不清冷热路径 | **已裁决（2026-12-15 用户裁决）**：新增 analyzer 规则 GGO009（默认扫描 `core/` 非测试文件：函数字面量内、热路径函数名表或含 `*http.Request`/`http.ResponseWriter` 参数的函数内的 `reflect` API 调用报错；启动期编译函数放行；行注释 `ggo:allow GGO009` 豁免已登记残余）。已用规则修掉 `core/validator.go` required 默认闭包热路径上的 `ft.Kind()`；唯一登记残余是 Map required 的 `reflect.NewAt`/`v.Len()`（U-P507-2）。启发式不覆盖经 helper 间接到达的 reflect 传递路径。验证命令同 GGO002/GGO004。 |
 | V-3 | Never use `func init()` or mutable package-level globals for dependencies. | GGO003 只在 `modules-root` 内生效（`analyzer/rules.go:417`）；朴素的 grep 检查在当前仓库即失败（`kit/data/data_test.go:93` 的测试用 init 注册 SQL 桩驱动），会误报 | **已裁决（2026-12-13 用户裁决）**：GGO003 扩展到模块内 `_test.go`（第二遍 `Tests:true` 加载，仅此规则作用域扩大，其余六规则不变）；测试桩的合法例外用行注释 `ggo:allow` 豁免并留痕（首个登记案例 `kit/data/data_test.go:94`）。验证命令与 GGO002/GGO004 相同：`go run ./cmd/ggo check --mode=audit --format=json` |
 
 ## 标准工作流（Standard Workflow）
@@ -67,4 +67,4 @@ Harness & MCP: `eval-harness`, `go-mcp-server-generator`.
 
 ## 背诵测试（开工前复述）
 
-不看文件，逐条复述：命令区 7 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项待裁决。任何一条复述不出，先重读本文件再动手。
+不看文件，逐条复述：命令区 7 条命令、When 章节 5 条规则及各自的验证命令、验证缺口登记表 3 项裁决内容与验证命令（V-1/GGO008、V-2/GGO009、V-3/GGO003 扩展）。任何一条复述不出，先重读本文件再动手。

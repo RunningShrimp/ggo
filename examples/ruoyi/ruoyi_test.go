@@ -26,12 +26,18 @@ func newRuoYiApp(t *testing.T) *testkit.TestApp {
 	if err != nil {
 		t.Fatalf("loginlog queue: %v", err)
 	}
-	store, err := NewStore(bundle.DB, queue)
+	store, err := NewStore(WithDB(bundle.DB), WithLogs(queue))
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
-	authSvc, err := NewAuthService(bundle.DB, []byte("ruoyi-test-secret-32-bytes!!"), "ruoyi-ggo", "ruoyi-web", 30*time.Minute,
-		WithLoginLog(loginLogQ))
+	authSvc, err := NewAuthService(
+		WithAuthDB(bundle.DB),
+		WithSecret([]byte("ruoyi-test-secret-32-bytes!!")),
+		WithIssuer("ruoyi-ggo"),
+		WithAudience("ruoyi-web"),
+		WithTTL(30*time.Minute),
+		WithLoginLog(loginLogQ),
+	)
 	if err != nil {
 		t.Fatalf("auth: %v", err)
 	}

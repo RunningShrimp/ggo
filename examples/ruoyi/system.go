@@ -154,12 +154,27 @@ type LogEnqueuer interface {
 	EnqueueOperLog(ctx context.Context, e OperLogR)
 }
 
-// NewStore 构造期持有连接。
-func NewStore(db *sql.DB, logs LogEnqueuer) (*Store, error) {
-	if db == nil {
+// StoreOption 是 NewStore 的函数式选项（GGO008）。
+type StoreOption func(*Store)
+
+// WithDB 注入数据库连接池。
+func WithDB(db *sql.DB) StoreOption { return func(s *Store) { s.db = db } }
+
+// WithLogs 注入操作日志队列。
+func WithLogs(logs LogEnqueuer) StoreOption { return func(s *Store) { s.logs = logs } }
+
+// NewStore 构造期校验持有连接。
+func NewStore(opts ...StoreOption) (*Store, error) {
+	s := &Store{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	if s.db == nil {
 		return nil, fmt.Errorf("ruoyi: nil db")
 	}
-	return &Store{db: db, logs: logs}, nil
+	return s, nil
 }
 
 // pageReq 分页参数（RuoYi：pageNum/pageSize）。

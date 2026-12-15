@@ -24,7 +24,8 @@ func TestLoadConfigMissingReturnsDefaults(t *testing.T) {
 	if cfg.ModulesRoot != want.ModulesRoot || cfg.BaselinePath != want.BaselinePath {
 		t.Fatalf("defaults drifted: %+v", cfg)
 	}
-	if cfg.Rules["GGO002"] != SevError || cfg.Rules["GGO006"] != SevWarn {
+	if cfg.Rules["GGO002"] != SevError || cfg.Rules["GGO006"] != SevWarn ||
+		cfg.Rules["GGO008"] != SevError || cfg.Rules["GGO009"] != SevError {
 		t.Fatalf("default severities drifted: %+v", cfg.Rules)
 	}
 }
@@ -45,6 +46,8 @@ rules:
   GGO001: error
   GGO006_endpoint_client_timeout: off
   GGO007: warn
+  GGO008: error
+  GGO009_api: off
 
 baseline: .ggo-baseline.json
 `)
@@ -66,6 +69,9 @@ baseline: .ggo-baseline.json
 	}
 	if cfg.Rules["GGO007"] != SevWarn {
 		t.Fatalf("GGO007 severity = %q", cfg.Rules["GGO007"])
+	}
+	if cfg.Rules["GGO008"] != SevError || cfg.Rules["GGO009"] != SevOff {
+		t.Fatalf("GGO008/GGO009 overrides lost: %+v", cfg.Rules)
 	}
 }
 

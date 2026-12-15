@@ -173,7 +173,7 @@ go run ./cmd/ggo check --mode=audit --format=json
 bash scripts/check_vuln.sh
 ```
 
-`ggo check` 会检查跨模块导入、重复处理错误、遗漏鉴权策略等问题。开发时可以用 `go run ./cmd/ggo check --mode=diff --format=json` 只检查相对 `HEAD` 有改动的文件。全部七条规则见 [analyzer/rules.go](analyzer/rules.go)。
+`ggo check` 会检查跨模块导入、重复处理错误、遗漏鉴权策略等问题。开发时可以用 `go run ./cmd/ggo check --mode=diff --format=json` 只检查相对 `HEAD` 有改动的文件。全部九条规则见 [analyzer/rules.go](analyzer/rules.go)。
 
 改动 `core/` 的请求处理热路径时，再运行基准测试。
 

@@ -2,6 +2,10 @@
 
 本文件记录面向用户的可见变更。版本遵循[决策 1 兼容策略](docs/roadmap-2027.md)：补丁版本保持兼容；破坏性变更仅进次版本，并提前声明弃用与迁移说明。
 
+## Unreleased
+
+- **analyzer**：新增 GGO008（V-1：导出且返回 `error` 的 `New*` 构造器必须使用 functional options，允许前导 `context.Context`）与 GGO009（V-2：`core/` 请求热路径与运行时闭包禁止 `reflect` API 调用，启动期计划编译放行，登记残余用 `ggo:allow GGO009` 行注释）。已修复 `core/validator.go` required 默认分支热路径闭包调用 `ft.Kind()` 的反射残留；`examples/ruoyi.NewStore`/`NewAuthService` 迁移为 functional options。
+
 ## v0.2.0 (2026-12-14)
 
 - **破坏性变更**：模块路径由 `github.com/ggo-framework/ggo` 改为 `github.com/RunningShrimp/ggo`，与公开仓库对齐（D-R3-02）。所有导入路径需同步替换；公开标签 v0.1.0 早于本次变更，模块安装从本版本生效。历史验收证据与评测样本保留旧路径，作为当时运行的记录。

@@ -62,7 +62,7 @@ func (res *ResponseAssertion) Decode(target any) *ResponseAssertion
 
 基于 Go 官方 `golang.org/x/tools/go/analysis` 实现，直接解析源码 AST 与类型信息，**拒绝将可机械化校验的规则只停留在自然语言文档中**。
 
-### 3.1 受保护边界与内置规则集（首批 7 条高信号规则）
+### 3.1 受保护边界与内置规则集（内置 9 条高信号规则）
 
 | 规则 ID | 检查对象 | 阻断条件 | 防范的失效模式 |
 | :--- | :--- | :--- | :--- |
@@ -73,6 +73,8 @@ func (res *ResponseAssertion) Decode(target any) *ResponseAssertion
 | `GGO005` | Context 断链检测 | 在携带 `ctx context.Context` 参数的函数内部重新调用 `context.Background()`/`context.TODO()` 传入下游 I/O | 超时失效、Trace 断链、优雅停机无法取消在途任务 |
 | `GGO006` | 外部调用超时约束 | 创建 `&http.Client{}` 未设置 `Timeout` 或未配置 `Transport` 限制 | 慢下游耗尽 Goroutine 与连接池导致雪崩 |
 | `GGO007` | 高基数指标标签检查 | 在 Prometheus/OTel 指标标签中传入疑似动态 ID（如 `r.URL.Path`、`userID`、`orderID`） | 指标基数爆炸打垮监控存储 |
+| `GGO008` | 构造器选项形态（V-1） | 导出的 `New*` 构造器返回 `error`，但参数不是「可选前导 `context.Context` + `opts ...Option`」函数选项形态，或末返回值不是 `error`（`ggo:allow GGO008` 行注释豁免） | 构造期校验散落为位置参数或配置结构，调用方无法扩展且校验失败未统一走 `error` |
+| `GGO009` | 请求热路径反射（V-2） | `core/` 非测试文件中，函数字面量内或请求热路径函数（名称表或含 `*http.Request`/`http.ResponseWriter` 参数）内的 `reflect` API 调用（启动期计划编译函数放行；`ggo:allow GGO009` 豁免已登记残余） | 请求期反射导致热路径分配与慢路径，绑定/校验计划未在启动期编译 |
 
 ### 3.2 Diff 模式 vs Audit 模式与历史基线治理
 
