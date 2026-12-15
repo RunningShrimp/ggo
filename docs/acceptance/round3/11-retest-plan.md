@@ -37,5 +37,5 @@ cd /Users/rs/Desktop/project/ggo-compat/mw-broker && go test -json -race -count=
 
 ## 复验前置
 
-1. 先确认 AU-1（阈值）与 AU-2（B 结论更正），否则复验会得到两套相反判词。
+1. AU-1（阈值）与 AU-2（B 结论更正）均已裁决：AU-1 采 H028；AU-2 接受更正，B 维持 UNKNOWN。
 2. 复验窗口内保持工作树干净（除 `docs/acceptance/round3/` 未跟踪目录）。

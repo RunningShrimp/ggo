@@ -660,3 +660,15 @@ PY
 **未解决事项**：D-R3-07（编辑 GitHub release v0.1.0 notes，需发布侧授权/联网）；D-R3-10 库侧（需与 V-1/api-freeze 裁决）；B2/B4/B5 仍待外部输入（见 H038）。
 
 **继续位置**：授权范围内无其他可执行项。
+
+#### H040 · D-R3-07/D-R3-10/AU-2 · 已完成（用户对话框裁决） · 2026-12-15 14:20 · lead
+
+**基线**：用户以对话框给出四项裁决：①AU-2 接受 B 更正；②授权改 v0.1.0 release notes；③`kit/config` 缺 json tag 回退 yaml tag；④B2/B4/B5 暂无外部输入，保持 UNKNOWN。
+
+**已做工作**：①AU-2：10-defects/00/11/12 同步为已裁决（接受 B=UNKNOWN 更正）。②D-R3-07：`gh release edit v0.1.0 --repo RunningShrimp/ggo --notes-file`（只改性能行）：BindRoute 597.8 ns 标注为 R1 异常快窗口（P6-11 十轮稳定基线 886.7 ns，偏离 −32.6%），并列 R3 实测 612.75 ns；回读确认。③D-R3-10 库侧：`kit/config/config.go` 新增 `tagName`，`jsonName` 改为 json tag → yaml tag → 字段名小写，配置键/Redact/applyEnv 同口径；`TestYAMLTagFallbackKey` 覆盖 env 名、YAML 文件键与嵌套 secret 脱敏键。全仓仅 orderkit 有 yaml tag 且已带 json tag，其他结构体行为不变。④缺陷计数：P3 5/5 已修复，待裁决 0。
+
+**复现与验收**：`go test -race -count=1 ./kit/config/` ok；最终树 `bash scripts/ci_local.sh` LOCAL-CI PASS（证据 `evidence/r3-local-ci-final.txt`）；`gh release view v0.1.0 --repo RunningShrimp/ggo` 回读新性能句；`go build ./...` 通过。
+
+**未解决事项**：B2/B4/B5 外部输入（用户确认暂无，保持 UNKNOWN）；V-1 验证缺口（AGENTS.md 待裁决表，未动）。
+
+**继续位置**：授权范围内无其他可执行项。

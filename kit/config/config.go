@@ -175,17 +175,28 @@ func isSecret(f reflect.StructField) bool {
 		f.Tag.Get("secretfile") != ""
 }
 
+// jsonName 取字段键名：json tag → yaml tag → 字段名小写。
+// 同一个键用于配置文件合并、Redact 与 applyEnv 的环境变量名，三者必须同口径。
+// 只写 yaml tag 的结构体若回退到字段名小写，多单词字段会丢下划线
+// （HMACSecret → HMACSECRET），与部署文档里的 ORDERKIT_JWT_HMAC_SECRET 对不上。
 func jsonName(f reflect.StructField) string {
-	tag := f.Tag.Get("json")
-	if tag != "" && tag != "-" {
-		if idx := strings.Index(tag, ","); idx >= 0 {
-			tag = tag[:idx]
-		}
-		if tag != "" {
-			return tag
-		}
+	if name := tagName(f.Tag.Get("json")); name != "" {
+		return name
+	}
+	if name := tagName(f.Tag.Get("yaml")); name != "" {
+		return name
 	}
 	return strings.ToLower(f.Name)
+}
+
+func tagName(tag string) string {
+	if tag == "" || tag == "-" {
+		return ""
+	}
+	if idx := strings.Index(tag, ","); idx >= 0 {
+		tag = tag[:idx]
+	}
+	return tag
 }
 
 // applyDefaults 填充 default:"..." 编译期安全默认值。

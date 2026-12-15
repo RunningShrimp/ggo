@@ -86,6 +86,48 @@ token: abc
 	}
 }
 
+type yamlTagged struct {
+	JWT struct {
+		HMACSecret string `yaml:"hmacSecret" secret:"true"`
+	} `yaml:"jwt"`
+	MaxOpen int `yaml:"maxOpen" default:"5"`
+}
+
+// TestYAMLTagFallbackKey 证缺 json tag 时键名回退 yaml tag：env 名、文件键与 Redact 同口径。
+func TestYAMLTagFallbackKey(t *testing.T) {
+	t.Setenv("APP_JWT_HMAC_SECRET", "from-env")
+	t.Setenv("APP_MAX_OPEN", "7")
+	cfg, err := Load[yamlTagged](WithEnvPrefix("APP"))
+	if err != nil {
+		t.Fatalf("Load env: %v", err)
+	}
+	if cfg.JWT.HMACSecret != "from-env" || cfg.MaxOpen != 7 {
+		t.Fatalf("yaml tag fallback env wrong: %+v", cfg)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	body := "jwt:\n  hmacSecret: from-file\nmaxOpen: 9\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg2, err := Load[yamlTagged](WithFile(path))
+	if err != nil {
+		t.Fatalf("Load file: %v", err)
+	}
+	if cfg2.JWT.HMACSecret != "from-file" || cfg2.MaxOpen != 9 {
+		t.Fatalf("yaml tag fallback file wrong: %+v", cfg2)
+	}
+	red := Redact(cfg2)
+	if red["maxOpen"] != 9 {
+		t.Fatalf("redact key must use yaml tag: %v", red)
+	}
+	jwt, ok := red["jwt"].(map[string]any)
+	if !ok || jwt["hmacSecret"] != redacted {
+		t.Fatalf("nested yaml tag redact wrong: %v", red)
+	}
+}
+
 func TestLoadEnvDiffFile(t *testing.T) {
 	dir := t.TempDir()
 	base := filepath.Join(dir, "config.json")

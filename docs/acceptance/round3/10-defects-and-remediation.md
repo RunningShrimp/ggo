@@ -1,6 +1,6 @@
 # 10 · 缺陷与整改（R3）
 
-计数：**P0 = 0，P1 = 1（已修复），P2 = 4（全部关闭/更正/已修复），P3 = 5（3 已修复，2 未修：D-R3-07 待改 GitHub release notes、D-R3-10 库侧行为待裁决）**；另有 1 项待人工裁决（AU-2）；AU-1 已裁决关闭。
+计数：**P0 = 0，P1 = 1（已修复），P2 = 4（全部关闭/更正/已修复），P3 = 5（全部已修复）**；AU-1、AU-2 已裁决关闭；当前无待裁决项。
 
 ---
 
@@ -132,6 +132,7 @@ govulncheck -mode=binary /tmp/ggo-fixed            # rc=0（已实证）
 - **根因**：发布时抄录 R1 单次窗口。
 - **修复建议**：编辑 release notes（不重发版本）。
 - **通过条件**：数值与 `docs/acceptance/round2/05` 或本轮 05 一致。
+- **修复（2026-12-15，用户授权后）**：`gh release edit v0.1.0 --repo RunningShrimp/ggo --notes-file` 编辑 release 正文性能行：标注 597.8 ns 为 R1 异常快窗口（P6-11 十轮稳定基线 886.7 ns，偏离 −32.6%），并列 R3 实测 612.75 ns；其余正文未改。`gh release view` 回读确认新句。
 - **关联**：X-PUB。
 
 ---
@@ -180,8 +181,8 @@ git status --short                 # M evals/calibration.json
 - **影响**：按惯例写 `ORDERKIT_JWT_HMAC_SECRET` 的部署清单/文档取不到值，表现为「变量注入了但配置为空」；orderkit 会因密钥为空 fail-closed 启动失败（此路径至少会崩，不会带病运行）。文档与清单若无实测极易长期错着。
 - **最小复现**：`ORDERKIT_JWT_HMAC_SECRET=...` 启动 orderkit → `auth: HS256 requires HMACSecret of >= 16 bytes, got 0`；改用 `ORDERKIT_JWT_HMACSECRET` 或补 `json:"hmacSecret"` 后正常。
 - **修复**：orderkit 的 `AppConfig` 已补齐 json tag（`json:"hmacSecret"` 等），env 名变成 `ORDERKIT_JWT_HMAC_SECRET`、`ORDERKIT_ADMIN_ADDR`，与部署清单一致。
-- **建议（未做）**：`applyEnv` 在缺 json tag 时回退到 `yaml` tag，或在启动期对「含缩写且无 json tag」的字段告警；这属库行为变更，需与 V-1/api-freeze 一并裁决，本轮不改。
-- **证据**：`evidence/b1-exposure-smoke.txt`。
+- **库侧修复（2026-12-15，用户裁决「改库：缺 json tag 时回退 yaml tag」）**：`kit/config/config.go` 的 `jsonName` 改为 json tag → yaml tag → 字段名小写，`tagName` 统一去 `,omitempty` 与 `-`；配置文件键、`Redact` 与 `applyEnv` 同口径。新增 `TestYAMLTagFallbackKey`（env 名、YAML 文件键、嵌套 secret 脱敏键）。全仓仅 orderkit 使用 yaml tag 且已同时带 json tag，其他结构体行为不变。
+- **证据**：`evidence/b1-exposure-smoke.txt`；`go test -race -count=1 ./kit/config/`。
 
 ---
 
@@ -193,6 +194,7 @@ git status --short                 # M evals/calibration.json
 - **裁决（2026-12-14 21:17，用户）：采用 H028 修订口径。**
 - 生效结果：A4 = **PASS（6/6）**；A 维持 PASS。原值口径 4/6 仅留档。
 
-## AU-2（待裁决）B 结论从 PASS 更正为 UNKNOWN 是否接受
+## AU-2（已裁决）B 结论从 PASS 更正为 UNKNOWN 是否接受
 
-- 见 D-R3-04。若接受，R2 的 B=PASS 应加更正批注；若不接受，需说明可替代 B2–B5 的等效证据。
+- 见 D-R3-04。
+- **裁决（2026-12-15，用户对话框）：接受更正。** B 维持 UNKNOWN，待 B2–B5 真实环境证据；R2 的 B=PASS 以 D-R3-04 更正批注为准。
