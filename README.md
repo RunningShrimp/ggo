@@ -6,7 +6,15 @@ gGo 是一个基于 `net/http` 的 Go Web 框架。写一个接口时，你在�
 
 ## 快速开始
 
-本仓库公开托管在 [RunningShrimp/ggo](https://github.com/RunningShrimp/ggo)，先克隆到本地：
+在自己的 Go 模块中安装 gGo。
+
+```sh
+go get github.com/RunningShrimp/ggo@v0.4.0
+```
+
+需要为不同端点选择不同的认证方式时，参见[多种凭证共用一个 App](docs/core-api-spec.md#多种凭证共用一个-app)。
+
+运行订单示例时，先克隆 [RunningShrimp/ggo](https://github.com/RunningShrimp/ggo)。
 
 ```sh
 git clone https://github.com/RunningShrimp/ggo.git
@@ -14,8 +22,6 @@ cd ggo
 ```
 
 本仓库需要 [Go 1.26.0 或更高版本](go.mod)。先在仓库根目录启动[订单示例](examples/order/)，再用 `curl` 发送请求。
-
-> 模块路径为 `github.com/RunningShrimp/ggo`，与托管地址一致。公开标签 `v0.1.0` 早于这次重命名，`go get` 需等下一个版本发布；在那之前，请克隆本仓库，在自己的 `go.mod` 里加一行 `replace github.com/RunningShrimp/ggo => <本仓库本地路径>`。
 
 ```sh
 go run ./examples/order
