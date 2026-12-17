@@ -187,22 +187,25 @@ func openAPIDocument(eps []*endpoint, schemes []SecurityScheme, title, version, 
 		case "public":
 			op["security"] = []any{}
 		default:
-			// 受保护端点（require_auth/require_perm/unset——unset 运行期同样被鉴权门拦下）
-			// 必须如实声明凭证来源；装配方未声明时拒绝生成（docs/roadmap-2027.md 决策 2-B）。
-			switch len(schemes) {
-			case 0:
-				return nil, fmt.Errorf("openapi: protected endpoint %s %s has no declared security scheme (declare via core.WithSecuritySchemes)", e.meta.Method, e.meta.Pattern)
-			case 1:
-				req := []any{}
-				if e.meta.AuthPolicy == "require_perm" {
-					for _, p := range e.meta.RequiredPerms {
-						req = append(req, p)
-					}
+			// 命名方案已在路由注册时和实际校验器绑定。旧接口只允许唯一可推断的方案。
+			name := e.authScheme
+			if name == "" {
+				switch len(schemes) {
+				case 0:
+					return nil, fmt.Errorf("openapi: protected endpoint %s %s has no declared security scheme (declare via core.WithSecuritySchemes)", e.meta.Method, e.meta.Pattern)
+				case 1:
+					name = schemes[0].Name
+				default:
+					return nil, fmt.Errorf("openapi: %d security schemes declared; cannot decide which one protects %s %s", len(schemes), e.meta.Method, e.meta.Pattern)
 				}
-				op["security"] = []any{map[string]any{schemes[0].Name: req}}
-			default:
-				return nil, fmt.Errorf("openapi: %d security schemes declared; cannot decide which one protects %s %s", len(schemes), e.meta.Method, e.meta.Pattern)
 			}
+			req := []any{}
+			if e.meta.AuthPolicy == PolicyRequirePerm.String() {
+				for _, p := range e.meta.RequiredPerms {
+					req = append(req, p)
+				}
+			}
+			op["security"] = []any{map[string]any{name: req}}
 		}
 		if e.plan != nil && e.plan.reqSchema != nil {
 			if props, ok := e.plan.reqSchema["properties"].(map[string]any); ok && len(props) > 0 {

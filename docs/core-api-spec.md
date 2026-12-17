@@ -58,6 +58,8 @@ func WithModules(mods ...Module) Option
 func WithMiddleware(mws ...Middleware) Option
 func WithErrorMapper(mapper ErrorMapper) Option
 func WithAuthVerifier(v AuthVerifier) Option
+func WithSecuritySchemes(schemes ...SecurityScheme) Option
+func WithAuthScheme(s SecurityScheme, v AuthVerifier) Option
 
 // 暴露标准 http.Handler，便于直接嵌入 net/http、httptest 与 testkit。
 func (a *App) Handler() http.Handler
@@ -106,6 +108,7 @@ type EndpointOption func(*EndpointMeta)
 
 func Public() EndpointOption                        // 显式声明免鉴权
 func RequireAuth() EndpointOption                   // 要求已登录身份
+func UseAuthScheme(name string) EndpointOption      // 选择一个已注册的命名方案
 func RequirePerm(perms ...string) EndpointOption    // 要求具备指定权限标识
 func Summary(text string) EndpointOption            // 接口简述（进入 OpenAPI & llms.txt）
 func Description(text string) EndpointOption        // 详细说明
@@ -115,6 +118,27 @@ func Timeout(d time.Duration) EndpointOption        // 端点级超时覆盖
 func Tags(tags ...string) EndpointOption            // 业务域标签
 func Errors(codes ...string) EndpointOption         // 声明该端点可能返回的业务错误码清单
 ```
+
+#### 多种凭证共用一个 App
+
+单一校验器继续使用 `WithAuthVerifier` 和 `WithSecuritySchemes`。旧模式下，受保护端点缺少方案或无法确定唯一方案时，OpenAPI 仍返回 503。
+
+需要按端点选择校验器时，在 `NewApp` 中为每种凭证传入一个 `WithAuthScheme`。例如以下两项分别绑定会话和任务凭证。
+
+```go
+core.WithAuthScheme(core.SecurityScheme{Name: "Session", Type: "apiKey", In: "cookie", ParamName: "sid"}, sessionVerifier)
+core.WithAuthScheme(core.SecurityScheme{Name: "Job", Type: "apiKey", In: "header", ParamName: "X-Job-Key"}, jobVerifier)
+
+// 在 Module.Routes 中声明端点
+core.Get(r, "/profile", profile, core.RequireAuth(), core.UseAuthScheme("Session"))
+core.Post(r, "/jobs", start, core.RequirePerm("jobs:start"), core.UseAuthScheme("Job"))
+core.Get(r, "/info", info, core.Public())
+```
+
+- 命名模式只接受 `apiKey` 和 `http`。注册名区分大小写，采用 OpenAPI 组件名字符集。校验器负责读取并验证所声明的凭证。
+- 每个受保护端点显式选择一项，只有一项时也需选择。禁止与旧选项混用。选择缺失、未知、重复，策略冲突或匿名端点指定方案，均在 `NewApp` 失败。
+- 路由注册时绑定校验器。泛型与 Raw 端点都只执行指定校验器，失败立即返回。`RequirePerm` 继续检查主体权限。OpenAPI 逐端点输出对应方案，匿名端点输出空列表。
+- 测试时可用 `core.NewApp` 与 `httptest`。现有 `testkit.NewAppWithOptions` 默认注入旧模式的测试校验器。
 
 ### 1.3 请求上下文（`Context`）
 

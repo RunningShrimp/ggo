@@ -70,6 +70,9 @@ type endpoint struct {
 	handle handleFunc
 	mws    []Middleware // 组中间件（在 dispatch 外层执行）
 	serve  http.Handler // 注册期预构建的最终处理器：dispatch + 组中间件链
+
+	authScheme string // UseAuthScheme 的显式选择，空值沿用单一校验器
+	verifier   AuthVerifier
 }
 
 // handleFuncJSONBody 声明该端点需要读 JSON 请求体（由计划推导）。

@@ -45,6 +45,7 @@ type App struct {
 	userMws         []Middleware
 	errorMapper     ErrorMapper
 	auth            AuthVerifier
+	namedAuth       map[string]AuthVerifier
 	strictAuth      bool
 	drainDelay      time.Duration
 	envelope        bool
@@ -174,7 +175,7 @@ func WithErrorMapper(m ErrorMapper) Option {
 	}
 }
 
-// WithAuthVerifier 注册身份校验器；声明了 RequireAuth/RequirePerm 端点时必填。
+// WithAuthVerifier 注册单一身份校验器。多个方案请使用 WithAuthScheme。
 func WithAuthVerifier(v AuthVerifier) Option {
 	return func(a *App) error {
 		if v == nil {
@@ -247,6 +248,10 @@ func NewApp(opts ...Option) (*App, error) {
 			return nil, err
 		}
 	}
+	// 命名模式下每个校验器恰好对应一条方案声明，拒绝混入旧选项，顺序无关。
+	if a.namedAuth != nil && (a.auth != nil || len(a.securitySchemes) != len(a.namedAuth)) {
+		return nil, errors.New("core: cannot mix WithAuthScheme with WithAuthVerifier or WithSecuritySchemes")
+	}
 	// 模块路由注册（启动期一次）。
 	for _, m := range a.modules {
 		a.logger.Info("module routes", "module", m.Name())
@@ -258,7 +263,7 @@ func NewApp(opts ...Option) (*App, error) {
 	}
 	// 严格鉴权：全部端点必须显式声明策略。
 	var unset []string
-	needsAuth := false
+	missingVerifier := false
 	for _, e := range a.endpoints {
 		switch e.meta.AuthPolicy {
 		case PolicyUnset.String():
@@ -268,14 +273,14 @@ func NewApp(opts ...Option) (*App, error) {
 			}
 			unset = append(unset, fmt.Sprintf("%s %s%s has no explicit auth policy", e.meta.Method, e.meta.Pattern, loc))
 		case PolicyRequireAuth.String(), PolicyRequirePerm.String():
-			needsAuth = true
+			missingVerifier = missingVerifier || e.verifier == nil
 		}
 	}
 	if a.strictAuth && len(unset) > 0 {
 		return nil, fmt.Errorf("core: strict auth policy violation:\n  %s",
 			strings.Join(unset, "\n  "))
 	}
-	if needsAuth && a.auth == nil {
+	if missingVerifier {
 		return nil, errors.New("core: endpoints declare RequireAuth/RequirePerm but no WithAuthVerifier was provided")
 	}
 	a.mountSystemRoutes()
@@ -364,14 +369,23 @@ func (r *Router) register(method, pattern string, raw http.Handler, plan *bindPl
 		if o.route == nil {
 			continue
 		}
+		previousPolicy := e.meta.AuthPolicy
 		if err := o.route(e); err != nil {
 			r.app.buildErrs = append(r.app.buildErrs,
 				fmt.Errorf("core: %s %s: bad endpoint option: %w", method, pattern, err))
 			return
 		}
+		if r.app.namedAuth != nil && previousPolicy != "" && previousPolicy != e.meta.AuthPolicy {
+			r.app.buildErrs = append(r.app.buildErrs, fmt.Errorf("core: %s %s: conflicting auth policies", method, e.meta.Pattern))
+			return
+		}
 	}
 	if e.meta.AuthPolicy == "" {
 		e.meta.AuthPolicy = PolicyUnset.String()
+	}
+	if err := r.app.bindAuth(e); err != nil {
+		r.app.buildErrs = append(r.app.buildErrs, fmt.Errorf("core: %s %s: %w", method, e.meta.Pattern, err))
+		return
 	}
 	tmpl := e.meta.Pattern
 	if tmpl == "/" {
@@ -452,7 +466,7 @@ func (a *App) dispatch(e *endpoint) http.Handler {
 		case PolicyPublic.String():
 			// 匿名放行
 		case PolicyRequireAuth.String(), PolicyRequirePerm.String():
-			p, err := a.auth.Verify(r.Context(), r)
+			p, err := e.verifier.Verify(r.Context(), r)
 			if err != nil {
 				ge, status := resolveError(err, a.errorMapper)
 				if ge.Kind == KindInternal && ge.Code == "INTERNAL_ERROR" {
