@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/pprof"
 	"os"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -84,7 +85,15 @@ func NewAdminServer(opts ...AdminOption) (*AdminServer, error) {
 	return &AdminServer{
 		cfg:    cfg,
 		logger: logger,
-		srv:    &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second},
+		srv: &http.Server{
+			Addr:              addr,
+			Handler:           mux,
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       15 * time.Second,
+			WriteTimeout:      35 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			MaxHeaderBytes:    1 << 20,
+		},
 	}, nil
 }
 
@@ -119,8 +128,30 @@ func readyzHandler(checkers map[string]core.HealthChecker, logger *slog.Logger) 
 				defer wg.Done()
 				ctx, cancel := context.WithTimeout(r.Context(), probeTimeout)
 				defer cancel()
+				defer func() {
+					if rec := recover(); rec != nil {
+						logger.ErrorContext(r.Context(), "readyz probe panicked",
+							slog.String("module", name),
+							slog.Any("panic", rec),
+							slog.String("stack", string(debug.Stack())),
+						)
+						results <- result{name, errors.New("probe panicked")}
+					}
+				}()
 				done := make(chan error, 1)
-				go func() { done <- checkers[name].Health(ctx) }()
+				go func() {
+					defer func() {
+						if rec := recover(); rec != nil {
+							logger.ErrorContext(context.WithoutCancel(r.Context()), "readyz probe panicked",
+								slog.String("module", name),
+								slog.Any("panic", rec),
+								slog.String("stack", string(debug.Stack())),
+							)
+							done <- errors.New("probe panicked")
+						}
+					}()
+					done <- checkers[name].Health(ctx)
+				}()
 				select {
 				case err := <-done:
 					results <- result{name, err}
@@ -231,6 +262,11 @@ func (s *statusWriter) WriteHeader(code int) {
 		s.wroteHeader = true
 	}
 	s.ResponseWriter.WriteHeader(code)
+}
+
+// Unwrap 暴露底层 ResponseWriter 供 http.ResponseController 等标准工具透传。
+func (s *statusWriter) Unwrap() http.ResponseWriter {
+	return s.ResponseWriter
 }
 
 func (g *Gauge) Add(delta float64, labelPairs ...string) {

@@ -6,6 +6,8 @@ import (
 	"database/sql/driver"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -239,4 +241,276 @@ func TestTransactionBoundToPool(t *testing.T) {
 	if err == nil {
 		t.Error("expected cross-pool error")
 	}
+}
+
+type recordState struct {
+	mu             sync.Mutex
+	execs          []string
+	execCtxErrs    []error
+	rollbackDelay  atomic.Int64
+	commitCalled   atomic.Bool
+	rollbackCalled atomic.Bool
+	rollbackDone   atomic.Bool
+	rollbackDoneCh chan struct{}
+	doneOnce       sync.Once
+}
+
+func newRecordState() *recordState {
+	return &recordState{rollbackDoneCh: make(chan struct{})}
+}
+
+func (s *recordState) markRollbackDone() {
+	s.rollbackDone.Store(true)
+	s.doneOnce.Do(func() { close(s.rollbackDoneCh) })
+}
+
+func (s *recordState) snapshot() ([]string, []error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.execs...), append([]error(nil), s.execCtxErrs...)
+}
+
+type recordConnector struct {
+	state *recordState
+}
+
+func (c recordConnector) Connect(context.Context) (driver.Conn, error) {
+	return &recordConn{state: c.state}, nil
+}
+
+func (c recordConnector) Driver() driver.Driver { return recordDriver{} }
+
+type recordDriver struct{}
+
+func (recordDriver) Open(string) (driver.Conn, error) {
+	return nil, errors.New("not supported")
+}
+
+type recordConn struct {
+	state *recordState
+}
+
+func (c *recordConn) Prepare(q string) (driver.Stmt, error) { return memStmt{q}, nil }
+func (c *recordConn) Close() error                          { return nil }
+func (c *recordConn) Begin() (driver.Tx, error)             { return &recordTx{state: c.state}, nil }
+func (c *recordConn) ExecContext(ctx context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
+	c.state.mu.Lock()
+	c.state.execs = append(c.state.execs, query)
+	c.state.execCtxErrs = append(c.state.execCtxErrs, ctx.Err())
+	c.state.mu.Unlock()
+	return memResult{}, nil
+}
+
+type recordTx struct {
+	state *recordState
+}
+
+func (tx *recordTx) Commit() error {
+	tx.state.commitCalled.Store(true)
+	return nil
+}
+
+func (tx *recordTx) Rollback() error {
+	tx.state.rollbackCalled.Store(true)
+	if d := time.Duration(tx.state.rollbackDelay.Load()); d > 0 {
+		time.Sleep(d)
+	}
+	tx.state.markRollbackDone()
+	return nil
+}
+
+func TestSavepointPanicRollbackAndCanceledCtx(t *testing.T) {
+	newTM := func(t *testing.T) (*sql.DB, data.TxManager, *recordState) {
+		t.Helper()
+		state := newRecordState()
+		db := sql.OpenDB(recordConnector{state: state})
+		t.Cleanup(func() { _ = db.Close() })
+		tm, err := data.NewTxManager(data.WithDB(db), data.WithCommitTimeout(2*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db, tm, state
+	}
+
+	t.Run("savepoint panic rolls back sub-tx and outer commits", func(t *testing.T) {
+		db, tm, state := newTM(t)
+		err := tm.WithinTx(context.Background(), func(ctx context.Context) error {
+			var recovered any
+			func() {
+				defer func() { recovered = recover() }()
+				_ = tm.WithinTx(ctx, func(context.Context) error {
+					panic("sp-boom")
+				}, data.WithSavepoint())
+			}()
+			if recovered != "sp-boom" {
+				t.Fatalf("want panic value %q, got %v", "sp-boom", recovered)
+			}
+			// 外层事务继续正常返回并提交。
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("outer tx should commit after recovered savepoint panic: %v", err)
+		}
+		if !state.commitCalled.Load() || state.rollbackCalled.Load() {
+			t.Fatalf("want outer commit without rollback: commit=%v rollback=%v",
+				state.commitCalled.Load(), state.rollbackCalled.Load())
+		}
+		execs, _ := state.snapshot()
+		var hasSP, hasRB bool
+		for _, q := range execs {
+			if strings.HasPrefix(q, "SAVEPOINT ggo_sp_") {
+				hasSP = true
+			}
+			if strings.HasPrefix(q, "ROLLBACK TO SAVEPOINT ggo_sp_") {
+				hasRB = true
+			}
+		}
+		if !hasSP || !hasRB {
+			t.Fatalf("expected SAVEPOINT and ROLLBACK TO SAVEPOINT, got SQL: %v", execs)
+		}
+		if n := db.Stats().InUse; n != 0 {
+			t.Fatalf("InUse=%d after commit", n)
+		}
+	})
+
+	t.Run("savepoint success uses RELEASE SAVEPOINT", func(t *testing.T) {
+		_, tm, state := newTM(t)
+		err := tm.WithinTx(context.Background(), func(ctx context.Context) error {
+			return tm.WithinTx(ctx, func(context.Context) error {
+				return nil
+			}, data.WithSavepoint())
+		})
+		if err != nil {
+			t.Fatalf("WithinTx: %v", err)
+		}
+		execs, _ := state.snapshot()
+		var hasRel bool
+		for _, q := range execs {
+			if strings.HasPrefix(q, "RELEASE SAVEPOINT ggo_sp_") {
+				hasRel = true
+			}
+		}
+		if !hasRel {
+			t.Fatalf("expected RELEASE SAVEPOINT, got SQL: %v", execs)
+		}
+	})
+
+	t.Run("savepoint error with canceled ctx uses WithoutCancel", func(t *testing.T) {
+		_, tm, state := newTM(t)
+		sentinel := errors.New("sp-err")
+		err := tm.WithinTx(context.Background(), func(txCtx context.Context) error {
+			innerCtx, cancel := context.WithCancel(txCtx)
+			innerErr := tm.WithinTx(innerCtx, func(context.Context) error {
+				cancel()
+				return sentinel
+			}, data.WithSavepoint())
+			if !errors.Is(innerErr, sentinel) {
+				t.Fatalf("inner err = %v, want %v", innerErr, sentinel)
+			}
+			return innerErr
+		})
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("outer err = %v, want %v", err, sentinel)
+		}
+		execs, ctxErrs := state.snapshot()
+		var found bool
+		for i, q := range execs {
+			if strings.HasPrefix(q, "ROLLBACK TO SAVEPOINT ggo_sp_") {
+				found = true
+				if ctxErrs[i] != nil {
+					t.Fatalf("savepoint rollback received canceled ctx: %v", ctxErrs[i])
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("expected ROLLBACK TO SAVEPOINT, got SQL: %v", execs)
+		}
+	})
+
+	t.Run("savepoint panic with canceled ctx uses WithoutCancel", func(t *testing.T) {
+		_, tm, state := newTM(t)
+		err := tm.WithinTx(context.Background(), func(txCtx context.Context) error {
+			innerCtx, cancel := context.WithCancel(txCtx)
+			var recovered any
+			func() {
+				defer func() { recovered = recover() }()
+				_ = tm.WithinTx(innerCtx, func(context.Context) error {
+					cancel()
+					panic("sp-cancel-boom")
+				}, data.WithSavepoint())
+			}()
+			if recovered != "sp-cancel-boom" {
+				t.Fatalf("want panic value %q, got %v", "sp-cancel-boom", recovered)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("outer tx should commit: %v", err)
+		}
+		execs, ctxErrs := state.snapshot()
+		var found bool
+		for i, q := range execs {
+			if strings.HasPrefix(q, "ROLLBACK TO SAVEPOINT ggo_sp_") {
+				found = true
+				if ctxErrs[i] != nil {
+					t.Fatalf("savepoint panic rollback received canceled ctx: %v", ctxErrs[i])
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("expected ROLLBACK TO SAVEPOINT, got SQL: %v", execs)
+		}
+	})
+
+	t.Run("outer tx rollback completes despite canceled ctx", func(t *testing.T) {
+		_, tm, state := newTM(t)
+		state.rollbackDelay.Store(int64(50 * time.Millisecond))
+		sentinel := errors.New("outer-err")
+		ctx, cancel := context.WithCancel(context.Background())
+		err := tm.WithinTx(ctx, func(context.Context) error {
+			cancel()
+			return sentinel
+		})
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("want sentinel, got %v", err)
+		}
+		if errors.Is(err, context.Canceled) {
+			t.Fatalf("rollback aborted due to caller ctx cancel: %v", err)
+		}
+		// 若未被 database/sql awaitDone 抢先标记完成，WithinTx 必须等待 tx.Rollback 完毕。
+		if !errors.Is(err, sql.ErrTxDone) && !state.rollbackDone.Load() {
+			t.Fatal("tx.Rollback did not finish before WithinTx returned")
+		}
+		select {
+		case <-state.rollbackDoneCh:
+		case <-time.After(time.Second):
+			t.Fatal("rollback did not complete")
+		}
+	})
+
+	t.Run("outer tx panic rollback completes despite canceled ctx", func(t *testing.T) {
+		_, tm, state := newTM(t)
+		state.rollbackDelay.Store(int64(50 * time.Millisecond))
+		ctx, cancel := context.WithCancel(context.Background())
+		var recovered any
+		func() {
+			defer func() { recovered = recover() }()
+			_ = tm.WithinTx(ctx, func(context.Context) error {
+				cancel()
+				panic("outer-cancel-boom")
+			})
+		}()
+		if recovered != "outer-cancel-boom" {
+			t.Fatalf("want panic value %q, got %v", "outer-cancel-boom", recovered)
+		}
+		// 若 database/sql awaitDone 先一步触发回滚，等待其结束避免测试退出后仍访问共享状态。
+		select {
+		case <-state.rollbackDoneCh:
+		case <-time.After(time.Second):
+			t.Fatal("tx.Rollback on panic did not complete")
+		}
+		if !state.rollbackCalled.Load() {
+			t.Fatal("expected tx.Rollback to be called on panic")
+		}
+	})
 }

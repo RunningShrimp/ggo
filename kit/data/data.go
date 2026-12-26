@@ -76,13 +76,28 @@ func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(ctx context.Context
 		if _, err := existing.ExecContext(ctx, "SAVEPOINT "+name); err != nil {
 			return fmt.Errorf("data: savepoint %s: %w", name, err)
 		}
+		rollbackSavepoint := func() error {
+			rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.timeout)
+			defer cancel()
+			return withTimeout(rbCtx, m.timeout, func() error {
+				_, rbErr := existing.ExecContext(rbCtx, "ROLLBACK TO SAVEPOINT "+name)
+				return rbErr
+			})
+		}
+		// savepoint 内 panic 也必须先回滚子事务再按原值上抛，使外层事务可继续提交。
+		defer func() {
+			if r := recover(); r != nil {
+				_ = rollbackSavepoint()
+				panic(r)
+			}
+		}()
 		if err := fn(ctx); err != nil {
-			if _, rbErr := existing.ExecContext(ctx, "ROLLBACK TO "+name); rbErr != nil {
+			if rbErr := rollbackSavepoint(); rbErr != nil {
 				return errors.Join(fmt.Errorf("data: rollback to %s: %w", name, rbErr), err)
 			}
 			return err
 		}
-		if _, err := existing.ExecContext(ctx, "RELEASE "+name); err != nil {
+		if _, err := existing.ExecContext(ctx, "RELEASE SAVEPOINT "+name); err != nil {
 			return fmt.Errorf("data: release %s: %w", name, err)
 		}
 		return nil
@@ -97,13 +112,13 @@ func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(ctx context.Context
 	defer func() {
 		if r := recover(); r != nil {
 			// 回滚失败不能吞掉原 panic：仍按原值上抛，回滚错误让给上层边界。
-			_ = withTimeout(ctx, m.timeout, tx.Rollback)
+			_ = withTimeout(context.WithoutCancel(ctx), m.timeout, tx.Rollback)
 			panic(r)
 		}
 	}()
 	txCtx := sqltx.WithTx(ctx, m.db, tx)
 	if err := fn(txCtx); err != nil {
-		if rbErr := withTimeout(ctx, m.timeout, tx.Rollback); rbErr != nil {
+		if rbErr := withTimeout(context.WithoutCancel(ctx), m.timeout, tx.Rollback); rbErr != nil {
 			err = errors.Join(err, fmt.Errorf("data: rollback: %w", rbErr))
 		}
 		return err

@@ -220,3 +220,56 @@ func TestInflightAfterPanic(t *testing.T) {
 		t.Fatal("panic did not finish the in-flight request")
 	}
 }
+
+type panicChecker struct{}
+
+func (panicChecker) Health(context.Context) error { panic("secret-db-password-boom") }
+
+func TestAdminReadyzRecoversPanic(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger, err := NewLogger(WithServiceName("admin-test"), WithWriter(&logBuf))
+	if err != nil {
+		t.Fatalf("NewLogger: %v", err)
+	}
+	admin, err := NewAdminServer(
+		WithAddr("127.0.0.1:0"),
+		WithLogger(logger),
+		WithCheckers(map[string]core.HealthChecker{"ok": okChecker{}, "boom": panicChecker{}}),
+	)
+	if err != nil {
+		t.Fatalf("NewAdminServer: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	rec := httptest.NewRecorder()
+	admin.srv.Handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz with panicking checker = %d, want 503", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "[-] boom") || !strings.Contains(body, "[+] ok") {
+		t.Fatalf("unexpected readyz body: %q", body)
+	}
+	if strings.Contains(body, "secret-db-password-boom") {
+		t.Fatalf("panic value leaked into response body: %q", body)
+	}
+	if !strings.Contains(logBuf.String(), "readyz probe panicked") {
+		t.Fatalf("expected panic log entry, got: %q", logBuf.String())
+	}
+
+	// 验证管理面 http.Server 具备完整超时保护。
+	if admin.srv.ReadHeaderTimeout <= 0 || admin.srv.ReadTimeout <= 0 ||
+		admin.srv.WriteTimeout <= 0 || admin.srv.IdleTimeout <= 0 || admin.srv.MaxHeaderBytes <= 0 {
+		t.Fatalf("incomplete admin server timeouts: ReadHeader=%s Read=%s Write=%s Idle=%s MaxHeader=%d",
+			admin.srv.ReadHeaderTimeout, admin.srv.ReadTimeout, admin.srv.WriteTimeout,
+			admin.srv.IdleTimeout, admin.srv.MaxHeaderBytes)
+	}
+
+	// 验证 statusWriter.Unwrap 透传底层 ResponseWriter。
+	base := httptest.NewRecorder()
+	sw := &statusWriter{ResponseWriter: base, status: http.StatusOK}
+	if sw.Unwrap() != base {
+		t.Fatal("statusWriter.Unwrap did not return underlying ResponseWriter")
+	}
+}

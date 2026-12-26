@@ -313,3 +313,42 @@ func TestLoopCtxCancelStopsLoops(t *testing.T) {
 		t.Fatalf("enqueue after stop = %v, want ErrQueueClosed", err)
 	}
 }
+
+func TestWorkerRecoversPanicAndContinues(t *testing.T) {
+	w := newWorker(t, 1, 4)
+	var firstRan, secondRan atomic.Bool
+	secondDone := make(chan struct{})
+	if err := w.Register("panic", func(context.Context, jobs.Job) error {
+		firstRan.Store(true)
+		panic("boom")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Register("ok", func(context.Context, jobs.Job) error {
+		secondRan.Store(true)
+		close(secondDone)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.OnStart(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Enqueue(context.Background(), jobs.Job{Type: "panic"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Enqueue(context.Background(), jobs.Job{Type: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-secondDone:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("worker did not continue after panic (firstRan=%v secondRan=%v)", firstRan.Load(), secondRan.Load())
+	}
+	if err := w.OnStop(context.Background()); err != nil {
+		t.Fatalf("OnStop after panic failed: %v", err)
+	}
+	if !firstRan.Load() || !secondRan.Load() {
+		t.Fatalf("expected both jobs to run: first=%v second=%v", firstRan.Load(), secondRan.Load())
+	}
+}
