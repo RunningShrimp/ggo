@@ -25,7 +25,7 @@ func exposureFixtures(t *testing.T) (business *httptest.Server, adminBase string
 	cfg.Env = "dev"
 	cfg.JWT.Issuer = "orderkit-test"
 	cfg.JWT.Audience = "orderkit-test"
-	cfg.JWT.HMACSecret = "test-secret-at-least-16-bytes"
+	cfg.JWT.HMACSecret = "test-secret-at-least-32-bytes-ok"
 	cfg.Jobs.Concurrency = 2
 	cfg.Jobs.QueueSize = 64
 	app, logger, registry, err := buildOrderkit(&cfg)

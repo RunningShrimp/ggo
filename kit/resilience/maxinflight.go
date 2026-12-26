@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/RunningShrimp/ggo/core"
@@ -41,8 +40,7 @@ func MaxInFlight(limit int, retryAfter time.Duration) (core.Middleware, error) {
 				defer func() { <-sem }()
 				next.ServeHTTP(w, r)
 			default:
-				w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
-				http.Error(w, "too many requests", http.StatusTooManyRequests)
+				writeRateLimited(w, retryAfter, "too many requests")
 			}
 		})
 	}, nil

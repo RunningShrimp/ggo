@@ -59,3 +59,13 @@ func WithRefreshInterval(d time.Duration) JWKSOption {
 func WithHTTPClient(client *http.Client) JWKSOption {
 	return func(c *JWKSConfig) { c.HTTPClient = client }
 }
+
+// WithAllowInsecureHTTP 允许 http:// JWKS 端点（仅限本地测试；默认 false，强制 https://）。
+func WithAllowInsecureHTTP(allow bool) JWKSOption {
+	return func(c *JWKSConfig) { c.AllowInsecureHTTP = allow }
+}
+
+// WithRefreshCooldown 设置未命中 kid 触发按需刷新的最小冷却间隔（缺省 30s）。
+func WithRefreshCooldown(d time.Duration) JWKSOption {
+	return func(c *JWKSConfig) { c.RefreshCooldown = d }
+}

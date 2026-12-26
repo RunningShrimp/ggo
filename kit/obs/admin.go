@@ -242,8 +242,9 @@ func HTTPMetricsMiddleware(cfg HTTPMetricsConfig) (func(http.Handler) http.Handl
 			next.ServeHTTP(sw, r)
 			elapsed := time.Since(start).Seconds()
 			class := statusClass(sw.status)
-			requests.Inc(r.Method, route, class)
-			duration.Observe(elapsed, r.Method, route)
+			method := normalizeMethod(r.Method)
+			requests.Inc(method, route, class)
+			duration.Observe(elapsed, method, route)
 		})
 	}
 	return mw, nil
@@ -270,12 +271,29 @@ func (s *statusWriter) Unwrap() http.ResponseWriter {
 }
 
 func (g *Gauge) Add(delta float64, labelPairs ...string) {
+	if len(labelPairs) != len(g.labels) {
+		panic(fmt.Sprintf("obs: gauge %s expects %d label values, got %d", g.name, len(g.labels), len(labelPairs)))
+	}
 	key := labelKey(labelPairs)
-	val, _ := g.series.LoadOrStore(key, &gaugeVal{})
+	val, ok := g.series.Load(key)
+	if !ok {
+		val, _ = g.series.LoadOrStore(key, &gaugeVal{})
+	}
 	gv := val.(*gaugeVal)
 	gv.mu.Lock()
 	gv.val += delta
 	gv.mu.Unlock()
+}
+
+func normalizeMethod(m string) string {
+	switch m {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodPatch, http.MethodDelete, http.MethodOptions,
+		http.MethodConnect, http.MethodTrace:
+		return m
+	default:
+		return "OTHER"
+	}
 }
 
 func statusClass(code int) string {

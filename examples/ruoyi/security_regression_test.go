@@ -34,7 +34,7 @@ func newRuoYiAppWithOperLog(t *testing.T) (*testkit.TestApp, *sql.DB, *operLogQu
 	}
 	authSvc, err := NewAuthService(
 		WithAuthDB(bundle.DB),
-		WithSecret([]byte("ruoyi-test-secret-32-bytes!!")),
+		WithSecret([]byte("ruoyi-test-secret-32-bytes-long!")),
 		WithIssuer("ruoyi-ggo"),
 		WithAudience("ruoyi-web"),
 		WithTTL(30*time.Minute),

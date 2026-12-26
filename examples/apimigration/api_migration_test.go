@@ -111,7 +111,7 @@ func TestAPIMigration(t *testing.T) {
 		{"data-tx-db", func() error { _, err := data.NewTxManager(); return err }, "data: TxConfig.DB is required"},
 		{"data-db-driver", func() error { _, err := data.NewDB(); return err }, "data: Driver is required"},
 		{"auth-jwt-algs", func() error { _, err := auth.NewJWTVerifier(); return err }, "auth: JWTVerifier requires an explicit algorithm whitelist"},
-		{"auth-jwt-hs256-secret", func() error { _, err := auth.NewJWTVerifier(auth.WithAlgorithms("HS256")); return err }, "auth: HS256 requires HMACSecret of >= 16 bytes, got 0"},
+		{"auth-jwt-hs256-secret", func() error { _, err := auth.NewJWTVerifier(auth.WithAlgorithms("HS256")); return err }, "auth: HS256 requires HMACSecret of >= 32 bytes, got 0"},
 		{"auth-apikey-empty", func() error { _, err := auth.NewAPIKeyVerifier(); return err }, "auth: APIKeyVerifier requires at least one key"},
 		{"auth-jwks-url", func() error { _, err := auth.NewJWKSVerifier(context.Background()); return err }, "auth: JWKSVerifier requires URL"},
 		{"obs-servicename", func() error { _, err := obs.NewLogger(); return err }, "obs: ServiceName is required"},

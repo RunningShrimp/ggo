@@ -45,8 +45,11 @@ func (c *Counter) add(v float64, vals ...string) {
 		panic(fmt.Sprintf("obs: counter %s expects %d label values, got %d", c.name, len(c.labels), len(vals)))
 	}
 	key := labelKey(vals)
-	val, _ := c.series.LoadOrStore(key, &atomic.Uint64{})
-	fv, _ := val.(*atomic.Uint64)
+	val, ok := c.series.Load(key)
+	if !ok {
+		val, _ = c.series.LoadOrStore(key, &atomic.Uint64{})
+	}
+	fv := val.(*atomic.Uint64)
 	fv.Add(uint64(v))
 }
 
@@ -64,7 +67,10 @@ func (g *Gauge) Set(v float64, vals ...string) {
 		panic(fmt.Sprintf("obs: gauge %s expects %d label values, got %d", g.name, len(g.labels), len(vals)))
 	}
 	key := labelKey(vals)
-	val, _ := g.series.LoadOrStore(key, &gaugeVal{})
+	val, ok := g.series.Load(key)
+	if !ok {
+		val, _ = g.series.LoadOrStore(key, &gaugeVal{})
+	}
 	gv := val.(*gaugeVal)
 	gv.mu.Lock()
 	gv.val = v
@@ -86,9 +92,19 @@ type Histogram struct {
 }
 
 type histoSeries struct {
-	bins   []atomic.Uint64
-	count  atomic.Uint64
-	sumBps atomic.Uint64 // sum * 1000
+	bins    []atomic.Uint64
+	count   atomic.Uint64
+	sumBits atomic.Uint64 // math.Float64bits(sum)
+}
+
+func (hs *histoSeries) addSum(v float64) {
+	for {
+		old := hs.sumBits.Load()
+		next := math.Float64bits(math.Float64frombits(old) + v)
+		if hs.sumBits.CompareAndSwap(old, next) {
+			return
+		}
+	}
 }
 
 // Observe 记录一个观测值。
@@ -97,7 +113,10 @@ func (h *Histogram) Observe(v float64, vals ...string) {
 		panic(fmt.Sprintf("obs: histogram %s expects %d label values, got %d", h.name, len(h.labels), len(vals)))
 	}
 	key := labelKey(vals)
-	val, _ := h.series.LoadOrStore(key, newHistoSeries(len(h.buckets)))
+	val, ok := h.series.Load(key)
+	if !ok {
+		val, _ = h.series.LoadOrStore(key, newHistoSeries(len(h.buckets)))
+	}
 	hs := val.(*histoSeries)
 	for i, ub := range h.buckets {
 		if v <= ub {
@@ -106,7 +125,7 @@ func (h *Histogram) Observe(v float64, vals ...string) {
 		}
 	}
 	hs.count.Add(1)
-	hs.sumBps.Add(uint64(v * 1000))
+	hs.addSum(v)
 }
 
 func newHistoSeries(bins int) *histoSeries {
@@ -161,7 +180,7 @@ var DefaultBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5,
 
 // RenderGauge 按 Prometheus 文本格式渲染单值 gauge（module 健康等静态上报）。
 func RenderGauge(name, help string, labels string, value float64) string {
-	return fmt.Sprintf("# HELP %s %s\n# TYPE %s gauge\n%s%s %s\n", name, help, name, labels, name, formatFloat(value))
+	return fmt.Sprintf("# HELP %s %s\n# TYPE %s gauge\n%s%s %s\n", name, help, name, name, labels, formatFloat(value))
 }
 
 func formatFloat(v float64) string {
@@ -210,7 +229,7 @@ func (r *Registry) RenderMetrics() string {
 				fmt.Fprintf(&b, "%s_bucket%s %d\n", name, injectLE(lbls, formatFloat(ub)), cum)
 			}
 			fmt.Fprintf(&b, "%s_bucket%s %d\n", name, injectLE(lbls, "+Inf"), hs.count.Load())
-			fmt.Fprintf(&b, "%s_sum%s %s\n", name, lbls, formatFloat(float64(hs.sumBps.Load())/1000))
+			fmt.Fprintf(&b, "%s_sum%s %s\n", name, lbls, formatFloat(math.Float64frombits(hs.sumBits.Load())))
 			fmt.Fprintf(&b, "%s_count%s %d\n", name, lbls, hs.count.Load())
 			return true
 		})
@@ -220,17 +239,21 @@ func (r *Registry) RenderMetrics() string {
 
 // promLabels 把标签名+值还原为 {n1="v1",...} 形式。
 func promLabels(names []string, key string) string {
-	if key == "" {
-		return "{}"
+	if len(names) == 0 {
+		return ""
 	}
 	vals := strings.Split(key, "\x00")
 	var b strings.Builder
 	b.WriteByte('{')
-	for i, v := range vals {
+	for i, name := range names {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		fmt.Fprintf(&b, "%s=%q", names[i], v)
+		v := ""
+		if i < len(vals) {
+			v = vals[i]
+		}
+		fmt.Fprintf(&b, "%s=%q", name, v)
 	}
 	b.WriteByte('}')
 	return b.String()
@@ -239,7 +262,7 @@ func promLabels(names []string, key string) string {
 // injectLE 在既有标签串末尾追加 le 标签（Prometheus 对标签顺序不敏感，
 // 惯例 le 置于末尾）。
 func injectLE(labels, le string) string {
-	if labels == "" {
+	if labels == "" || labels == "{}" {
 		return fmt.Sprintf("{le=%q}", le)
 	}
 	inner := labels[1 : len(labels)-1]

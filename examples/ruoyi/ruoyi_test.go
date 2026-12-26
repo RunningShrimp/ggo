@@ -32,7 +32,7 @@ func newRuoYiApp(t *testing.T) *testkit.TestApp {
 	}
 	authSvc, err := NewAuthService(
 		WithAuthDB(bundle.DB),
-		WithSecret([]byte("ruoyi-test-secret-32-bytes!!")),
+		WithSecret([]byte("ruoyi-test-secret-32-bytes-long!")),
 		WithIssuer("ruoyi-ggo"),
 		WithAudience("ruoyi-web"),
 		WithTTL(30*time.Minute),

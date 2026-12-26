@@ -170,8 +170,8 @@ func NewAuthService(opts ...AuthOption) (*AuthService, error) {
 			opt(s)
 		}
 	}
-	if len(s.secret) < 16 {
-		return nil, fmt.Errorf("ruoyi: jwt secret must be >= 16 bytes")
+	if len(s.secret) < 32 {
+		return nil, fmt.Errorf("ruoyi: jwt secret must be >= 32 bytes")
 	}
 	if s.ttl <= 0 {
 		s.ttl = 30 * time.Minute

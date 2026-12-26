@@ -69,7 +69,7 @@ type JWTConfig struct {
 	// Algorithms 显式白名单（如 ["RS256","ES256"] 或 ["HS256"]）；
 	// 空或含不支持算法即构造失败。
 	Algorithms []string
-	// HMACSecret 是 HS256 共享密钥（使用 HS256 时必填，>= 16 字节）。
+	// HMACSecret 是 HS256 共享密钥（使用 HS256 时必填，>= 32 字节，RFC 7518 §3.2）。
 	HMACSecret []byte
 	// KeyProvider 非 nil 时为 RS256/ES256 提供 kid -> 公钥（PEM 静态表或 JWKS）。
 	KeyProvider KeyProvider
@@ -127,9 +127,12 @@ func NewJWTVerifier(opts ...JWTOption) (*JWTVerifier, error) {
 			hasAsym = true
 		}
 	}
+	if hasSym && hasAsym {
+		return nil, fmt.Errorf("auth: cannot mix symmetric (HS256) and asymmetric (RS256/ES256) algorithms")
+	}
 	if hasSym {
-		if len(cfg.HMACSecret) < 16 {
-			return nil, fmt.Errorf("auth: HS256 requires HMACSecret of >= 16 bytes, got %d", len(cfg.HMACSecret))
+		if len(cfg.HMACSecret) < 32 {
+			return nil, fmt.Errorf("auth: HS256 requires HMACSecret of >= 32 bytes, got %d", len(cfg.HMACSecret))
 		}
 	}
 	if hasAsym && cfg.KeyProvider == nil {
@@ -243,7 +246,10 @@ func (v *JWTVerifier) principal(claimsRaw []byte) (core.Principal, error) {
 	}
 	now := time.Now()
 	skew := v.cfg.ClockSkew
-	if claims.Exp > 0 && now.After(time.Unix(claims.Exp, 0).Add(skew)) {
+	if claims.Exp <= 0 {
+		return core.Principal{}, fmt.Errorf("%w: missing or invalid exp claim", ErrUnauthenticated)
+	}
+	if now.After(time.Unix(claims.Exp, 0).Add(skew)) {
 		return core.Principal{}, fmt.Errorf("%w: token expired", ErrUnauthenticated)
 	}
 	if claims.Nbf > 0 && now.Add(skew).Before(time.Unix(claims.Nbf, 0)) {

@@ -2,8 +2,11 @@ package resilience
 
 import (
 	"container/list"
+	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -71,10 +74,40 @@ func (s BucketSpec) validate(what string) error {
 	if s.Burst < 1 {
 		return fmt.Errorf("resilience: %s burst must be >= 1, got %d", what, s.Burst)
 	}
-	if s.Rate <= 0 {
-		return fmt.Errorf("resilience: %s rate must be > 0, got %g", what, s.Rate)
+	if math.IsNaN(s.Rate) || math.IsInf(s.Rate, 0) || s.Rate <= 0 {
+		return fmt.Errorf("resilience: %s rate must be a finite number > 0, got %g", what, s.Rate)
 	}
 	return nil
+}
+
+func retryAfterSeconds(d time.Duration) string {
+	secs := int(math.Ceil(d.Seconds()))
+	if secs < 1 {
+		secs = 1
+	}
+	return strconv.Itoa(secs)
+}
+
+func writeRateLimited(w http.ResponseWriter, retryAfter time.Duration, msg string) {
+	ge := core.NewError(core.KindRateLimited, "RATE_LIMITED", msg)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Retry-After", retryAfterSeconds(retryAfter))
+	w.WriteHeader(http.StatusTooManyRequests)
+	_ = json.NewEncoder(w).Encode(struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}{
+		Error: struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}{
+			Code:    ge.Code,
+			Message: ge.Message,
+		},
+	})
 }
 
 const defaultRateLimitMaxKeys = 100_000
@@ -113,8 +146,7 @@ func RateLimit(cfg RateLimitConfig) (core.Middleware, error) {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !rl.allow(r, time.Now()) {
-				w.Header().Set("Retry-After", fmt.Sprintf("%d", int(cfg.RetryAfter.Seconds())))
-				http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+				writeRateLimited(w, cfg.RetryAfter, "rate limit exceeded")
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -136,20 +168,19 @@ type keyEntry struct {
 	bucket *tokenBucket
 }
 
-// allow 依次检查全局桶与 Key 桶；任一拒绝即拒绝（漏斗语义）。
+// allow 先判单 Key 桶再扣全局桶；任一拒绝即拒绝，防止单个恶意 Key 耗尽全局桶。
 func (rl *rateLimiter) allow(r *http.Request, now time.Time) bool {
+	if rl.cfg.KeyFunc != nil {
+		if key, ok := rl.cfg.KeyFunc(r); ok && key != "" {
+			if !rl.bucketFor(key, now).allow(now) {
+				return false
+			}
+		}
+	}
 	if rl.global != nil && !rl.global.allow(now) {
 		return false
 	}
-	if rl.cfg.KeyFunc == nil {
-		return true
-	}
-	key, ok := rl.cfg.KeyFunc(r)
-	if !ok || key == "" {
-		return true
-	}
-	b := rl.bucketFor(key, now)
-	return b.allow(now)
+	return true
 }
 
 // bucketFor 返回 Key 对应的桶；桶表有界，超限逐出 LRU 尾端最久未用桶。

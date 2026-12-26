@@ -12,9 +12,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,16 +42,17 @@ func bearerReq(tok string) *http.Request {
 }
 
 func TestJWTVerifierHS256(t *testing.T) {
+	secret := []byte("topsecret-at-least-32-bytes-long")
 	ver, err := NewJWTVerifier(
 		WithAlgorithms("HS256"),
-		WithHMACSecret([]byte("topsecret-at-least-16")),
+		WithHMACSecret(secret),
 		WithIssuer("orders"),
 		WithClockSkew(time.Minute),
 	)
 	if err != nil {
 		t.Fatalf("NewJWTVerifier: %v", err)
 	}
-	tok := hsToken([]byte("topsecret-at-least-16"),
+	tok := hsToken(secret,
 		`{"sub":"user-1","roles":["admin"],"perms":["orders:read"],"iss":"orders","tid":"acme","exp":9999999999}`)
 	p, err := ver.Verify(context.Background(), bearerReq(tok))
 	if err != nil {
@@ -67,11 +70,12 @@ func TestJWTVerifierHS256(t *testing.T) {
 }
 
 func TestJWTVerifierRejects(t *testing.T) {
+	secret := []byte("topsecret-at-least-32-bytes-long")
 	mk := func(opts ...JWTOption) *JWTVerifier {
 		t.Helper()
 		opts = append([]JWTOption{
 			WithAlgorithms("HS256"),
-			WithHMACSecret([]byte("topsecret-at-least-16")),
+			WithHMACSecret(secret),
 			WithIssuer("orders"),
 		}, opts...)
 		v, err := NewJWTVerifier(opts...)
@@ -80,7 +84,6 @@ func TestJWTVerifierRejects(t *testing.T) {
 		}
 		return v
 	}
-	secret := []byte("topsecret-at-least-16")
 
 	t.Run("alg none rejected", func(t *testing.T) {
 		h := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
@@ -127,7 +130,7 @@ func TestJWTVerifierRejects(t *testing.T) {
 	t.Run("unknown algorithm", func(t *testing.T) {
 		if _, err := NewJWTVerifier(
 			WithAlgorithms("HS512"),
-			WithHMACSecret([]byte("topsecret-at-least-16")),
+			WithHMACSecret(secret),
 		); err == nil {
 			t.Fatal("HS512 outside supported set must fail construction")
 		}
@@ -147,7 +150,7 @@ func TestJWTVerifierRS256(t *testing.T) {
 		t.Fatalf("NewJWTVerifier: %v", err)
 	}
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT","kid":"rsa-1"}`))
-	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"svc-rsa"}`))
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"svc-rsa","exp":9999999999}`))
 	digest := sha256.Sum256([]byte(header + "." + payload))
 	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
 	if err != nil {
@@ -181,7 +184,7 @@ func TestJWTVerifierES256(t *testing.T) {
 		t.Fatalf("NewJWTVerifier: %v", err)
 	}
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256","typ":"JWT","kid":"ec-1"}`))
-	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"svc-ec"}`))
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"svc-ec","exp":9999999999}`))
 	hash := sha256.Sum256([]byte(header + "." + payload))
 	r, s, err := ecdsa.Sign(rand.Reader, key, hash[:])
 	if err != nil {
@@ -230,10 +233,11 @@ func TestJWKSVerifier(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	v, err := NewJWKSVerifier(context.Background(), WithURL(srv.URL))
+	v, err := NewJWKSVerifier(context.Background(), WithURL(srv.URL), WithAllowInsecureHTTP(true))
 	if err != nil {
 		t.Fatalf("NewJWKSVerifier: %v", err)
 	}
+	defer func() { _ = v.Close() }()
 	got, err := v.Key(context.Background(), "rsa-1")
 	if err != nil {
 		t.Fatalf("Key: %v", err)
@@ -259,6 +263,9 @@ func TestJWKSVerifier(t *testing.T) {
 	v.mu.Lock()
 	v.keys = map[string]any{}
 	v.mu.Unlock()
+	v.sfMu.Lock()
+	v.lastRefresh = time.Time{}
+	v.sfMu.Unlock()
 	fetches.Store(0)
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
@@ -275,7 +282,7 @@ func TestJWKSVerifier(t *testing.T) {
 		t.Fatalf("concurrent miss fetched %d times, want 1", got)
 	}
 	// 构造期端点不可达 Fail-Fast
-	if _, err := NewJWKSVerifier(context.Background(), WithURL("http://127.0.0.1:1/jwks")); err == nil {
+	if _, err := NewJWKSVerifier(context.Background(), WithURL("http://127.0.0.1:1/jwks"), WithAllowInsecureHTTP(true)); err == nil {
 		t.Fatal("unreachable endpoint must fail construction")
 	}
 }
@@ -368,5 +375,197 @@ func TestPrincipalHelpers(t *testing.T) {
 	}
 	if !p.HasPerm("orders:read") || p.HasPerm("orders:write") {
 		t.Fatal("HasPerm broken")
+	}
+}
+
+func TestJWKSRejectsKidFloodAndCloses(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("gen rsa key: %v", err)
+	}
+	pub := rsaKey.PublicKey
+	eBytes := big.NewInt(int64(pub.E)).Bytes()
+	validRSA := map[string]string{
+		"kty": "RSA", "kid": "rsa-ok", "alg": "RS256", "use": "sig",
+		"n": base64.RawURLEncoding.EncodeToString(pub.N.Bytes()),
+		"e": base64.RawURLEncoding.EncodeToString(eBytes),
+	}
+	okpKey := map[string]string{
+		"kty": "OKP", "kid": "ed-1", "crv": "Ed25519", "x": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+	}
+	encKey := map[string]string{
+		"kty": "RSA", "kid": "enc-1", "use": "enc",
+		"n": base64.RawURLEncoding.EncodeToString(pub.N.Bytes()),
+		"e": base64.RawURLEncoding.EncodeToString(eBytes),
+	}
+	p384Key := map[string]string{
+		"kty": "EC", "kid": "p384-1", "crv": "P-384",
+		"x": "AAAA", "y": "AAAA",
+	}
+	doc := map[string]any{
+		"keys": []map[string]string{okpKey, encKey, p384Key, validRSA},
+	}
+
+	var fetches atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fetches.Add(1)
+		_ = json.NewEncoder(w).Encode(doc)
+	}))
+	defer srv.Close()
+
+	// Reject HTTP URL by default.
+	if _, err := NewJWKSVerifier(context.Background(), WithURL(srv.URL)); err == nil {
+		t.Fatal("HTTP JWKS URL must be rejected by default")
+	}
+
+	// Allow HTTP explicitly, skip OKP/enc/P-384 while keeping valid RSA key.
+	v, err := NewJWKSVerifier(
+		context.Background(),
+		WithURL(srv.URL),
+		WithAllowInsecureHTTP(true),
+		WithRefreshInterval(50*time.Millisecond),
+		WithRefreshCooldown(30*time.Second),
+	)
+	if err != nil {
+		t.Fatalf("NewJWKSVerifier with mixed JWKS failed: %v", err)
+	}
+	if _, err := v.Key(context.Background(), "rsa-ok"); err != nil {
+		t.Fatalf("valid RSA key must be available despite unsupported siblings: %v", err)
+	}
+
+	// 100 distinct unknown kids must trigger only 1 upstream refresh.
+	// Reset refresh interval temporarily? Use a fresh verifier without background loop.
+	_ = v.Close()
+
+	fetches.Store(0)
+	vFlood, err := NewJWKSVerifier(
+		context.Background(),
+		WithURL(srv.URL),
+		WithAllowInsecureHTTP(true),
+		WithRefreshCooldown(30*time.Second),
+	)
+	if err != nil {
+		t.Fatalf("NewJWKSVerifier flood: %v", err)
+	}
+	defer func() { _ = vFlood.Close() }()
+	beforeFlood := fetches.Load()
+	for i := 0; i < 100; i++ {
+		_, _ = vFlood.Key(context.Background(), fmt.Sprintf("random-kid-%d", i))
+	}
+	if got := fetches.Load() - beforeFlood; got != 1 {
+		t.Fatalf("100 random kids triggered %d refreshes, want 1", got)
+	}
+
+	// Close stops refreshLoop goroutine promptly.
+	vClose, err := NewJWKSVerifier(
+		context.Background(),
+		WithURL(srv.URL),
+		WithAllowInsecureHTTP(true),
+		WithRefreshInterval(10*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatalf("NewJWKSVerifier close: %v", err)
+	}
+	if err := vClose.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := vClose.Close(); err != nil {
+		t.Fatalf("idempotent Close: %v", err)
+	}
+	buf := make([]byte, 1<<20)
+	stacks := string(buf[:runtime.Stack(buf, true)])
+	if strings.Contains(stacks, "refreshLoop") {
+		t.Fatalf("refreshLoop goroutine leaked after Close:\n%s", stacks)
+	}
+
+	// Off-curve EC P-256 point must be rejected.
+	badECDoc := map[string]any{
+		"keys": []map[string]string{{
+			"kty": "EC", "kid": "bad-ec", "crv": "P-256",
+			"x": base64.RawURLEncoding.EncodeToString(make([]byte, 32)),
+			"y": base64.RawURLEncoding.EncodeToString(make([]byte, 32)),
+		}},
+	}
+	badECSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(badECDoc)
+	}))
+	defer badECSrv.Close()
+	if _, err := NewJWKSVerifier(context.Background(), WithURL(badECSrv.URL), WithAllowInsecureHTTP(true)); err == nil {
+		t.Fatal("off-curve EC P-256 key must be rejected")
+	}
+
+	// Redirects must be rejected.
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, srv.URL, http.StatusFound)
+	}))
+	defer redirSrv.Close()
+	if _, err := NewJWKSVerifier(context.Background(), WithURL(redirSrv.URL), WithAllowInsecureHTTP(true)); err == nil {
+		t.Fatal("JWKS redirect must be rejected")
+	}
+
+	// 512-bit RSA key must be rejected (construct modulus directly because Go 1.27+
+	// rsa.GenerateKey refuses <1024-bit keys).
+	weakMod := make([]byte, 64)
+	weakMod[0] = 0x80
+	weakMod[len(weakMod)-1] = 0x01
+	weakDoc := map[string]any{
+		"keys": []map[string]string{{
+			"kty": "RSA", "kid": "weak-rsa", "alg": "RS256", "use": "sig",
+			"n": base64.RawURLEncoding.EncodeToString(weakMod),
+			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(65537).Bytes()),
+		}},
+	}
+	weakSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(weakDoc)
+	}))
+	defer weakSrv.Close()
+	if _, err := NewJWKSVerifier(context.Background(), WithURL(weakSrv.URL), WithAllowInsecureHTTP(true)); err == nil {
+		t.Fatal("512-bit RSA key must be rejected")
+	}
+}
+
+func TestJWTRequiresExpAndForbidsAlgMix(t *testing.T) {
+	secret32 := []byte("0123456789abcdef0123456789abcdef")
+
+	// Missing exp must be rejected.
+	ver, err := NewJWTVerifier(
+		WithAlgorithms("HS256"),
+		WithHMACSecret(secret32),
+	)
+	if err != nil {
+		t.Fatalf("NewJWTVerifier: %v", err)
+	}
+	noExp := hsToken(secret32, `{"sub":"user-1"}`)
+	if _, err := ver.Verify(context.Background(), bearerReq(noExp)); err == nil {
+		t.Fatal("token without exp must be rejected")
+	}
+	zeroExp := hsToken(secret32, `{"sub":"user-1","exp":0}`)
+	if _, err := ver.Verify(context.Background(), bearerReq(zeroExp)); err == nil {
+		t.Fatal("token with exp=0 must be rejected")
+	}
+	negExp := hsToken(secret32, `{"sub":"user-1","exp":-1}`)
+	if _, err := ver.Verify(context.Background(), bearerReq(negExp)); err == nil {
+		t.Fatal("token with negative exp must be rejected")
+	}
+
+	// Mixing symmetric (HS256) and asymmetric (RS256) must fail construction.
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("gen rsa key: %v", err)
+	}
+	if _, err := NewJWTVerifier(
+		WithAlgorithms("HS256", "RS256"),
+		WithHMACSecret(secret32),
+		WithKeyProvider(StaticKeys{"rsa-1": &rsaKey.PublicKey}),
+	); err == nil {
+		t.Fatal("mixing HS256 and RS256 must fail construction")
+	}
+
+	// <32-byte HS256 secret must fail construction.
+	if _, err := NewJWTVerifier(
+		WithAlgorithms("HS256"),
+		WithHMACSecret([]byte("short-secret-only-24-byt")),
+	); err == nil {
+		t.Fatal("HS256 secret shorter than 32 bytes must fail construction")
 	}
 }

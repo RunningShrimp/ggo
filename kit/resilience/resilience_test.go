@@ -2,9 +2,12 @@ package resilience
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -319,5 +322,112 @@ func TestRetryDelaySaturates(t *testing.T) {
 	})
 	if !errors.Is(err, boom) || calls != cfg.MaxAttempts {
 		t.Fatalf("retry err=%v attempts=%d", err, calls)
+	}
+}
+
+func TestRateLimitKeyBeforeGlobalAndNaN(t *testing.T) {
+	// NaN / +Inf / -Inf rates must fail construction.
+	for _, badRate := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 0, -1} {
+		if _, err := RateLimit(RateLimitConfig{
+			Global: &BucketSpec{Rate: badRate, Burst: 1},
+		}); err == nil {
+			t.Fatalf("global rate %v should fail construction", badRate)
+		}
+		if _, err := RateLimit(RateLimitConfig{
+			KeyFunc:  func(*http.Request) (string, bool) { return "k", true },
+			KeyLimit: BucketSpec{Rate: badRate, Burst: 1},
+		}); err == nil {
+			t.Fatalf("key rate %v should fail construction", badRate)
+		}
+	}
+
+	// Single abusive key exhausting its own bucket must NOT drain global bucket.
+	mw, err := RateLimit(RateLimitConfig{
+		Global:     &BucketSpec{Rate: 0.001, Burst: 2},
+		KeyFunc:    func(r *http.Request) (string, bool) { return r.Header.Get("X-Key"), true },
+		KeyLimit:   BucketSpec{Rate: 0.001, Burst: 1},
+		RetryAfter: 200 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("RateLimit: %v", err)
+	}
+	srv := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	hit := func(k string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/x", nil)
+		req.Header.Set("X-Key", k)
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := hit("bad"); rec.Code != http.StatusOK {
+		t.Fatalf("bad #1: got %d, want 200", rec.Code)
+	}
+	// bad #2..#4 rejected by per-key limit; must return JSON 429 and Retry-After: 1.
+	for i := 2; i <= 4; i++ {
+		rec := hit("bad")
+		if rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("bad #%d: got %d, want 429", i, rec.Code)
+		}
+		if got := rec.Header().Get("Retry-After"); got != "1" {
+			t.Fatalf("bad #%d Retry-After = %q, want 1", i, got)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+			t.Fatalf("bad #%d Content-Type = %q, want application/json", i, ct)
+		}
+		var body struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("bad #%d body not JSON (%q): %v", i, rec.Body.String(), err)
+		}
+		if body.Error.Code != "RATE_LIMITED" {
+			t.Fatalf("bad #%d error.code = %q, want RATE_LIMITED", i, body.Error.Code)
+		}
+	}
+	// good key must still get the remaining global token!
+	if rec := hit("good"); rec.Code != http.StatusOK {
+		t.Fatalf("good #1: got %d, want 200 (global bucket must not be drained by abusive key)", rec.Code)
+	}
+	// Now global bucket is drained (2/2 consumed).
+	if rec := hit("good2"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("good2 #1: got %d, want 429 (global exhausted)", rec.Code)
+	}
+
+	// MaxInFlight 0.2s Retry-After rounds up to 1 and returns JSON 429.
+	mif, err := MaxInFlight(1, 200*time.Millisecond)
+	if err != nil {
+		t.Fatalf("MaxInFlight: %v", err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	mifSrv := mif(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(entered)
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mifSrv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
+	}()
+	<-entered
+	rec := httptest.NewRecorder()
+	mifSrv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+	close(release)
+	<-done
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("MaxInFlight 2nd req = %d, want 429", rec.Code)
+	}
+	if got := rec.Header().Get("Retry-After"); got != "1" {
+		t.Fatalf("MaxInFlight Retry-After = %q, want 1", got)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Fatalf("MaxInFlight Content-Type = %q, want application/json", ct)
 	}
 }
