@@ -546,23 +546,31 @@ func (r *Registry) ensureClient(ctx context.Context) (namingClient, error) {
 	abandoned := false
 	go func() {
 		cl, err := factory()
-		if err == nil && cl != nil {
-			resMu.Lock()
-			ab := abandoned
+		resMu.Lock()
+		if abandoned {
 			resMu.Unlock()
-			if ab {
+			if cl != nil {
 				cl.CloseClient()
-				return
 			}
+			return
 		}
 		ch <- result{cl: cl, err: err}
+		resMu.Unlock()
 	}()
 
 	select {
 	case <-initCtx.Done():
 		resMu.Lock()
 		abandoned = true
+		var drained result
+		select {
+		case drained = <-ch:
+		default:
+		}
 		resMu.Unlock()
+		if drained.cl != nil {
+			drained.cl.CloseClient()
+		}
 		return nil, fmt.Errorf("nacosregistry: init timeout after %s: %w", r.cfg.initTimeout, initCtx.Err())
 	case res := <-ch:
 		if res.err != nil {
@@ -571,11 +579,15 @@ func (r *Registry) ensureClient(ctx context.Context) (namingClient, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if r.stopped {
-			res.cl.CloseClient()
+			if res.cl != nil {
+				res.cl.CloseClient()
+			}
 			return nil, errors.New("nacosregistry: registry stopped during init")
 		}
 		if r.client != nil {
-			res.cl.CloseClient()
+			if res.cl != nil {
+				res.cl.CloseClient()
+			}
 			return r.client, nil
 		}
 		r.client = res.cl

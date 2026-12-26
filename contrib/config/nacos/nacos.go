@@ -490,23 +490,31 @@ func (s *Source) ensureClient(ctx context.Context) (configClient, error) {
 	abandoned := false
 	go func() {
 		cl, err := factory()
-		if err == nil && cl != nil {
-			resMu.Lock()
-			ab := abandoned
+		resMu.Lock()
+		if abandoned {
 			resMu.Unlock()
-			if ab {
+			if cl != nil {
 				cl.CloseClient()
-				return
 			}
+			return
 		}
 		ch <- result{cl: cl, err: err}
+		resMu.Unlock()
 	}()
 
 	select {
 	case <-initCtx.Done():
 		resMu.Lock()
 		abandoned = true
+		var drained result
+		select {
+		case drained = <-ch:
+		default:
+		}
 		resMu.Unlock()
+		if drained.cl != nil {
+			drained.cl.CloseClient()
+		}
 		return nil, fmt.Errorf("nacosconfig: init timeout after %s: %w", s.cfg.initTimeout, initCtx.Err())
 	case res := <-ch:
 		if res.err != nil {
@@ -515,11 +523,15 @@ func (s *Source) ensureClient(ctx context.Context) (configClient, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.stopped {
-			res.cl.CloseClient()
+			if res.cl != nil {
+				res.cl.CloseClient()
+			}
 			return nil, errors.New("nacosconfig: source stopped during init")
 		}
 		if s.client != nil {
-			res.cl.CloseClient()
+			if res.cl != nil {
+				res.cl.CloseClient()
+			}
 			return s.client, nil
 		}
 		s.client = res.cl
