@@ -9,6 +9,8 @@ import (
 
 func impactRoot(t *testing.T) string {
 	t.Helper()
+	// testdata/impactmod is a standalone fixture module outside the root go.work.
+	t.Setenv("GOWORK", "off")
 	root, err := filepath.Abs(filepath.Join("testdata", "impactmod"))
 	if err != nil {
 		t.Fatal(err)
