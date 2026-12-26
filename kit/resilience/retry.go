@@ -126,7 +126,7 @@ func WithMinRemainingBudget(d time.Duration) OutboundOption {
 func WithOutboundRetry(opts ...RetryOption) OutboundOption {
 	return func(rt *outboundRT) error {
 		c, err := parseRetry(opts)
-		rt.retryOpts, rt.hasRetry = opts, c.maxAttempts > 1
+		rt.retryOpts, rt.isRetryable, rt.maxAttempts, rt.hasRetry = opts, c.isRetryable, c.maxAttempts, c.maxAttempts > 1
 		return err
 	}
 }
@@ -136,6 +136,8 @@ type outboundRT struct {
 	breaker                   *CircuitBreaker
 	attemptTimeout, minBudget time.Duration
 	retryOpts                 []RetryOption
+	isRetryable               func(error) bool
+	maxAttempts               int
 	hasRetry                  bool
 }
 
@@ -186,18 +188,32 @@ func (rt *outboundRT) RoundTrip(req *http.Request) (*http.Response, error) {
 			clone.Body = b
 		}
 		var err error
-		do := func(c context.Context) error { resp, err = rt.base.RoundTrip(clone.WithContext(c)); return err }
+		statusRetry := false
+		do := func(c context.Context) error {
+			resp, err = rt.base.RoundTrip(clone.WithContext(c))
+			if err == nil && isRetryStatus(resp.StatusCode) {
+				statusRetry = true
+				return errRetryStatus
+			}
+			return err
+		}
 		if rt.breaker != nil {
 			err = rt.breaker.Execute(aCtx, do)
 		} else {
 			err = do(aCtx)
 		}
-		if err == nil && canRetry && (resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504) {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-			_ = resp.Body.Close()
-			return errRetryStatus
+		if statusRetry && errors.Is(err, errRetryStatus) {
+			wantsRetry := canRetry && attempt < rt.maxAttempts && (rt.isRetryable == nil || rt.isRetryable(errRetryStatus))
+			if wantsRetry {
+				if resp.Body != nil {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+					_ = resp.Body.Close()
+				}
+				return errRetryStatus
+			}
+			err = nil
 		}
-		if err == nil && cancel != nil {
+		if err == nil && cancel != nil && resp != nil && resp.Body != nil {
 			keep = true
 			resp.Body = cancelBody{ReadCloser: resp.Body, cancel: cancel}
 		}
@@ -208,6 +224,8 @@ func (rt *outboundRT) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	return resp, Retry(req.Context(), exec, rt.retryOpts...)
 }
+
+func isRetryStatus(code int) bool { return code == 502 || code == 503 || code == 504 }
 
 type cancelBody struct {
 	io.ReadCloser

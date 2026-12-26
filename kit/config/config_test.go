@@ -207,3 +207,69 @@ func TestDynamicWatchRejectsInvalidAndOutOfOrder(t *testing.T) {
 	}
 	t.Fatalf("final MaxItems=%d errCount=%d, want 200 and >=2", dyn.Get().MaxItems, errCount.Load())
 }
+
+func TestConfigReviewFixesPrecisionRootRedactAndBitWidth(t *testing.T) {
+	// Finding 2: int64/uint64 precision above 2^53.
+	type bigNums struct {
+		I64 int64  `json:"i64"`
+		U64 uint64 `json:"u64"`
+	}
+	dir := t.TempDir()
+	p := filepath.Join(dir, "big.json")
+	if err := os.WriteFile(p, []byte(`{"i64":9007199254740993,"u64":18446744073709551615}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bn, err := config.Load[bigNums](config.WithFile(p))
+	if err != nil {
+		t.Fatalf("Load bigNums failed: %v", err)
+	}
+	if bn.I64 != 9007199254740993 || bn.U64 != 18446744073709551615 {
+		t.Fatalf("precision lost: %+v", bn)
+	}
+
+	// Finding 3: secretfile fails closed without WithSecretRoot.
+	type secOnly struct {
+		Tok string `secretfile:"api.token"`
+	}
+	if _, err := config.Load[secOnly](); err == nil {
+		t.Fatal("expected secretfile without WithSecretRoot to fail closed")
+	}
+
+	// Finding 4: Redact handles struct{}{}, non-struct T, time.Time/netip.Addr, and map/slice cycles.
+	if m := config.Redact(&struct{}{}); m == nil || len(m) != 0 {
+		t.Fatalf("Redact(struct{}{}) = %#v, want empty map", m)
+	}
+	n := 42
+	if m := config.Redact(&n); m != nil {
+		t.Fatalf("Redact(&int) = %#v, want nil", m)
+	}
+	type richCfg struct {
+		When time.Time      `json:"when"`
+		Addr netip.Addr     `json:"addr"`
+		Loop map[string]any `json:"loop"`
+		S    []any          `json:"s"`
+	}
+	loopMap := map[string]any{}
+	loopMap["self"] = loopMap
+	loopSlice := make([]any, 1)
+	loopSlice[0] = loopSlice
+	now := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+	rm := config.Redact(&richCfg{When: now, Addr: netip.MustParseAddr("127.0.0.1"), Loop: loopMap, S: loopSlice})
+	if rm["when"] != now || rm["addr"].(netip.Addr).String() != "127.0.0.1" {
+		t.Fatalf("expected time.Time/netip.Addr preserved, got %#v", rm)
+	}
+	if rm["loop"].(map[string]any)["self"] != "<cycle>" {
+		t.Fatalf("expected map cycle marker, got %#v", rm["loop"])
+	}
+	if rm["s"].([]any)[0] != "<cycle>" {
+		t.Fatalf("expected slice cycle marker, got %#v", rm["s"])
+	}
+
+	// Finding 5: narrow integer bit width overflow rejected.
+	type narrow struct {
+		Small int8 `default:"200"`
+	}
+	if _, err := config.Load[narrow](); err == nil {
+		t.Fatal("expected int8 overflow error for default 200")
+	}
+}

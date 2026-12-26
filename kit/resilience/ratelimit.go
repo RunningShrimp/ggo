@@ -98,37 +98,40 @@ type shard struct {
 	keys    map[string]*list.Element
 }
 
-func (s *shard) check(key string, now time.Time, take bool) (bool, time.Duration) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *shard) lookup(key string, now time.Time) (*list.Element, bool) {
 	if el, ok := s.keys[key]; ok {
 		b := el.Value.(*bucket)
 		b.refill(now)
 		s.lru.MoveToFront(el)
-		if b.tokens < 1 {
-			return false, b.wait()
-		}
-		if take {
-			b.tokens--
-		}
-		return true, 0
+		return el, true
 	}
+	return nil, false
+}
+
+func (s *shard) evictOrAlloc(key string, now time.Time) (*bucket, time.Duration) {
 	if len(s.keys) >= s.maxKeys {
-		tail := s.lru.Back()
-		tb := tail.Value.(*bucket)
-		tb.refill(now)
-		if tb.tokens < 1 {
-			return false, tb.wait()
+		var victim *list.Element
+		var minWait time.Duration
+		for el := s.lru.Back(); el != nil; el = el.Prev() {
+			tb := el.Value.(*bucket)
+			tb.refill(now)
+			if tb.tokens >= 1 {
+				victim = el
+				break
+			}
+			if w := tb.wait(); minWait == 0 || w < minWait {
+				minWait = w
+			}
 		}
-		s.lru.Remove(tail)
-		delete(s.keys, tb.key)
+		if victim == nil {
+			return nil, minWait
+		}
+		s.lru.Remove(victim)
+		delete(s.keys, victim.Value.(*bucket).key)
 	}
-	tok := float64(s.spec.burst)
-	if take {
-		tok--
-	}
-	s.keys[key] = s.lru.PushFront(&bucket{key: key, tokens: tok, rate: s.spec.rate, burst: float64(s.spec.burst), last: now})
-	return true, 0
+	b := &bucket{key: key, tokens: float64(s.spec.burst), rate: s.spec.rate, burst: float64(s.spec.burst), last: now}
+	s.keys[key] = s.lru.PushFront(b)
+	return b, 0
 }
 
 type localLimiter struct {
@@ -170,33 +173,41 @@ func (l *localLimiter) shardFor(key string) *shard {
 	return &l.shards[h.Sum64()%uint64(len(l.shards))]
 }
 
+// Allow enforces strict lock order (shard.mu -> gmu) with zero speculative burn.
 func (l *localLimiter) Allow(_ context.Context, key string) (bool, time.Duration, error) {
 	now, useKey := time.Now(), len(l.shards) > 0 && key != ""
+	var s *shard
+	var kb *bucket
 	if useKey {
-		if ok, wait := l.shardFor(key).check(key, now, false); !ok {
-			return false, wait, nil
+		s = l.shardFor(key)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if el, ok := s.lookup(key, now); ok {
+			kb = el.Value.(*bucket)
+			if kb.tokens < 1 {
+				return false, kb.wait(), nil
+			}
 		}
 	}
 	if l.global != nil {
 		l.gmu.Lock()
+		defer l.gmu.Unlock()
 		l.global.refill(now)
 		if l.global.tokens < 1 {
-			w := l.global.wait()
-			l.gmu.Unlock()
+			return false, l.global.wait(), nil
+		}
+	}
+	if useKey && kb == nil {
+		var w time.Duration
+		if kb, w = s.evictOrAlloc(key, now); kb == nil {
 			return false, w, nil
 		}
-		l.global.tokens--
-		l.gmu.Unlock()
 	}
-	if useKey {
-		if ok, wait := l.shardFor(key).check(key, now, true); !ok {
-			if l.global != nil {
-				l.gmu.Lock()
-				l.global.tokens = min(l.global.burst, l.global.tokens+1)
-				l.gmu.Unlock()
-			}
-			return false, wait, nil
-		}
+	if l.global != nil {
+		l.global.tokens--
+	}
+	if kb != nil {
+		kb.tokens--
 	}
 	return true, 0, nil
 }
@@ -207,14 +218,24 @@ func ClientIP(r *http.Request, trusted []*net.IPNet) string {
 		host = r.RemoteAddr
 	}
 	peer := net.ParseIP(strings.TrimSpace(host))
-	if peer == nil || !inCIDRs(peer, trusted) {
+	if peer == nil {
 		return strings.TrimSpace(host)
 	}
-	parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
-	for i := len(parts) - 1; i >= 0; i-- {
-		s := strings.TrimSpace(parts[i])
-		if ip := net.ParseIP(s); ip != nil && !inCIDRs(ip, trusted) {
-			return s
+	if !inCIDRs(peer, trusted) {
+		return peer.String()
+	}
+	vals := r.Header.Values("X-Forwarded-For")
+	for vi := len(vals) - 1; vi >= 0; vi-- {
+		parts := strings.Split(vals[vi], ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			s := strings.TrimSpace(parts[i])
+			ip := net.ParseIP(s)
+			if ip == nil {
+				return peer.String() // Fail closed on malformed hop.
+			}
+			if !inCIDRs(ip, trusted) {
+				return ip.String()
+			}
 		}
 	}
 	return peer.String()

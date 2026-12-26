@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -204,5 +205,124 @@ func TestRetryRejectsNegativeDelayAndOutboundDeadlineBudget(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || hits.Load() != 2 {
 		t.Fatalf("status=%d hits=%d, want 200/2", resp.StatusCode, hits.Load())
+	}
+}
+
+func TestOutbound503CountsBreakerAndPreservesFinalResponse(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Retry-After", "7")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("upstream down"))
+	}))
+	defer srv.Close()
+
+	cb, err := resilience.NewCircuitBreaker(
+		resilience.WithFailureThreshold(2),
+		resilience.WithOpenTimeout(time.Second),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := resilience.OutboundRoundTripper(http.DefaultTransport,
+		resilience.WithOutboundBreaker(cb),
+		resilience.WithOutboundRetry(
+			resilience.WithMaxAttempts(2),
+			resilience.WithBaseDelay(time.Millisecond),
+			resilience.WithIdempotent(true),
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("final exhausted 503 should return (resp, nil), got err=%v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || string(body) != "upstream down" || resp.Header.Get("Retry-After") != "7" || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("unexpected final response: code=%d retry-after=%q body=%q err=%v", resp.StatusCode, resp.Header.Get("Retry-After"), body, err)
+	}
+	if cb.State() != "open" || hits.Load() != 2 {
+		t.Fatalf("expected breaker open after two 503s, state=%s hits=%d", cb.State(), hits.Load())
+	}
+}
+
+func TestLocalLimiterEvictionScanAndClientIPHardening(t *testing.T) {
+	// Shard has maxKeys=2: k1 depleted, k2 full (MRU). New key k3 MUST evict k2 instead of failing closed.
+	lim, err := resilience.NewLocalLimiter(
+		resilience.WithShards(1),
+		resilience.WithMaxKeys(2),
+		resilience.WithKeyLimit(0.01, 1),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if ok, _, _ := lim.Allow(ctx, "k1"); !ok {
+		t.Fatal("k1 should pass")
+	}
+	// Trigger k2 lookup with global=0? No, use a second limiter where global rejects k2 before allocation.
+	limG, err := resilience.NewLocalLimiter(
+		resilience.WithShards(1),
+		resilience.WithMaxKeys(1),
+		resilience.WithGlobal(0.01, 1),
+		resilience.WithKeyLimit(0.01, 1),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, _, _ := limG.Allow(ctx, "g1"); !ok {
+		t.Fatal("g1 should pass")
+	}
+	if ok, _, _ := limG.Allow(ctx, "g2"); ok {
+		t.Fatal("g2 should fail on global without evicting g1")
+	}
+
+	// Explicit Finding 6 check: depleted tail (d1) must NOT block d3 when d2 ahead of it is non-depleted.
+	limScan, err := resilience.NewLocalLimiter(
+		resilience.WithShards(1),
+		resilience.WithMaxKeys(2),
+		resilience.WithKeyLimit(2, 2),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Deplete d1 completely (0 tokens).
+	for range 2 {
+		if ok, _, _ := limScan.Allow(ctx, "d1"); !ok {
+			t.Fatal("d1 burst should pass")
+		}
+	}
+	// Use only 1 of 2 tokens on d2 (1 token left -> evictable, MRU ahead of depleted d1).
+	if ok, _, _ := limScan.Allow(ctx, "d2"); !ok {
+		t.Fatal("d2 should pass with 1 token left")
+	}
+	// Now d1 is depleted at tail, d2 is evictable at head -> d3 MUST succeed by evicting d2.
+	if ok, _, _ := limScan.Allow(ctx, "d3"); !ok {
+		t.Fatal("d3 should scan past depleted tail d1 and evict non-depleted d2")
+	}
+	// d1 must still be depleted (NOT evicted!).
+	if ok, _, _ := limScan.Allow(ctx, "d1"); ok {
+		t.Fatal("d1 should remain depleted and must not have been evicted")
+	}
+
+	// Multi-header XFF and malformed hop fail closed.
+	_, cidr, _ := net.ParseCIDR("10.0.0.0/8")
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "10.0.0.1:80"
+	r.Header.Add("X-Forwarded-For", "203.0.113.5")
+	r.Header.Add("X-Forwarded-For", "10.0.0.2")
+	if got := resilience.ClientIP(r, []*net.IPNet{cidr}); got != "203.0.113.5" {
+		t.Fatalf("multi-header ClientIP = %q, want 203.0.113.5", got)
+	}
+	r2 := httptest.NewRequest("GET", "/", nil)
+	r2.RemoteAddr = "10.0.0.1:80"
+	r2.Header.Set("X-Forwarded-For", "203.0.113.5, not-an-ip, 10.0.0.2")
+	if got := resilience.ClientIP(r2, []*net.IPNet{cidr}); got != "10.0.0.1" {
+		t.Fatalf("malformed XFF should fail closed to peer, got %q", got)
 	}
 }

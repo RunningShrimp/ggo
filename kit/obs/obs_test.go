@@ -147,3 +147,33 @@ func TestAdminServerTransportHealthMetricsAndBindSafety(t *testing.T) {
 		t.Fatalf("/metrics body = %q", body)
 	}
 }
+
+func TestObsReviewFixesLoggerNilAndRecursiveScrub(t *testing.T) {
+	if _, err := obs.NewAdminServer(obs.WithAdminLogger(nil)); err == nil {
+		t.Fatal("expected WithAdminLogger(nil) to return error")
+	}
+	var buf bytes.Buffer
+	l, err := obs.NewLogger(obs.WithServiceName("svc"), obs.WithWriter(&buf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cyc := map[string]any{}
+	cyc["self"] = cyc
+	l.WithGroup("cookie_jar").Info("req",
+		slog.String("note", "inside-sensitive-group"),
+	)
+	l.Info("safe",
+		slog.String("hdr", "Bearer super-secret-jwt"),
+		slog.Any("headers", map[string]string{"X-API-Key": "raw-api-key", "ok": "yes"}),
+		slog.Any("cyc", cyc),
+	)
+	line := buf.String()
+	for _, leak := range []string{"inside-sensitive-group", "super-secret-jwt", "raw-api-key"} {
+		if strings.Contains(line, leak) {
+			t.Fatalf("secret %q leaked in log: %s", leak, line)
+		}
+	}
+	if !strings.Contains(line, "<cycle>") {
+		t.Fatalf("expected cycle marker in log: %s", line)
+	}
+}

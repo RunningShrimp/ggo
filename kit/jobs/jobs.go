@@ -75,13 +75,13 @@ type Pool struct {
 	canceled               <-chan struct{}
 	stopWatch              func() bool
 	active                 int
-	done                   chan struct{}
+	done, stopCh           chan struct{}
 }
 
 var _ host.Transport = (*Pool)(nil)
 
 func NewPool(opts ...PoolOption) (*Pool, error) {
-	p := &Pool{name: "jobs.pool", drainTimeout: 10 * time.Second, retryBase: 50 * time.Millisecond, handlers: map[string]Handler{}, done: make(chan struct{})}
+	p := &Pool{name: "jobs.pool", drainTimeout: 10 * time.Second, retryBase: 50 * time.Millisecond, handlers: map[string]Handler{}, done: make(chan struct{}), stopCh: make(chan struct{})}
 	for _, o := range opts {
 		if o == nil {
 			return nil, errors.New("jobs: nil option")
@@ -218,6 +218,8 @@ func (p *Pool) run(ctx context.Context, job Job) {
 			select {
 			case <-ctx.Done():
 				t.Stop()
+			case <-p.stopCh:
+				t.Stop()
 			case <-t.C:
 			}
 		}
@@ -235,6 +237,7 @@ func (p *Pool) closeQueue() {
 		return
 	}
 	p.closed = true
+	close(p.stopCh)
 	close(p.ch)
 	if p.stopWatch != nil {
 		p.stopWatch()

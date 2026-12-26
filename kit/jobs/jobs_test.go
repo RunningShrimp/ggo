@@ -97,3 +97,37 @@ func TestPoolTransportTraceCopyPanicAndRetry(t *testing.T) {
 		t.Fatalf("Serve error: %v", err)
 	}
 }
+
+func TestPoolDrainWakesRetryBackoffPromptly(t *testing.T) {
+	started := make(chan struct{}, 1)
+	pool, err := jobs.NewPool(
+		jobs.WithConcurrency(1),
+		jobs.WithQueueSize(4),
+		jobs.WithRetryBaseDelay(2*time.Second),
+		jobs.WithDrainTimeout(time.Second),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.Register("flaky", func(context.Context, jobs.Job) error {
+		started <- struct{}{}
+		return errors.New("retry me")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = pool.Serve(ctx) }()
+	if err := pool.Enqueue(ctx, jobs.Job{Type: "flaky", MaxRetries: 3}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	time.Sleep(30 * time.Millisecond) // ensure worker is sleeping in retry backoff
+	start := time.Now()
+	if err := pool.Drain(context.Background()); err != nil {
+		t.Fatalf("Drain failed: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
+		t.Fatalf("Drain blocked in retry backoff for %v", elapsed)
+	}
+}

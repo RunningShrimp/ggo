@@ -36,7 +36,13 @@ func WithMetricsHandler(h http.Handler) AdminOption {
 	return func(c *adminCfg) error { c.metrics = h; return nil }
 }
 func WithAdminLogger(l *slog.Logger) AdminOption {
-	return func(c *adminCfg) error { c.logger = l; return nil }
+	return func(c *adminCfg) error {
+		if l == nil {
+			return errors.New("obs: nil admin logger")
+		}
+		c.logger = l
+		return nil
+	}
 }
 func WithPprof(on bool) AdminOption { return func(c *adminCfg) error { c.pprof = &on; return nil } }
 func WithAllowPublicAdminBind(on bool) AdminOption {

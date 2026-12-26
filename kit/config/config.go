@@ -2,6 +2,7 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"encoding"
 	"encoding/json"
@@ -245,14 +246,32 @@ func versionNewer(next, cur string) bool {
 	return next > cur
 }
 
+type visitKey struct {
+	ptr  uintptr
+	kind reflect.Kind
+}
+
 func Redact[T any](v *T) map[string]any {
 	if v == nil {
 		return nil
 	}
-	return redact(reflect.ValueOf(v).Elem(), map[uintptr]bool{}).(map[string]any)
+	rv := reflect.ValueOf(v).Elem()
+	if rv.Kind() != reflect.Struct {
+		return nil
+	}
+	out, _ := redact(rv, map[visitKey]bool{}).(map[string]any)
+	if out == nil {
+		return map[string]any{}
+	}
+	return out
 }
 
-func redact(v reflect.Value, seen map[uintptr]bool) any {
+func hasTextMarshaler(v reflect.Value) bool {
+	tm := reflect.TypeFor[encoding.TextMarshaler]()
+	return v.Type().Implements(tm) || (v.CanAddr() && v.Addr().Type().Implements(tm))
+}
+
+func redact(v reflect.Value, seen map[visitKey]bool) any {
 	if !v.IsValid() {
 		return nil
 	}
@@ -262,23 +281,25 @@ func redact(v reflect.Value, seen map[uintptr]bool) any {
 			return nil
 		}
 		if v.Kind() == reflect.Pointer {
-			if seen[v.Pointer()] {
+			vk := visitKey{v.Pointer(), reflect.Pointer}
+			if seen[vk] {
 				return "<cycle>"
 			}
-			seen[v.Pointer()] = true
-			defer delete(seen, v.Pointer())
+			seen[vk] = true
+			defer delete(seen, vk)
 		}
 		return redact(v.Elem(), seen)
 	case reflect.Struct:
-		if v.Type().NumField() == 0 {
+		if hasTextMarshaler(v) {
 			return v.Interface()
 		}
-		out := map[string]any{}
+		out, exported := map[string]any{}, 0
 		for i := range v.Type().NumField() {
 			f, fv := v.Type().Field(i), v.Field(i)
 			if !f.IsExported() {
 				continue
 			}
+			exported++
 			if f.Anonymous {
 				if sub, ok := redact(fv, seen).(map[string]any); ok {
 					for k, val := range sub {
@@ -293,14 +314,34 @@ func redact(v reflect.Value, seen map[uintptr]bool) any {
 				out[jsonName(f)] = redact(fv, seen)
 			}
 		}
+		if exported == 0 {
+			return v.Interface()
+		}
 		return out
 	case reflect.Slice, reflect.Array:
+		if v.Kind() == reflect.Slice && !v.IsNil() && v.Len() > 0 {
+			vk := visitKey{v.Pointer(), reflect.Slice}
+			if seen[vk] {
+				return "<cycle>"
+			}
+			seen[vk] = true
+			defer delete(seen, vk)
+		}
 		out := make([]any, v.Len())
 		for i := range v.Len() {
 			out[i] = redact(v.Index(i), seen)
 		}
 		return out
 	case reflect.Map:
+		if v.IsNil() {
+			return nil
+		}
+		vk := visitKey{v.Pointer(), reflect.Map}
+		if seen[vk] {
+			return "<cycle>"
+		}
+		seen[vk] = true
+		defer delete(seen, vk)
 		out := make(map[string]any, v.Len())
 		for it := v.MapRange(); it.Next(); {
 			out[fmt.Sprint(it.Key().Interface())] = redact(it.Value(), seen)
@@ -313,7 +354,9 @@ func redact(v reflect.Value, seen map[uintptr]bool) any {
 
 func applyJSON(v reflect.Value, data []byte) error {
 	var tree map[string]any
-	if err := json.Unmarshal(data, &tree); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&tree); err != nil {
 		return fmt.Errorf("config: parse json: %w", err)
 	}
 	fixDurations(v, tree)
@@ -351,11 +394,11 @@ func fixDurations(v reflect.Value, node map[string]any) {
 }
 
 func readSecret(rootDir, path string) ([]byte, error) {
+	if rootDir == "" {
+		return nil, errors.New("WithSecretRoot is required for secretfile")
+	}
 	if path == "" {
 		return nil, errors.New("empty path")
-	}
-	if rootDir == "" {
-		rootDir, path = filepath.Dir(path), filepath.Base(path)
 	}
 	root, err := os.OpenRoot(rootDir)
 	if err != nil {
@@ -425,20 +468,24 @@ func setScalar(fv reflect.Value, s, name string) error {
 		fv.SetString(s)
 	case reflect.Bool:
 		var b bool
-		b, err = strconv.ParseBool(s)
-		fv.SetBool(b)
+		if b, err = strconv.ParseBool(s); err == nil {
+			fv.SetBool(b)
+		}
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		var n int64
-		n, err = strconv.ParseInt(s, 10, 64)
-		fv.SetInt(n)
+		if n, err = strconv.ParseInt(s, 10, fv.Type().Bits()); err == nil {
+			fv.SetInt(n)
+		}
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		var n uint64
-		n, err = strconv.ParseUint(s, 10, 64)
-		fv.SetUint(n)
+		if n, err = strconv.ParseUint(s, 10, fv.Type().Bits()); err == nil {
+			fv.SetUint(n)
+		}
 	case reflect.Float32, reflect.Float64:
 		var f float64
-		f, err = strconv.ParseFloat(s, 64)
-		fv.SetFloat(f)
+		if f, err = strconv.ParseFloat(s, fv.Type().Bits()); err == nil {
+			fv.SetFloat(f)
+		}
 	default:
 		return fmt.Errorf("config: %s: unsupported kind %s", name, fv.Kind())
 	}
