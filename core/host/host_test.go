@@ -1,0 +1,498 @@
+package host_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/spi"
+)
+
+type eventLog struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (l *eventLog) add(e string) {
+	l.mu.Lock()
+	l.events = append(l.events, e)
+	l.mu.Unlock()
+}
+
+func (l *eventLog) snapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.events)
+}
+
+type fakeConfigSource struct {
+	log *eventLog
+}
+
+func (c *fakeConfigSource) Name() string { return "fake-config" }
+func (c *fakeConfigSource) Load(context.Context) (spi.ConfigEvent, error) {
+	c.log.add("Config")
+	return spi.ConfigEvent{Data: []byte(`{}`), Format: spi.FormatJSON, Version: "v1"}, nil
+}
+func (c *fakeConfigSource) Watch(context.Context) (<-chan spi.ConfigEvent, error) {
+	return nil, nil
+}
+
+type fakeComponent struct {
+	name     string
+	log      *eventLog
+	startErr error
+	stopErr  error
+	stopFn   func(ctx context.Context) error
+	healthFn func(ctx context.Context) error
+	startTag string
+	stopTag  string
+}
+
+func (c *fakeComponent) Name() string { return c.name }
+func (c *fakeComponent) OnStart(context.Context) error {
+	if c.startTag != "" {
+		c.log.add(c.startTag)
+	}
+	return c.startErr
+}
+func (c *fakeComponent) OnStop(ctx context.Context) error {
+	if c.stopFn != nil {
+		if err := c.stopFn(ctx); err != nil {
+			return err
+		}
+	}
+	if c.stopTag != "" {
+		c.log.add(c.stopTag)
+	}
+	return c.stopErr
+}
+func (c *fakeComponent) Health(ctx context.Context) error {
+	if c.healthFn != nil {
+		return c.healthFn(ctx)
+	}
+	return nil
+}
+
+type fakeTransport struct {
+	name     string
+	role     host.TransportRole
+	addr     host.EndpointAddr
+	log      *eventLog
+	bindTag  string
+	drainTag string
+	bindErr  error
+	drainFn  func(ctx context.Context) error
+	serveFn  func(ctx context.Context) error
+}
+
+func (t *fakeTransport) Name() string             { return t.name }
+func (t *fakeTransport) Role() host.TransportRole { return t.role }
+func (t *fakeTransport) Bind(context.Context) (host.EndpointAddr, error) {
+	if t.bindTag != "" {
+		t.log.add(t.bindTag)
+	}
+	if t.bindErr != nil {
+		return host.EndpointAddr{}, t.bindErr
+	}
+	return t.addr, nil
+}
+func (t *fakeTransport) Serve(ctx context.Context) error {
+	if t.serveFn != nil {
+		return t.serveFn(ctx)
+	}
+	<-ctx.Done()
+	return nil
+}
+func (t *fakeTransport) Drain(ctx context.Context) error {
+	if t.drainTag != "" {
+		t.log.add(t.drainTag)
+	}
+	if t.drainFn != nil {
+		return t.drainFn(ctx)
+	}
+	return nil
+}
+
+type fakeRegistry struct {
+	log        *eventLog
+	hostRef    *host.Host
+	regErr     error
+	onRegister func()
+	onDereg    func()
+	registered spi.ServiceInstance
+}
+
+func (r *fakeRegistry) Register(_ context.Context, inst spi.ServiceInstance) error {
+	r.registered = inst
+	if r.hostRef != nil && r.hostRef.Ready() {
+		r.log.add("ReadyTrue")
+	}
+	r.log.add("Register")
+	if r.onRegister != nil {
+		r.onRegister()
+	}
+	return r.regErr
+}
+
+func (r *fakeRegistry) Deregister(context.Context, spi.ServiceInstance) error {
+	if r.hostRef != nil && !r.hostRef.Ready() {
+		r.log.add("ReadyFalse")
+	}
+	r.log.add("Deregister")
+	if r.onDereg != nil {
+		r.onDereg()
+	}
+	return nil
+}
+
+func TestHostSixPhaseLifecycleOrder(t *testing.T) {
+	log := &eventLog{}
+	cfg := &fakeConfigSource{log: log}
+
+	var workerCtx atomic.Value
+	workerAcceptedDuringEntryDrain := false
+	compCtxCanceledBeforeStop := false
+	workerReady := make(chan struct{})
+
+	compA := &fakeComponent{
+		name:     "db",
+		log:      log,
+		startTag: "StartComponent:db",
+		stopTag:  "StopComponent:db",
+		healthFn: func(context.Context) error {
+			log.add("HealthOK")
+			return nil
+		},
+	}
+	var deregAt time.Time
+	var drainEntryAt time.Time
+
+	compB := &fakeComponent{
+		name:     "cache",
+		log:      log,
+		startTag: "StartComponent:cache",
+		stopTag:  "StopComponent:cache",
+		stopFn: func(context.Context) error {
+			if wctx, ok := workerCtx.Load().(context.Context); ok && wctx.Err() != nil {
+				compCtxCanceledBeforeStop = true
+				log.add("CancelCompCtx")
+			}
+			return nil
+		},
+	}
+
+	entry := &fakeTransport{
+		name:    "http",
+		role:    host.RoleEntry,
+		addr:    host.EndpointAddr{Protocol: "http", Addr: "127.0.0.1:0"},
+		log:     log,
+		bindTag: "Bind:http",
+		drainFn: func(context.Context) error {
+			drainEntryAt = time.Now()
+			wctx := workerCtx.Load().(context.Context)
+			if wctx.Err() == nil {
+				workerAcceptedDuringEntryDrain = true
+			}
+			log.add("DrainEntry")
+			return nil
+		},
+	}
+	worker := &fakeTransport{
+		name:     "jobs",
+		role:     host.RoleWorker,
+		addr:     host.EndpointAddr{Protocol: "jobs", Addr: "inproc"},
+		log:      log,
+		bindTag:  "Bind:jobs",
+		drainTag: "DrainWorker",
+		serveFn: func(ctx context.Context) error {
+			workerCtx.Store(ctx)
+			close(workerReady)
+			<-ctx.Done()
+			return nil
+		},
+	}
+
+	sigCh := make(chan os.Signal, 2)
+	reg := &fakeRegistry{
+		log: log,
+		onRegister: func() {
+			go func() {
+				<-workerReady
+				sigCh <- syscall.SIGTERM
+			}()
+		},
+		onDereg: func() {
+			deregAt = time.Now()
+			log.add("DrainDelay")
+		},
+	}
+
+	h, err := host.New(
+		host.WithConfigSource(cfg),
+		host.WithComponents(compA, compB),
+		host.WithTransports(entry, worker),
+		host.WithRegistry(reg, spi.ServiceInstance{Name: "orders", Namespace: "prod"}),
+		host.WithDrainDelay(25*time.Millisecond),
+		host.WithShutdownTimeout(2*time.Second),
+		host.WithSignalChannel(sigCh),
+	)
+	if err != nil {
+		t.Fatalf("host.New failed: %v", err)
+	}
+	reg.hostRef = h
+
+	if err := h.Run(context.Background()); err != nil {
+		t.Fatalf("host.Run failed: %v", err)
+	}
+
+	if !workerAcceptedDuringEntryDrain {
+		t.Fatal("expected compCtx to stay alive during DrainEntry so worker accepts tasks")
+	}
+	if !compCtxCanceledBeforeStop {
+		t.Fatal("expected compCtx to be canceled before StopComponent")
+	}
+	if gap := drainEntryAt.Sub(deregAt); gap < 20*time.Millisecond {
+		t.Fatalf("expected DrainDelay between Deregister and DrainEntry, got %v", gap)
+	}
+
+	got := log.snapshot()
+	want := []string{
+		"Config",
+		"StartComponent:db",
+		"StartComponent:cache",
+		"Bind:http",
+		"Bind:jobs",
+		"HealthOK",
+		"ReadyTrue",
+		"Register",
+		"ReadyFalse",
+		"Deregister",
+		"DrainDelay",
+		"DrainEntry",
+		"DrainWorker",
+		"CancelCompCtx",
+		"StopComponent:cache",
+		"StopComponent:db",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("lifecycle order mismatch:\n got: %v\nwant: %v", got, want)
+	}
+}
+
+func TestHostSecondSignalInterruptsDrainDelay(t *testing.T) {
+	sigCh := make(chan os.Signal, 2)
+	log := &eventLog{}
+	reg := &fakeRegistry{
+		log: log,
+		onRegister: func() {
+			go func() {
+				sigCh <- syscall.SIGTERM
+				time.Sleep(30 * time.Millisecond)
+				sigCh <- syscall.SIGINT
+			}()
+		},
+	}
+
+	entry := &fakeTransport{
+		name: "http",
+		role: host.RoleEntry,
+		addr: host.EndpointAddr{Protocol: "http", Addr: "127.0.0.1:0"},
+		log:  log,
+	}
+
+	h, err := host.New(
+		host.WithTransports(entry),
+		host.WithRegistry(reg, spi.ServiceInstance{Name: "svc"}),
+		host.WithDrainDelay(5*time.Second),
+		host.WithShutdownTimeout(6*time.Second),
+		host.WithSignalChannel(sigCh),
+	)
+	if err != nil {
+		t.Fatalf("host.New failed: %v", err)
+	}
+	reg.hostRef = h
+
+	start := time.Now()
+	if err := h.Run(context.Background()); err != nil {
+		t.Fatalf("host.Run failed: %v", err)
+	}
+	elapsed := time.Since(start)
+	if elapsed > 1*time.Second {
+		t.Fatalf("second signal did not interrupt DrainDelay; elapsed=%v", elapsed)
+	}
+}
+
+func TestHostRollbackOnStartupFailures(t *testing.T) {
+	t.Run("component start error rolls back in reverse", func(t *testing.T) {
+		log := &eventLog{}
+		c1 := &fakeComponent{name: "c1", log: log, startTag: "start:c1", stopTag: "stop:c1"}
+		c2 := &fakeComponent{name: "c2", log: log, startTag: "start:c2", stopTag: "stop:c2", startErr: errors.New("boom")}
+		h, err := host.New(host.WithComponents(c1, c2))
+		if err != nil {
+			t.Fatalf("host.New failed: %v", err)
+		}
+		if err := h.Run(context.Background()); err == nil {
+			t.Fatal("expected error from OnStart failure")
+		}
+		want := []string{"start:c1", "start:c2", "stop:c1"}
+		if got := log.snapshot(); !slices.Equal(got, want) {
+			t.Fatalf("rollback mismatch: got %v, want %v", got, want)
+		}
+	})
+
+	t.Run("register error sets ready false and rolls back", func(t *testing.T) {
+		log := &eventLog{}
+		c1 := &fakeComponent{name: "c1", log: log, startTag: "start:c1", stopTag: "stop:c1"}
+		t1 := &fakeTransport{name: "http", role: host.RoleEntry, log: log, drainTag: "drain:http"}
+		reg := &fakeRegistry{log: log, regErr: errors.New("nacos down")}
+		h, err := host.New(
+			host.WithComponents(c1),
+			host.WithTransports(t1),
+			host.WithRegistry(reg, spi.ServiceInstance{Name: "svc"}),
+		)
+		if err != nil {
+			t.Fatalf("host.New failed: %v", err)
+		}
+		reg.hostRef = h
+		if err := h.Run(context.Background()); err == nil {
+			t.Fatal("expected error from Register failure")
+		}
+		if h.Ready() {
+			t.Fatal("expected Ready() == false after Register failure")
+		}
+	})
+}
+
+func TestHostOptionValidation(t *testing.T) {
+	if _, err := host.New(nil); err == nil {
+		t.Fatal("expected error for nil option")
+	}
+	if _, err := host.New(host.WithShutdownTimeout(0)); err == nil {
+		t.Fatal("expected error for non-positive shutdown timeout")
+	}
+	if _, err := host.New(host.WithDrainDelay(-time.Second)); err == nil {
+		t.Fatal("expected error for negative drain delay")
+	}
+	if _, err := host.New(host.WithLogger(nil)); err == nil {
+		t.Fatal("expected error for nil logger")
+	}
+	var nilComp *fakeComponent
+	if _, err := host.New(host.WithComponents(nilComp)); err == nil {
+		t.Fatal("expected error for typed-nil component")
+	}
+	if _, err := host.New(host.WithTransports(&fakeTransport{name: "bad", role: host.RoleUnknown})); err == nil {
+		t.Fatal("expected error for RoleUnknown transport")
+	}
+}
+
+func TestHealthRunnerSingleflightAndTimeoutLeak(t *testing.T) {
+	t.Run("singleflight and cache window coalesce probes and sanitize errors", func(t *testing.T) {
+		var calls atomic.Int32
+		comp := &fakeComponent{
+			name: "db",
+			healthFn: func(context.Context) error {
+				calls.Add(1)
+				time.Sleep(40 * time.Millisecond)
+				return errors.New("secret-db-password-expired")
+			},
+		}
+		hr, err := host.NewHealthRunner(
+			host.WithHealthComponents(comp),
+			host.WithCacheWindow(300*time.Millisecond),
+			host.WithProbeTimeout(500*time.Millisecond),
+			host.WithMaxConcurrency(4),
+		)
+		if err != nil {
+			t.Fatalf("NewHealthRunner failed: %v", err)
+		}
+
+		const callers = 8
+		results := make([]host.HealthReport, callers)
+		var wg sync.WaitGroup
+		for i := range callers {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				results[idx] = hr.Check(context.Background())
+			}(i)
+		}
+		wg.Wait()
+
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("expected singleflight to coalesce to 1 call, got %d", got)
+		}
+		for i, r := range results {
+			if r.Status != "degraded" || r.Ready {
+				t.Fatalf("caller %d unexpected report: %+v", i, r)
+			}
+			if r.Checks["db"] != "degraded" {
+				t.Fatalf("caller %d leaked raw error: %q", i, r.Checks["db"])
+			}
+		}
+
+		// Cached read within window should not call probe again.
+		cached := hr.Check(context.Background())
+		if cached.Status != "degraded" || calls.Load() != 1 {
+			t.Fatalf("expected cached result with 1 total call, got calls=%d", calls.Load())
+		}
+	})
+
+	t.Run("probe ignoring cancel times out without blocking caller", func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+
+		stuck := &fakeComponent{
+			name: "stuck",
+			healthFn: func(context.Context) error {
+				<-release
+				return nil
+			},
+		}
+		hr, err := host.NewHealthRunner(
+			host.WithHealthComponents(stuck),
+			host.WithProbeTimeout(50*time.Millisecond),
+			host.WithCacheWindow(0),
+		)
+		if err != nil {
+			t.Fatalf("NewHealthRunner failed: %v", err)
+		}
+
+		start := time.Now()
+		rep := hr.Check(context.Background())
+		elapsed := time.Since(start)
+		if elapsed > 400*time.Millisecond {
+			t.Fatalf("health runner blocked on unresponsive probe: elapsed=%v", elapsed)
+		}
+		if rep.Status != "degraded" || rep.Ready || rep.Checks["stuck"] != "degraded" {
+			t.Fatalf("unexpected report: %+v", rep)
+		}
+	})
+
+	t.Run("probe panic is recovered", func(t *testing.T) {
+		panicky := &fakeComponent{
+			name: "panicky",
+			healthFn: func(context.Context) error {
+				panic("unexpected nil pointer")
+			},
+		}
+		hr, err := host.NewHealthRunner(
+			host.WithHealthComponents(panicky),
+			host.WithCacheWindow(0),
+		)
+		if err != nil {
+			t.Fatalf("NewHealthRunner failed: %v", err)
+		}
+		rep := hr.Check(context.Background())
+		if rep.Status != "degraded" || rep.Ready || rep.Checks["panicky"] != "degraded" {
+			t.Fatalf("unexpected panic report: %+v", rep)
+		}
+	})
+}
