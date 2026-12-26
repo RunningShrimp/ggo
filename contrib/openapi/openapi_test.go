@@ -180,7 +180,7 @@ func TestHandler_OpenAPI31Contract(t *testing.T) {
 	}
 
 	// Request body schema checks: []byte, nullable *string, nullable *Address, excludes Internal/header/query.
-	reqSchema := schemas["CreateOrderReq"].(map[string]any)["properties"].(map[string]any)
+	reqSchema := schemas["CreateOrderReqRequest"].(map[string]any)["properties"].(map[string]any)
 	if reqSchema["payload"].(map[string]any)["format"] != "byte" {
 		t.Fatalf("expected []byte format=byte, got %+v", reqSchema["payload"])
 	}
@@ -238,5 +238,94 @@ func TestHandler_OpenAPI31Contract(t *testing.T) {
 	h.ServeHTTP(na, httptest.NewRequest(http.MethodPost, "/docs/openapi.json", nil))
 	if na.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405, got %d", na.Code)
+	}
+}
+
+type Page[T any] struct {
+	Items []T `json:"items"`
+	Total int `json:"total"`
+}
+
+type SharedDTO struct {
+	Filter string `query:"filter"`
+	Name   string `json:"name"`
+}
+
+type intervalSpan string
+
+func TestHandler_GenericRef_SharedDTOSeparation_TypedParamDefaults(t *testing.T) {
+	type QueryParams struct {
+		Limit   int          `query:"limit" default:"25"`
+		Ratio   float64      `query:"ratio" default:"0.5"`
+		Enabled bool         `query:"enabled" default:"true"`
+		Span    intervalSpan `query:"span" default:"1h"`
+	}
+	srv, err := httpx.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpx.Get(srv, "/items", func(_ context.Context, _ QueryParams) (Page[Address], error) {
+		return Page[Address]{}, nil
+	}, httpx.Public())
+	httpx.Post(srv, "/shared", func(_ context.Context, _ SharedDTO) (SharedDTO, error) {
+		return SharedDTO{}, nil
+	}, httpx.Public())
+
+	h, err := openapi.NewHandler(openapi.WithServer(srv))
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(h.SpecJSON(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
+
+	// 1. Generic schema key and $ref contain no /, [, or ].
+	paths := doc["paths"].(map[string]any)
+	getRespSchema := paths["/items"].(map[string]any)["get"].(map[string]any)["responses"].(map[string]any)["200"].(map[string]any)["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
+	ref := getRespSchema["$ref"].(string)
+	if strings.ContainsAny(ref, "[]") || strings.Count(ref, "/") != 3 {
+		t.Fatalf("invalid generic $ref JSON Pointer: %q", ref)
+	}
+	key := strings.TrimPrefix(ref, "#/components/schemas/")
+	if schemas[key] == nil {
+		t.Fatalf("generic schema %q missing from components.schemas", key)
+	}
+
+	// 2. Shared DTO has distinct request and response schemas without collision.
+	post := paths["/shared"].(map[string]any)["post"].(map[string]any)
+	reqRef := post["requestBody"].(map[string]any)["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)["$ref"].(string)
+	respRef := post["responses"].(map[string]any)["200"].(map[string]any)["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)["$ref"].(string)
+	if reqRef == respRef {
+		t.Fatalf("shared DTO with query tag collided: reqRef=%q respRef=%q", reqRef, respRef)
+	}
+	reqProps := schemas[strings.TrimPrefix(reqRef, "#/components/schemas/")].(map[string]any)["properties"].(map[string]any)
+	respProps := schemas[strings.TrimPrefix(respRef, "#/components/schemas/")].(map[string]any)["properties"].(map[string]any)
+	if _, hasFilter := reqProps["Filter"]; hasFilter {
+		t.Fatalf("request body schema must exclude query field Filter: %+v", reqProps)
+	}
+	if _, hasFilter := respProps["Filter"]; !hasFilter {
+		t.Fatalf("response schema must retain Filter field: %+v", respProps)
+	}
+
+	// 3. Typed parameter defaults & exact type matching (intervalSpan != integer).
+	params := paths["/items"].(map[string]any)["get"].(map[string]any)["parameters"].([]any)
+	byName := map[string]map[string]any{}
+	for _, p := range params {
+		pm := p.(map[string]any)
+		byName[pm["name"].(string)] = pm["schema"].(map[string]any)
+	}
+	if byName["limit"]["type"] != "integer" || byName["limit"]["default"] != float64(25) {
+		t.Fatalf("limit schema mismatch: %+v", byName["limit"])
+	}
+	if byName["ratio"]["type"] != "number" || byName["ratio"]["default"] != float64(0.5) {
+		t.Fatalf("ratio schema mismatch: %+v", byName["ratio"])
+	}
+	if byName["enabled"]["type"] != "boolean" || byName["enabled"]["default"] != true {
+		t.Fatalf("enabled schema mismatch: %+v", byName["enabled"])
+	}
+	if byName["span"]["type"] != "string" || byName["span"]["default"] != "1h" {
+		t.Fatalf("span (intervalSpan) must be string, not integer: %+v", byName["span"])
 	}
 }

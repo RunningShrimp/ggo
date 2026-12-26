@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/big"
 	"net/http"
@@ -235,6 +236,7 @@ type Verifier struct {
 	hs256Secret     []byte
 	symmetric       bool
 	allowedAlgs     []string
+	staticKeys      map[string]keyEntry
 	claimsMapper    func(jwt.MapClaims) (contract.Principal, error)
 
 	mu             sync.Mutex
@@ -295,10 +297,9 @@ func NewVerifier(opts ...Option) (*Verifier, error) {
 		allowed = []string{"RS256", "RS384", "RS512", "ES256", "ES384", "PS256", "EdDSA"}
 	}
 
-	keys := make(map[string]keyEntry, len(cfg.staticKeys))
-	for k, v := range cfg.staticKeys {
-		keys[k] = v
-	}
+	staticKeys := maps.Clone(cfg.staticKeys)
+	keys := make(map[string]keyEntry, len(staticKeys))
+	maps.Copy(keys, staticKeys)
 
 	return &Verifier{
 		name:            cfg.name,
@@ -314,6 +315,7 @@ func NewVerifier(opts ...Option) (*Verifier, error) {
 		hs256Secret:     cfg.hs256Secret,
 		symmetric:       hasSym,
 		allowedAlgs:     allowed,
+		staticKeys:      staticKeys,
 		claimsMapper:    cfg.claimsMapper,
 		keys:            keys,
 		negCache:        map[string]time.Time{},
@@ -543,21 +545,45 @@ func (v *Verifier) refreshJWKS(ctx context.Context, force bool) error {
 	v.lastRefresh = now
 	v.mu.Unlock()
 
-	keys, err := v.fetchJWKS(ctx)
-
-	v.mu.Lock()
-	if err == nil {
-		v.keys = keys
-		// Clear negative cache entries that are now present in the refreshed JWKS.
-		for kid := range keys {
-			delete(v.negCache, kid)
-		}
+	fetchCtx := ctx
+	var cancel context.CancelFunc
+	if !force {
+		fetchCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), v.httpClient.Timeout)
 	}
-	v.lastRefreshErr = err
-	v.inflight = nil
-	close(ch)
-	v.mu.Unlock()
-	return err
+
+	go func() {
+		if cancel != nil {
+			defer cancel()
+		}
+		keys, err := v.fetchJWKS(fetchCtx)
+
+		v.mu.Lock()
+		if err == nil {
+			merged := make(map[string]keyEntry, len(keys)+len(v.staticKeys))
+			maps.Copy(merged, keys)
+			// Immutable static keys always take precedence over remote JWKS.
+			maps.Copy(merged, v.staticKeys)
+			v.keys = merged
+			// Clear negative cache entries that are now present in the refreshed key set.
+			for kid := range merged {
+				delete(v.negCache, kid)
+			}
+		}
+		v.lastRefreshErr = err
+		v.inflight = nil
+		close(ch)
+		v.mu.Unlock()
+	}()
+
+	select {
+	case <-ch:
+		v.mu.Lock()
+		err := v.lastRefreshErr
+		v.mu.Unlock()
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 type jwksDoc struct {
@@ -608,6 +634,9 @@ func (v *Verifier) fetchJWKS(ctx context.Context) (map[string]keyEntry, error) {
 			continue
 		}
 		keys[j.Kid] = entry
+	}
+	if len(keys) == 0 {
+		return nil, errors.New("oidc: jwks contains no usable signing keys")
 	}
 	return keys, nil
 }

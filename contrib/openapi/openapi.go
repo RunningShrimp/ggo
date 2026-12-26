@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"math"
 	"net/http"
 	"path"
 	"reflect"
@@ -322,21 +323,48 @@ func buildParameters(fields []httpx.FieldMeta) []map[string]any {
 
 func paramSchemaFromTypeName(typeName, def string) map[string]any {
 	t := strings.TrimPrefix(typeName, "*")
-	s := map[string]any{"type": "string"}
-	switch {
-	case t == "bool":
-		s["type"] = "boolean"
-	case strings.HasPrefix(t, "int") || strings.HasPrefix(t, "uint"):
-		s["type"] = "integer"
-	case strings.HasPrefix(t, "float"):
-		s["type"] = "number"
-	case strings.HasPrefix(t, "[]string"):
-		s = map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
+	switch t {
+	case "bool":
+		s := map[string]any{"type": "boolean"}
+		if def != "" {
+			if b, err := strconv.ParseBool(def); err == nil {
+				s["default"] = b
+			}
+		}
+		return s
+	case "int", "int8", "int16", "int32", "int64":
+		s := map[string]any{"type": "integer"}
+		if def != "" {
+			if n, err := strconv.ParseInt(def, 10, 64); err == nil {
+				s["default"] = n
+			}
+		}
+		return s
+	case "uint", "uint8", "uint16", "uint32", "uint64", "uintptr":
+		s := map[string]any{"type": "integer"}
+		if def != "" {
+			if n, err := strconv.ParseUint(def, 10, 64); err == nil {
+				s["default"] = n
+			}
+		}
+		return s
+	case "float32", "float64":
+		s := map[string]any{"type": "number"}
+		if def != "" {
+			if f, err := strconv.ParseFloat(def, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+				s["default"] = f
+			}
+		}
+		return s
+	case "[]string":
+		return map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
+	default:
+		s := map[string]any{"type": "string"}
+		if def != "" {
+			s["default"] = def
+		}
+		return s
 	}
-	if def != "" {
-		s["default"] = def
-	}
-	return s
 }
 
 func buildRequestBody(reqType reflect.Type, sb *schemaBuilder) map[string]any {
@@ -463,17 +491,22 @@ func buildResponses(ep httpx.EndpointMeta, sb *schemaBuilder, envelope string) m
 	return resps
 }
 
+type schemaKey struct {
+	typ     reflect.Type
+	reqOnly bool
+}
+
 type schemaBuilder struct {
 	schemas   map[string]map[string]any
-	typeNames map[reflect.Type]string
-	usedNames map[string]reflect.Type
+	typeNames map[schemaKey]string
+	usedNames map[string]schemaKey
 }
 
 func newSchemaBuilder() *schemaBuilder {
 	return &schemaBuilder{
 		schemas:   map[string]map[string]any{},
-		typeNames: map[reflect.Type]string{},
-		usedNames: map[string]reflect.Type{},
+		typeNames: map[schemaKey]string{},
+		usedNames: map[string]schemaKey{},
 	}
 }
 
@@ -512,28 +545,31 @@ func (b *schemaBuilder) ensureErrorSchema() {
 	}
 }
 
-func (b *schemaBuilder) schemaName(t reflect.Type) string {
-	if name, ok := b.typeNames[t]; ok {
+func (b *schemaBuilder) schemaName(key schemaKey) string {
+	if name, ok := b.typeNames[key]; ok {
 		return name
 	}
-	base := t.Name()
+	base := sanitizeName(key.typ.Name())
 	if base == "" {
 		base = "Anonymous"
 	}
+	if key.reqOnly {
+		base += "Request"
+	}
 	name := base
-	if prev, taken := b.usedNames[name]; taken && prev != t {
-		if pkg := path.Base(t.PkgPath()); pkg != "" && pkg != "." {
+	if prev, taken := b.usedNames[name]; taken && prev != key {
+		if pkg := path.Base(key.typ.PkgPath()); pkg != "" && pkg != "." {
 			name = sanitizeName(pkg) + "_" + base
 		}
 		for i := 2; ; i++ {
-			if prev2, taken2 := b.usedNames[name]; !taken2 || prev2 == t {
+			if prev2, taken2 := b.usedNames[name]; !taken2 || prev2 == key {
 				break
 			}
 			name = fmt.Sprintf("%s_%d", base, i)
 		}
 	}
-	b.typeNames[t] = name
-	b.usedNames[name] = t
+	b.typeNames[key] = name
+	b.usedNames[name] = key
 	return name
 }
 
@@ -606,13 +642,38 @@ func makeNullable(s map[string]any) map[string]any {
 }
 
 func (b *schemaBuilder) structRef(t reflect.Type, filterReqTags bool) map[string]any {
-	name := b.schemaName(t)
+	reqOnly := filterReqTags && hasAnyNonBodyTag(t, map[reflect.Type]bool{})
+	key := schemaKey{typ: t, reqOnly: reqOnly}
+	name := b.schemaName(key)
 	if _, exists := b.schemas[name]; !exists {
 		// Pre-register placeholder to break self-referential cycles.
 		b.schemas[name] = map[string]any{"type": "object"}
 		b.schemas[name] = b.buildStructObject(t, filterReqTags)
 	}
 	return map[string]any{"$ref": "#/components/schemas/" + name}
+}
+
+func hasAnyNonBodyTag(t reflect.Type, visiting map[reflect.Type]bool) bool {
+	if visiting[t] {
+		return false
+	}
+	visiting[t] = true
+	defer delete(visiting, t)
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		if hasNonBodyTag(f.Tag) {
+			return true
+		}
+		if _, hasJSON := f.Tag.Lookup("json"); f.Anonymous && f.Type.Kind() == reflect.Struct && !hasJSON {
+			if hasAnyNonBodyTag(f.Type, visiting) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (b *schemaBuilder) buildStructObject(t reflect.Type, filterReqTags bool) map[string]any {

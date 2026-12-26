@@ -437,3 +437,168 @@ func TestVerifier_JWKS_SkipsUnsupported_Singleflight_Cooldown_NegCache_Lifecycle
 		t.Fatalf("expected cooldown/neg-cache to suppress extra fetches, got %d", got)
 	}
 }
+
+func TestVerifier_CanceledCallerDoesNotAbortSingleflightFetch(t *testing.T) {
+	edPub1, edPriv1, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPub2, edPriv2, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var serveNew atomic.Bool
+	fetchStarted := make(chan struct{}, 4)
+	releaseFetch := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		var keys []any
+		if serveNew.Load() {
+			fetchStarted <- struct{}{}
+			<-releaseFetch
+			keys = []any{edJWK("k1", "sig", edPub1), edJWK("k2", "sig", edPub2)}
+		} else {
+			keys = []any{edJWK("k1", "sig", edPub1)}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": keys})
+	}))
+	defer ts.Close()
+
+	v, err := oidc.NewVerifier(
+		oidc.WithJWKSURL(ts.URL),
+		oidc.WithAllowInsecureHTTP(true),
+		oidc.WithRefreshCooldown(40*time.Millisecond),
+		oidc.WithHTTPTimeout(2*time.Second),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.OnStart(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = v.OnStop(context.Background()) })
+
+	// Wait past initial OnStart cooldown so unknown kid triggers a singleflight refresh.
+	time.Sleep(60 * time.Millisecond)
+	serveNew.Store(true)
+	closed := false
+	defer func() {
+		if !closed {
+			close(releaseFetch)
+		}
+	}()
+	tok2 := signToken(t, jwt.SigningMethodEdDSA, "k2", edPriv2, jwt.MapClaims{
+		"sub": "dave",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+
+	// First caller cancels while fetch is in flight.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := v.Verify(ctx1, bearerReq(tok2))
+		errCh <- err
+	}()
+	select {
+	case <-fetchStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for singleflight fetch to start")
+	}
+	cancel1()
+	if err := <-errCh; err == nil {
+		t.Fatal("expected canceled caller to fail verification")
+	}
+	// Release fetch so detached singleflight completes and caches k2.
+	closed = true
+	close(releaseFetch)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if p, err := v.Verify(context.Background(), bearerReq(tok2)); err == nil && p.Subject == "dave" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Ensure k1 is still valid as well.
+	tok1 := signToken(t, jwt.SigningMethodEdDSA, "k1", edPriv1, jwt.MapClaims{"sub": "alice", "exp": time.Now().Add(time.Hour).Unix()})
+	_, err1 := v.Verify(context.Background(), bearerReq(tok1))
+	t.Fatalf("detached singleflight failed to populate k2 (k1 err=%v)", err1)
+}
+
+func TestVerifier_StaticKeyPreservedAndEmptyJWKSRetainsCache(t *testing.T) {
+	staticPub, staticPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remotePub, remotePriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spoofPub, spoofPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mode atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch mode.Load() {
+		case 0:
+			// Includes remote key AND attempts to shadow static kid.
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{
+				edJWK("remote-1", "sig", remotePub),
+				edJWK("static-1", "sig", spoofPub),
+			}})
+		case 1:
+			// Empty key set.
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{}})
+		case 2:
+			// All unsupported keys.
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{
+				map[string]any{"kty": "OKP", "crv": "X25519", "kid": "x1", "x": b64u(make([]byte, 32))},
+			}})
+		}
+	}))
+	defer ts.Close()
+
+	v, err := oidc.NewVerifier(
+		oidc.WithStaticKey("static-1", "EdDSA", staticPub),
+		oidc.WithJWKSURL(ts.URL),
+		oidc.WithAllowInsecureHTTP(true),
+		oidc.WithRefreshInterval(30*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.OnStart(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = v.OnStop(context.Background()) })
+
+	exp := time.Now().Add(time.Hour).Unix()
+	staticTok := signToken(t, jwt.SigningMethodEdDSA, "static-1", staticPriv, jwt.MapClaims{"sub": "s", "exp": exp})
+	spoofTok := signToken(t, jwt.SigningMethodEdDSA, "static-1", spoofPriv, jwt.MapClaims{"sub": "bad", "exp": exp})
+	remoteTok := signToken(t, jwt.SigningMethodEdDSA, "remote-1", remotePriv, jwt.MapClaims{"sub": "r", "exp": exp})
+
+	// Static key preserved and not overridden by remote JWKS.
+	if _, err := v.Verify(context.Background(), bearerReq(staticTok)); err != nil {
+		t.Fatalf("static key lost after JWKS refresh: %v", err)
+	}
+	if _, err := v.Verify(context.Background(), bearerReq(spoofTok)); err == nil {
+		t.Fatal("remote JWKS must not override static key with same kid")
+	}
+	if _, err := v.Verify(context.Background(), bearerReq(remoteTok)); err != nil {
+		t.Fatalf("remote key missing after JWKS refresh: %v", err)
+	}
+
+	// Empty and all-skipped JWKS refreshes must retain last-good cached keys.
+	for _, m := range []int32{1, 2} {
+		mode.Store(m)
+		time.Sleep(80 * time.Millisecond)
+		if _, err := v.Verify(context.Background(), bearerReq(remoteTok)); err != nil {
+			t.Fatalf("mode %d wiped last-good remote key: %v", m, err)
+		}
+		if _, err := v.Verify(context.Background(), bearerReq(staticTok)); err != nil {
+			t.Fatalf("mode %d wiped static key: %v", m, err)
+		}
+	}
+}
