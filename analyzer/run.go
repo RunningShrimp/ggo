@@ -107,7 +107,7 @@ func analyzePackages(root string, cfg Config) ([]Violation, map[string]string, e
 	}
 	rules := cfg.analyzers()
 	for _, p := range pkgs {
-		if p.Name == "main" && strings.HasSuffix(p.PkgPath, ".test") {
+		if p.Types == nil || p.TypesInfo == nil || (p.Name == "main" && strings.HasSuffix(p.PkgPath, ".test")) {
 			continue
 		}
 		isTestVar := p.ID != p.PkgPath
@@ -130,9 +130,11 @@ func analyzePackages(root string, cfg Config) ([]Violation, map[string]string, e
 				continue
 			}
 			pass := &analysis.Pass{Analyzer: a, Fset: p.Fset, Files: target, Pkg: p.Types, TypesInfo: p.TypesInfo}
-			if inspRes, err := inspect.Analyzer.Run(pass); err == nil {
-				pass.ResultOf = map[*analysis.Analyzer]any{inspect.Analyzer: inspRes}
+			inspRes, err := inspect.Analyzer.Run(pass)
+			if err != nil {
+				return nil, nil, fmt.Errorf("inspect %s: %w", p.PkgPath, err)
 			}
+			pass.ResultOf = map[*analysis.Analyzer]any{inspect.Analyzer: inspRes}
 			if p.Module != nil {
 				pass.Module = &analysis.Module{Path: p.Module.Path}
 			}
@@ -151,18 +153,20 @@ func analyzePackages(root string, cfg Config) ([]Violation, map[string]string, e
 }
 
 func splitErrPos(s string) (string, int, int) {
-	if i := strings.LastIndexByte(s, ':'); i >= 0 {
-		if c, err := strconv.Atoi(s[i+1:]); err == nil {
-			if j := strings.LastIndexByte(s[:i], ':'); j >= 0 {
-				if l, err2 := strconv.Atoi(s[j+1 : i]); err2 == nil {
-					return s[:j], l, c
-				}
-			}
-			return s[:i], c, 0
-		}
+	i := strings.LastIndexByte(s, ':')
+	if i < 0 {
+		return s, 0, 0
+	}
+	c, err := strconv.Atoi(s[i+1:])
+	if err != nil {
 		return s[:i], 0, 0
 	}
-	return s, 0, 0
+	if j := strings.LastIndexByte(s[:i], ':'); j >= 0 {
+		if l, err2 := strconv.Atoi(s[j+1 : i]); err2 == nil {
+			return s[:j], l, c
+		}
+	}
+	return s[:i], c, 0
 }
 
 func relTo(root, p string) string {

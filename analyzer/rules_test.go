@@ -57,6 +57,12 @@ func TestNoGlobalAnalyzerFlagPollution(t *testing.T) {
 	}
 }
 
+func TestFlagOrNilAnalyzer(t *testing.T) {
+	if got := flagOr(&analysis.Pass{}, "hot-packages", "fallback"); got != "fallback" {
+		t.Fatalf("flagOr with nil Analyzer = %q, want fallback", got)
+	}
+}
+
 func findAnalyzer(t *testing.T, list []*analysis.Analyzer, name string) *analysis.Analyzer {
 	t.Helper()
 	for _, a := range list {

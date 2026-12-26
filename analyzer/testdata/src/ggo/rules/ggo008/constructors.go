@@ -4,13 +4,19 @@ import "context"
 
 type widget struct{}
 
-type WidgetOption func(*widget)
+type WidgetOption func(*widget) error
+
+type BadOpt func(*widget)
 
 func New(opts ...WidgetOption) (*widget, error) { return &widget{}, nil }
 
 func NewGood(opts ...WidgetOption) (*widget, error) { return &widget{}, nil }
 
 func NewGoodCtx(ctx context.Context, opts ...WidgetOption) (*widget, error) {
+	return &widget{}, nil
+}
+
+func NewBadOpt(opts ...BadOpt) (*widget, error) { // want `constructor NewBadOpt returns error without functional options`
 	return &widget{}, nil
 }
 

@@ -1104,3 +1104,28 @@ func TestRecursiveStructsAndUnicodeCaseFold(t *testing.T) {
 		}
 	})
 }
+
+func TestServeHTTPLogsBuildFailureOnce(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	s, err := httpx.New(httpx.WithLogger(logger))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Raw(http.MethodGet, "/dup", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), httpx.Public())
+	s.Raw(http.MethodGet, "/dup", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), httpx.Public())
+	if err := s.Build(); err == nil {
+		t.Fatal("expected build error")
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("Build() must not log directly, got %s", buf.String())
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dup", nil))
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "SERVICE_MISCONFIGURED") {
+		t.Fatalf("unexpected response: %d %s", rec.Code, rec.Body.String())
+	}
+	if n := strings.Count(buf.String(), "httpx build failed"); n != 1 {
+		t.Fatalf("expected ServeHTTP to log build failure once, got %d: %s", n, buf.String())
+	}
+}

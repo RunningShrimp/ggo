@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
+	s "log/slog"
 )
 
 func dup(ctx context.Context) error {
 	err := doWork(ctx)
 	if err != nil { // want `error is logged and returned in the same branch`
-		slog.ErrorContext(ctx, "work failed", "err", err)
+		s.ErrorContext(ctx, "work failed", "err", err)
 		return err
 	}
 	return nil
@@ -19,7 +19,7 @@ func dup(ctx context.Context) error {
 func dupWrap(ctx context.Context) error {
 	cause := doWork(ctx)
 	if cause != nil { // want `error is logged and returned in the same branch`
-		slog.ErrorContext(ctx, "work failed", "err", cause)
+		s.ErrorContext(ctx, "work failed", "err", cause)
 		return fmt.Errorf("work: %w", cause)
 	}
 	return nil
@@ -28,7 +28,7 @@ func dupWrap(ctx context.Context) error {
 func dupJoin(ctx context.Context) error {
 	err := doWork(ctx)
 	if err != nil { // want `error is logged and returned in the same branch`
-		slog.Log(ctx, slog.LevelError, "work failed", "err", err)
+		s.Log(ctx, s.LevelError, "work failed", "err", err)
 		return errors.Join(err, errors.New("extra"))
 	}
 	return nil
@@ -37,8 +37,42 @@ func dupJoin(ctx context.Context) error {
 func dupNamedReturn(ctx context.Context) (err error) {
 	err = doWork(ctx)
 	if err != nil { // want `error is logged and returned in the same branch`
-		slog.ErrorContext(ctx, "work failed", "err", err)
+		s.ErrorContext(ctx, "work failed", "err", err)
 		return
+	}
+	return nil
+}
+
+func dupNestedIf(ctx context.Context) error {
+	if err := doWork(ctx); err != nil { // want `error is logged and returned in the same branch`
+		if isFatal(err) {
+			s.ErrorContext(ctx, "fatal", "err", err)
+			return err
+		}
+		return nil
+	}
+	return nil
+}
+
+func dupElseIf(ctx context.Context) error {
+	if err := doWork(ctx); err != nil { // want `error is logged and returned in the same branch`
+		if isFatal(err) {
+			return nil
+		} else if !isFatal(err) {
+			s.ErrorContext(ctx, "else-if", "err", err)
+			return err
+		}
+	}
+	return nil
+}
+
+func dupSwitch(ctx context.Context, k int) error {
+	if err := doWork(ctx); err != nil { // want `error is logged and returned in the same branch`
+		switch k {
+		case 1:
+			s.ErrorContext(ctx, "switch", "err", err)
+			return err
+		}
 	}
 	return nil
 }
@@ -46,7 +80,7 @@ func dupNamedReturn(ctx context.Context) (err error) {
 func nestedEarlyReturn(ctx context.Context) error {
 	if err := doWork(ctx); err != nil {
 		if isFatal(err) {
-			slog.ErrorContext(ctx, "fatal", "err", err)
+			s.ErrorContext(ctx, "fatal", "err", err)
 			return nil
 		}
 		return err
@@ -57,7 +91,7 @@ func nestedEarlyReturn(ctx context.Context) error {
 func rollbackLogOnly(ctx context.Context) error {
 	if err := doWork(ctx); err != nil {
 		if rbErr := rollback(); rbErr != nil {
-			slog.ErrorContext(ctx, "rollback failed", "err", rbErr)
+			s.ErrorContext(ctx, "rollback failed", "err", rbErr)
 		}
 		return err
 	}
@@ -73,7 +107,7 @@ func wrapOnly(ctx context.Context) error {
 
 func logOnly(ctx context.Context) error {
 	if err := doWork(ctx); err != nil {
-		slog.ErrorContext(ctx, "final boundary", "err", err)
+		s.ErrorContext(ctx, "final boundary", "err", err)
 		return nil
 	}
 	return nil

@@ -510,6 +510,7 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := s.Build(); err != nil {
+		s.logger.ErrorContext(r.Context(), "httpx build failed", "err", err)
 		s.writeError(w, r, contract.NewError(contract.KindInternal, "SERVICE_MISCONFIGURED", "service misconfigured"), http.StatusInternalServerError)
 		return
 	}
