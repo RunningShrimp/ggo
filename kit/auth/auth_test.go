@@ -456,6 +456,50 @@ func TestJWKSRejectsKidFloodAndCloses(t *testing.T) {
 		t.Fatalf("100 random kids triggered %d refreshes, want 1", got)
 	}
 
+	// Sending >maxNegCacheEntries distinct unknown kids during cooldown must neither
+	// grow negCache past maxNegCacheEntries nor stall valid-token Key() lookups.
+	for i := 0; i < maxNegCacheEntries+500; i++ {
+		_, _ = vFlood.Key(context.Background(), fmt.Sprintf("flood-kid-%d", i))
+	}
+	if got := fetches.Load() - beforeFlood; got != 1 {
+		t.Fatalf("cooldown flood triggered %d refreshes, want 1", got)
+	}
+	vFlood.mu.RLock()
+	negLen := len(vFlood.negCache)
+	vFlood.mu.RUnlock()
+	if negLen > maxNegCacheEntries {
+		t.Fatalf("negCache grew to %d, want <= %d", negLen, maxNegCacheEntries)
+	}
+	if _, err := vFlood.Key(context.Background(), "rsa-ok"); err != nil {
+		t.Fatalf("valid key lookup failed during cooldown flood: %v", err)
+	}
+
+	// Also verify recordNegative caps size at maxNegCacheEntries and skips scan
+	// before negEarliest, then evicts cleanly once expired.
+	base := time.Now()
+	for i := 0; i < maxNegCacheEntries+100; i++ {
+		vFlood.recordNegative(fmt.Sprintf("cap-kid-%d", i), base)
+	}
+	vFlood.mu.RLock()
+	capLen := len(vFlood.negCache)
+	earliest := vFlood.negEarliest
+	vFlood.mu.RUnlock()
+	if capLen != maxNegCacheEntries {
+		t.Fatalf("negCache len = %d, want %d", capLen, maxNegCacheEntries)
+	}
+	if earliest.IsZero() {
+		t.Fatal("negEarliest must be tracked when negCache is populated")
+	}
+	// Advancing past expiry evicts expired entries and inserts the new kid.
+	vFlood.recordNegative("after-expiry", base.Add(vFlood.cooldown+time.Second))
+	vFlood.mu.RLock()
+	_, okAfter := vFlood.negCache["after-expiry"]
+	afterLen := len(vFlood.negCache)
+	vFlood.mu.RUnlock()
+	if !okAfter || afterLen != 1 {
+		t.Fatalf("after expiry: ok=%v len=%d, want true/1", okAfter, afterLen)
+	}
+
 	// Close stops refreshLoop goroutine promptly.
 	vClose, err := NewJWKSVerifier(
 		context.Background(),

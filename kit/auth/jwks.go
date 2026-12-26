@@ -65,10 +65,11 @@ type JWKSVerifier struct {
 	client   *http.Client
 	cooldown time.Duration
 
-	mu       sync.RWMutex
-	keys     map[string]any
-	negCache map[string]time.Time
-	fetched  time.Time
+	mu          sync.RWMutex
+	keys        map[string]any
+	negCache    map[string]time.Time
+	negEarliest time.Time
+	fetched     time.Time
 
 	// 单槽位 singleflight：不按攻击者可控的 kid 建表，避免无界 map 与放大刷新。
 	sfMu        sync.Mutex
@@ -219,6 +220,9 @@ func (v *JWKSVerifier) refresh(ctx context.Context) error {
 	for kid := range keys {
 		delete(v.negCache, kid)
 	}
+	if len(v.negCache) == 0 {
+		v.negEarliest = time.Time{}
+	}
 	v.mu.Unlock()
 	return nil
 }
@@ -264,16 +268,29 @@ func (v *JWKSVerifier) recordNegative(kid string, now time.Time) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if _, exists := v.negCache[kid]; !exists && len(v.negCache) >= maxNegCacheEntries {
+		if !v.negEarliest.IsZero() && now.Before(v.negEarliest) {
+			return
+		}
+		var earliest time.Time
 		for k, exp := range v.negCache {
 			if !now.Before(exp) {
 				delete(v.negCache, k)
+				continue
+			}
+			if earliest.IsZero() || exp.Before(earliest) {
+				earliest = exp
 			}
 		}
+		v.negEarliest = earliest
 		if len(v.negCache) >= maxNegCacheEntries {
 			return
 		}
 	}
-	v.negCache[kid] = now.Add(v.cooldown)
+	exp := now.Add(v.cooldown)
+	v.negCache[kid] = exp
+	if v.negEarliest.IsZero() || exp.Before(v.negEarliest) {
+		v.negEarliest = exp
+	}
 }
 
 // beginFetch 返回当前进行中或新发起的单槽位 singleflight 刷新调用。
@@ -287,7 +304,6 @@ func (v *JWKSVerifier) beginFetch(kid string, now time.Time) (*sfCall, error) {
 		return nil, fmt.Errorf("auth: JWKSVerifier closed")
 	}
 	if !v.lastRefresh.IsZero() && now.Sub(v.lastRefresh) < v.cooldown {
-		v.recordNegative(kid, now)
 		return nil, fmt.Errorf("auth: JWKS has no key for kid %q (refresh cooldown)", kid)
 	}
 	c := &sfCall{done: make(chan struct{})}
