@@ -183,7 +183,7 @@ func (e *Error) Error() string {
 // Unwrap 支持 errors.Is / errors.As 穿透到内部根因。
 func (e *Error) Unwrap() error { return e.Cause }
 
-// 便捷构造：常用类别的快捷函数（消息支持格式化）。
+// Invalidf 是 KindInvalidArgument 的格式化快捷构造器。
 func Invalidf(format string, args ...any) *Error {
 	return NewError(KindInvalidArgument, "", fmt.Sprintf(format, args...))
 }

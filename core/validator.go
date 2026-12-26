@@ -263,7 +263,7 @@ func makeRequiredCheck(ft reflect.Type) func(unsafe.Pointer) bool {
 			v := reflect.NewAt(ft, p).Elem() // ggo:allow GGO009 — U-P507-2 登记的 Map required 唯一残余
 			return v.Len() > 0               // ggo:allow GGO009 — U-P507-2 登记的 Map required 唯一残余
 		}
-	case reflect.Ptr, reflect.Chan, reflect.Func, reflect.UnsafePointer:
+	case reflect.Pointer, reflect.Chan, reflect.Func, reflect.UnsafePointer:
 		// 指针/channel/func/unsafe.Pointer 字段均为单个指针字：非 nil 即非零。
 		return func(p unsafe.Pointer) bool { return *(*unsafe.Pointer)(p) != nil }
 	case reflect.Interface:

@@ -161,21 +161,6 @@ func containsPos(n ast.Node, pos token.Pos) bool {
 	return pos >= n.Pos() && pos <= n.End()
 }
 
-// nodeText renders a normalized single-line snippet of node for violation
-// context and baseline fingerprints.
-func nodeText(pass *analysis.Pass, node ast.Node) string {
-	var sb strings.Builder
-	if err := printer.Fprint(&sb, pass.Fset, node); err != nil {
-		return ""
-	}
-	text := sb.String()
-	text = strings.Join(strings.Fields(text), " ")
-	if len(text) > 160 {
-		text = text[:157] + "..."
-	}
-	return text
-}
-
 // Configuration paths are relative to the enclosing go.mod. Drivers without
 // module metadata and callers supplying a full import path keep their prefix.
 func moduleImportPath(pass *analysis.Pass, prefix string) string {

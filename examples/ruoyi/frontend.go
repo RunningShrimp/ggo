@@ -1093,7 +1093,7 @@ type DictDataBody struct {
 	DictLabel string `json:"dictLabel" validate:"required,min=1,max=100"`
 	DictValue string `json:"dictValue" validate:"required,min=1,max=100"`
 	DictType  string `json:"dictType" validate:"required,min=1,max=100"`
-	CssClass  string `json:"cssClass" validate:"omitempty,max=100"`
+	CSSClass  string `json:"cssClass" validate:"omitempty,max=100"`
 	ListClass string `json:"listClass" validate:"omitempty,max=100"`
 	IsDefault string `json:"isDefault" validate:"omitempty,oneof=Y|N"`
 	Status    string `json:"status" validate:"omitempty,oneof=0|1"`
@@ -1104,7 +1104,7 @@ func (s *Store) addDictData(c *core.Context, req *DictDataBody) (*R, error) {
 	res, err := s.db.ExecContext(c.Context(),
 		`INSERT INTO sys_dict_data (dict_sort, dict_label, dict_value, dict_type, css_class, list_class, is_default, status, create_by, create_time, remark)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		req.DictSort, req.DictLabel, req.DictValue, req.DictType, req.CssClass, req.ListClass, defaultStr(req.IsDefault, "N"), defaultStr(req.Status, "0"), userName(c), nowSeconds(), req.Remark)
+		req.DictSort, req.DictLabel, req.DictValue, req.DictType, req.CSSClass, req.ListClass, defaultStr(req.IsDefault, "N"), defaultStr(req.Status, "0"), userName(c), nowSeconds(), req.Remark)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: add dict data: %w", err)
 	}
@@ -1121,13 +1121,12 @@ func (s *Store) editDictData(c *core.Context, req *DictDataBody) (*R, error) {
 	if _, err := s.db.ExecContext(c.Context(),
 		`UPDATE sys_dict_data SET dict_sort = ?, dict_label = ?, dict_value = ?, dict_type = ?, css_class = ?, list_class = ?, is_default = ?, status = ?, update_by = ?, update_time = ?, remark = ?
 		 WHERE dict_code = ?`,
-		req.DictSort, req.DictLabel, req.DictValue, req.DictType, req.CssClass, req.ListClass, defaultStr(req.IsDefault, "N"), defaultStr(req.Status, "0"), userName(c), nowSeconds(), req.Remark, req.DictCode); err != nil {
+		req.DictSort, req.DictLabel, req.DictValue, req.DictType, req.CSSClass, req.ListClass, defaultStr(req.IsDefault, "N"), defaultStr(req.Status, "0"), userName(c), nowSeconds(), req.Remark, req.DictCode); err != nil {
 		return nil, fmt.Errorf("ruoyi: edit dict data: %w", err)
 	}
 	return rc(), nil
 }
 
-// IDsPathReq 逗号分隔 id 路径参数（删除）。
 // DictDataIDsReq DELETE /system/dict/data/{dictCode}（可逗号分隔批量）。
 type DictDataIDsReq struct {
 	IDs string `bind:"path:dictCode" validate:"required,min=1"`

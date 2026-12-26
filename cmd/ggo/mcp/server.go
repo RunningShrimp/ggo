@@ -107,15 +107,21 @@ func (s *Server) Serve(in io.Reader) error {
 			return err
 		}
 		if tooLong {
-			s.write(response{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
+			if werr := s.write(response{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}}); werr != nil {
+				return werr
+			}
 		} else if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
 			var req request
 			if uerr := json.Unmarshal(trimmed, &req); uerr != nil {
 				// 坏 JSON：回 parse error（id=null）后继续。
-				s.write(response{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
+				if werr := s.write(response{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}}); werr != nil {
+					return werr
+				}
 			} else if req.Method != "" {
 				if resp := s.dispatch(req); resp != nil {
-					s.write(*resp)
+					if werr := s.write(*resp); werr != nil {
+						return werr
+					}
 				}
 			}
 		}
@@ -178,12 +184,13 @@ func (s *Server) err(id json.RawMessage, e *rpcError) *response {
 	return &response{JSONRPC: "2.0", ID: id, Error: e}
 }
 
-func (s *Server) write(resp response) {
+func (s *Server) write(resp response) error {
 	b, err := json.Marshal(resp)
 	if err != nil {
-		return
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	fmt.Fprintf(s.out, "%s\n", b)
+	_, err = fmt.Fprintf(s.out, "%s\n", b)
+	return err
 }

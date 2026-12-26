@@ -624,7 +624,7 @@ type snapshotEntry struct {
 func newestSourceMod(root string) (time.Time, bool) {
 	var newest time.Time
 	ok := false
-	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	if err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -643,7 +643,9 @@ func newestSourceMod(root string) (time.Time, bool) {
 			ok = true
 		}
 		return nil
-	})
+	}); err != nil {
+		return time.Time{}, false
+	}
 	return newest, ok
 }
 

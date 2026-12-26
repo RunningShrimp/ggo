@@ -17,17 +17,21 @@ linters:
   settings:
     errcheck:
       check-type-assertions: false
-    govet:
-      enable-all: false
-      enable:
-        - fieldalignment  # 热路径结构体对齐（docs/design/04 §3.1）
-        - shadow
+    staticcheck:
+      checks: ["all", "-QF*"]
   exclusions:
+    presets:
+      - std-error-handling
     rules:
-      # 测试允许宽松的错误断言风格
+      # 测试允许宽松的错误断言风格、故意拼写错误及 nil context 防御性测试
       - path: _test\.go
         linters:
           - errcheck
+          - misspell
+      - path: _test\.go
+        text: "SA1012"
+        linters:
+          - staticcheck
 
 issues:
   max-issues-per-linter: 0

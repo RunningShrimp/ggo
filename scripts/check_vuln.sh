@@ -17,6 +17,6 @@ govulncheck ./...
 for pkg in ./cmd/ggo ./examples/ruoyi; do
   bin="$tmpdir/$(basename "$pkg")"
   go build -trimpath -o "$bin" "$pkg"
-  go version -m "$bin" | head -2
+  go version -m "$bin" | awk 'NR<=2'
   govulncheck -mode=binary "$bin"
 done

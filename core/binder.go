@@ -521,9 +521,7 @@ func (p *bindPlan) validate(ptr unsafe.Pointer, req any) []FieldViolation {
 			}
 		}
 	}
-	if p.hasCustomValCtx {
-		// ValidateWithContext 需要请求级 ctx；由泛型闭包在 dispatch 中调用（见 app.go）。
-	}
+	// ValidateWithContext 需要请求级 ctx；由泛型闭包在 dispatch 中调用（见 app.go）。
 	return out
 }
 

@@ -141,14 +141,8 @@ func TestModuleShape(t *testing.T) {
 		t.Fatal("module contract")
 	}
 	m.Routes(nil) // 无 HTTP 面，必须可安全空调用
-	var s core.Stopper = w
-	if s == nil {
-		t.Fatal("stopper contract")
-	}
-	var e jobs.Enqueuer = w
-	if e == nil {
-		t.Fatal("enqueuer contract")
-	}
+	var _ core.Stopper = w
+	var _ jobs.Enqueuer = w
 }
 
 func TestDetachContextSurvivesParentCancel(t *testing.T) {

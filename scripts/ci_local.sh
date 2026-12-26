@@ -36,7 +36,9 @@ main() {
   go vet ./...
 
   echo; echo "=== golangci-lint ==="
-  if command -v golangci-lint >/dev/null 2>&1; then
+  if [ "${SKIP_GOLANGCI_LINT:-0}" = "1" ]; then
+    echo "INFO: SKIP_GOLANGCI_LINT=1; skipping (already run in caller)"
+  elif command -v golangci-lint >/dev/null 2>&1; then
     if golangci-lint version 2>/dev/null | grep -qE 'version v?2\.'; then
       golangci-lint run ./...
     else

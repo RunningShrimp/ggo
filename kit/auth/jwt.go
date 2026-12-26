@@ -263,9 +263,7 @@ func (v *JWTVerifier) principal(claimsRaw []byte) (core.Principal, error) {
 	}
 
 	perms := make(map[string]struct{})
-	for _, role := range stringList(claims.Raw[v.rolesClaim]) {
-		claims.Roles = append(claims.Roles, role)
-	}
+	claims.Roles = append(claims.Roles, stringList(claims.Raw[v.rolesClaim])...)
 	for _, perm := range stringList(claims.Raw[v.permsClaim]) {
 		perms[perm] = struct{}{}
 		claims.Perms = append(claims.Perms, perm)

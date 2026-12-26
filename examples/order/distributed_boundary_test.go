@@ -289,12 +289,8 @@ func waitUntil(t *testing.T, d time.Duration, ok func() bool) {
 
 // ---- 场景 3：缓存租户隔离与迟到旧写 ----
 
-// 冻结语义常量：缓存 TTL 30 秒；单请求回源预算 1 次；强一致读绕过缓存直读存储。
+// 冻结语义：缓存 TTL 30 秒；单请求回源预算 1 次；强一致读绕过缓存直读存储。
 // 驱逐后版本下界与多副本原子性属内存替身的未验证范围，需要真实缓存集群才能断言。
-const (
-	cacheTTLFrozen       = 30 * time.Second
-	backfillBudgetPerReq = 1
-)
 
 type cacheEntry struct {
 	value   string

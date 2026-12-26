@@ -363,10 +363,16 @@ func (k *jwk) publicKey() (any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("bad y: %w", err)
 		}
-		x := new(big.Int).SetBytes(xb)
-		y := new(big.Int).SetBytes(yb)
-		pub := &ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y}
-		if _, err := pub.ECDH(); err != nil {
+		const coordLen = 32
+		if len(xb) > coordLen || len(yb) > coordLen {
+			return nil, fmt.Errorf("invalid EC P-256 coordinate length")
+		}
+		var sec1 [1 + 2*coordLen]byte
+		sec1[0] = 0x04
+		copy(sec1[1+coordLen-len(xb):1+coordLen], xb)
+		copy(sec1[1+2*coordLen-len(yb):], yb)
+		pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), sec1[:])
+		if err != nil {
 			return nil, fmt.Errorf("invalid EC P-256 point: %w", err)
 		}
 		return pub, nil

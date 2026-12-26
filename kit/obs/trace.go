@@ -117,7 +117,7 @@ func StartSpan(ctx context.Context, name string) (context.Context, *Span) {
 	return context.WithValue(ctx, spanCtxKey{}, span), span
 }
 
-// EndSpan 结束计时并标记错误状态；调用方负责经 Logger 记录。
+// End 结束计时并标记错误状态；调用方负责经 Logger 记录。
 func (s *Span) End(err error) {
 	if err != nil {
 		s.Status = "error"

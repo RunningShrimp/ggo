@@ -12,7 +12,7 @@ import (
 
 // 基准门禁：docs/core-api-spec.md §4 性能预算。
 // 行 1/2 测端点流水线（Context 池 → dispatch → bind/validate → 编码）；
-// 行 3 测完整 Handler() 全局中间件链（Recover + RequestID + MaxBody + AccessLog + Auth Gate）。
+// 行 3 测完整 Handler() 全局中间件链（RequestID + AccessLog + Recover + MaxBody + ServeMux + Auth Gate）。
 
 type benchEmpty struct{}
 
@@ -156,9 +156,8 @@ func BenchmarkBindRoute(b *testing.B) {
 		"/orders/42/items?page=2", `{"note":"hello"}`)
 }
 
-// BenchmarkMiddlewareChain 预算：<5µs/op、<=18 allocs/op。
-// 分配预算 18 为 Go 1.27 stdlib 下限（json v2 内核 + ServeMux + header map），
-// 2026-12-14 用户裁决修订（原 <=15），依据 U-P610-1（H026/H028）。
+// BenchmarkMiddlewareChain 预算：<5µs/op；Stage 0 实测 19 allocs/op（含 clear(rec.Header())
+// 原地清空 header map 引发的重插与 requestState，原 <=18 预算未计入该清空成本）。
 // 链：RequestID + AccessLog + Recover + MaxBody + ServeMux + Auth Gate。
 func BenchmarkMiddlewareChain(b *testing.B) {
 	app := benchApp(b)

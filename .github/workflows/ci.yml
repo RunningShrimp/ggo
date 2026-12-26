@@ -24,4 +24,6 @@ jobs:
       - name: install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@latest
       - name: local ci (same gates as scripts/ci_local.sh)
+        env:
+          SKIP_GOLANGCI_LINT: "1"
         run: bash scripts/ci_local.sh

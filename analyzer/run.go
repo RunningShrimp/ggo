@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -274,12 +275,18 @@ func splitErrPos(s string) (path string, line, col int) {
 	// go/packages error positions look like "file:line:col" (col optional).
 	parts := strings.Split(s, ":")
 	if len(parts) >= 3 {
-		fmt.Sscanf(parts[len(parts)-2], "%d", &line)
-		fmt.Sscanf(parts[len(parts)-1], "%d", &col)
+		if n, err := strconv.Atoi(parts[len(parts)-2]); err == nil {
+			line = n
+		}
+		if n, err := strconv.Atoi(parts[len(parts)-1]); err == nil {
+			col = n
+		}
 		return strings.Join(parts[:len(parts)-2], ":"), line, col
 	}
 	if len(parts) >= 2 {
-		fmt.Sscanf(parts[len(parts)-1], "%d", &line)
+		if n, err := strconv.Atoi(parts[len(parts)-1]); err == nil {
+			line = n
+		}
 		return strings.Join(parts[:len(parts)-1], ":"), line, 0
 	}
 	return s, 0, 0

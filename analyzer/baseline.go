@@ -84,7 +84,6 @@ func violationFingerprint(rule, relPath, enclosing, snippet string) string {
 type baselineResult struct {
 	violations []Violation
 	pruneHints []string
-	expired    []Violation
 }
 
 // applyBaseline filters live violations against the allowlist. Matched

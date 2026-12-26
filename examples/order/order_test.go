@@ -186,7 +186,7 @@ func TestConcurrentCreateAndPay(t *testing.T) {
 		wg.Add(1)
 		go func(n int) {
 			defer wg.Done()
-			body := fmt.Sprintf(`{"sku":"sku-laptop","quantity":1}`)
+			body := `{"sku":"sku-laptop","quantity":1}`
 			resp := ta.Post("/v1/orders").
 				Header("X-GGo-Test-Subject", fmt.Sprintf("user-%d", n)).
 				Header("X-GGo-Test-Perms", "order:create").
