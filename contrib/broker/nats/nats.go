@@ -1,0 +1,526 @@
+// Package natsbroker adapts github.com/nats-io/nats.go to core/spi.Publisher,
+// core/spi.Subscriber, and core/host.Transport (RoleWorker) with W3C header
+// propagation, Inbox/Outbox idempotent deduplication, DLQ, and panic recovery.
+package natsbroker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"runtime/debug"
+	"sync"
+	"time"
+
+	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/spi"
+	"github.com/nats-io/nats.go"
+)
+
+const (
+	defaultName = "nats"
+	// HeaderIdempotencyKey carries the deduplication key in NATS message headers.
+	HeaderIdempotencyKey = "X-Idempotency-Key"
+	// HeaderMessageKey carries spi.Message.Key in NATS message headers.
+	HeaderMessageKey = "X-Message-Key"
+)
+
+var (
+	_ spi.Publisher  = (*Broker)(nil)
+	_ spi.Subscriber = (*Broker)(nil)
+	_ host.Transport = (*Broker)(nil)
+)
+
+type subscription interface {
+	Drain() error
+	Unsubscribe() error
+}
+
+type connIface interface {
+	PublishMsg(m *nats.Msg) error
+	Subscribe(subj string, cb nats.MsgHandler) (subscription, error)
+	Flush() error
+	Drain() error
+	Close()
+}
+
+type natsConnAdapter struct {
+	nc *nats.Conn
+}
+
+func (a natsConnAdapter) PublishMsg(m *nats.Msg) error { return a.nc.PublishMsg(m) }
+func (a natsConnAdapter) Subscribe(subj string, cb nats.MsgHandler) (subscription, error) {
+	return a.nc.Subscribe(subj, cb)
+}
+func (a natsConnAdapter) Flush() error { return a.nc.Flush() }
+func (a natsConnAdapter) Drain() error { return a.nc.Drain() }
+func (a natsConnAdapter) Close()       { a.nc.Close() }
+
+// Inbox provides idempotent consumer deduplication backed by memory, SQL, or Redis.
+type Inbox interface {
+	MarkSeen(ctx context.Context, key string) (duplicate bool, err error)
+	Delete(ctx context.Context, key string) error
+}
+
+// InboxOption configures MemoryInbox.
+type InboxOption func(*inboxConfig) error
+
+type inboxConfig struct {
+	maxEntries int
+	ttl        time.Duration
+}
+
+func WithMaxEntries(n int) InboxOption {
+	return func(c *inboxConfig) error {
+		if n <= 0 {
+			return errors.New("natsbroker: maxEntries must be positive")
+		}
+		c.maxEntries = n
+		return nil
+	}
+}
+
+func WithInboxTTL(d time.Duration) InboxOption {
+	return func(c *inboxConfig) error {
+		if d <= 0 {
+			return errors.New("natsbroker: inbox TTL must be positive")
+		}
+		c.ttl = d
+		return nil
+	}
+}
+
+// MemoryInbox is a bounded, thread-safe in-memory Inbox for tests and single-process use.
+// Multi-instance production deployments should provide a SQL/Redis Inbox implementation.
+type MemoryInbox struct {
+	maxEntries int
+	ttl        time.Duration
+	mu         sync.Mutex
+	seen       map[string]time.Time
+	order      []string
+}
+
+func NewMemoryInbox(opts ...InboxOption) (*MemoryInbox, error) {
+	cfg := inboxConfig{maxEntries: 10000, ttl: 24 * time.Hour}
+	for _, opt := range opts {
+		if opt == nil {
+			return nil, errors.New("natsbroker: nil inbox option")
+		}
+		if err := opt(&cfg); err != nil {
+			return nil, err
+		}
+	}
+	return &MemoryInbox{
+		maxEntries: cfg.maxEntries,
+		ttl:        cfg.ttl,
+		seen:       make(map[string]time.Time),
+	}, nil
+}
+
+func (m *MemoryInbox) MarkSeen(_ context.Context, key string) (bool, error) {
+	if key == "" {
+		return false, nil
+	}
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if exp, ok := m.seen[key]; ok {
+		if now.Before(exp) {
+			return true, nil
+		}
+		delete(m.seen, key)
+	}
+	for len(m.seen) >= m.maxEntries && len(m.order) > 0 {
+		oldest := m.order[0]
+		m.order = m.order[1:]
+		delete(m.seen, oldest)
+	}
+	m.seen[key] = now.Add(m.ttl)
+	m.order = append(m.order, key)
+	return false, nil
+}
+
+func (m *MemoryInbox) Delete(_ context.Context, key string) error {
+	m.mu.Lock()
+	delete(m.seen, key)
+	m.mu.Unlock()
+	return nil
+}
+
+// OutboxRecord mirrors a row persisted in a transactional Outbox table.
+type OutboxRecord struct {
+	ID             string
+	Topic          string
+	Key            string
+	IdempotencyKey string
+	Headers        map[string]string
+	Payload        []byte
+}
+
+// OutboxStore abstracts the SQL transactional outbox table.
+type OutboxStore interface {
+	Pending(ctx context.Context, limit int) ([]OutboxRecord, error)
+	MarkPublished(ctx context.Context, id string) error
+}
+
+// RelayOutbox publishes pending outbox rows and marks each published upon success.
+func RelayOutbox(ctx context.Context, store OutboxStore, pub spi.Publisher, limit int) (int, error) {
+	if store == nil || pub == nil {
+		return 0, errors.New("natsbroker: store and publisher are required")
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	recs, err := store.Pending(ctx, limit)
+	if err != nil {
+		return 0, fmt.Errorf("natsbroker: fetch pending outbox: %w", err)
+	}
+	sent := 0
+	for _, r := range recs {
+		err := pub.Publish(ctx, spi.Message{
+			Topic:          r.Topic,
+			Key:            r.Key,
+			IdempotencyKey: r.IdempotencyKey,
+			Headers:        r.Headers,
+			Payload:        r.Payload,
+		})
+		if err != nil {
+			return sent, fmt.Errorf("natsbroker: publish outbox %s: %w", r.ID, err)
+		}
+		if err := store.MarkPublished(ctx, r.ID); err != nil {
+			return sent, fmt.Errorf("natsbroker: mark outbox %s published: %w", r.ID, err)
+		}
+		sent++
+	}
+	return sent, nil
+}
+
+// Option configures a NATS Broker.
+type Option func(*config) error
+
+type config struct {
+	name     string
+	url      string
+	logger   *slog.Logger
+	inbox    Inbox
+	dlqTopic string
+	onPoison func(ctx context.Context, msg spi.Message, err error)
+	conn     connIface
+	natsOpts []nats.Option
+}
+
+func WithName(name string) Option {
+	return func(c *config) error {
+		if name == "" {
+			return errors.New("natsbroker: name must be non-empty")
+		}
+		c.name = name
+		return nil
+	}
+}
+
+func WithURL(url string) Option {
+	return func(c *config) error {
+		if url == "" {
+			return errors.New("natsbroker: url must be non-empty")
+		}
+		c.url = url
+		return nil
+	}
+}
+
+func WithLogger(l *slog.Logger) Option {
+	return func(c *config) error {
+		if l == nil {
+			return errors.New("natsbroker: logger must not be nil")
+		}
+		c.logger = l
+		return nil
+	}
+}
+
+func WithInbox(in Inbox) Option {
+	return func(c *config) error {
+		if in == nil {
+			return errors.New("natsbroker: inbox must not be nil")
+		}
+		c.inbox = in
+		return nil
+	}
+}
+
+func WithDLQTopic(topic string) Option {
+	return func(c *config) error {
+		if topic == "" {
+			return errors.New("natsbroker: DLQ topic must be non-empty")
+		}
+		c.dlqTopic = topic
+		return nil
+	}
+}
+
+func WithOnPoison(fn func(ctx context.Context, msg spi.Message, err error)) Option {
+	return func(c *config) error {
+		if fn == nil {
+			return errors.New("natsbroker: onPoison callback must not be nil")
+		}
+		c.onPoison = fn
+		return nil
+	}
+}
+
+func WithNATSOptions(opts ...nats.Option) Option {
+	return func(c *config) error {
+		c.natsOpts = append(c.natsOpts, opts...)
+		return nil
+	}
+}
+
+func WithConn(nc *nats.Conn) Option {
+	return func(c *config) error {
+		if nc == nil {
+			return errors.New("natsbroker: conn must not be nil")
+		}
+		c.conn = natsConnAdapter{nc: nc}
+		return nil
+	}
+}
+
+func withConn(c connIface) Option {
+	return func(cfg *config) error {
+		if c == nil {
+			return errors.New("natsbroker: conn must not be nil")
+		}
+		cfg.conn = c
+		return nil
+	}
+}
+
+// Broker implements spi.Publisher, spi.Subscriber, and host.Transport (RoleWorker).
+type Broker struct {
+	cfg      config
+	mu       sync.Mutex
+	conn     connIface
+	subs     []subscription
+	closed   bool
+	serveEnd chan struct{}
+	wg       sync.WaitGroup
+}
+
+// New constructs a validated NATS Broker.
+func New(opts ...Option) (*Broker, error) {
+	cfg := config{
+		name:   defaultName,
+		url:    nats.DefaultURL,
+		logger: slog.Default(),
+	}
+	for _, opt := range opts {
+		if opt == nil {
+			return nil, errors.New("natsbroker: nil option")
+		}
+		if err := opt(&cfg); err != nil {
+			return nil, err
+		}
+	}
+	return &Broker{cfg: cfg, conn: cfg.conn, serveEnd: make(chan struct{})}, nil
+}
+
+func (b *Broker) Name() string             { return b.cfg.name }
+func (b *Broker) Role() host.TransportRole { return host.RoleWorker }
+
+func (b *Broker) Bind(ctx context.Context) (host.EndpointAddr, error) {
+	if _, err := b.ensureConn(ctx); err != nil {
+		return host.EndpointAddr{}, err
+	}
+	return host.EndpointAddr{Protocol: "nats", Addr: b.cfg.url}, nil
+}
+
+func (b *Broker) Serve(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-b.serveEnd:
+		return nil
+	}
+}
+
+func (b *Broker) Drain(ctx context.Context) error {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return nil
+	}
+	b.closed = true
+	close(b.serveEnd)
+	subs := append([]subscription(nil), b.subs...)
+	b.subs = nil
+	conn := b.conn
+	b.mu.Unlock()
+
+	var errs []error
+	for _, s := range subs {
+		if err := s.Drain(); err != nil {
+			errs = append(errs, fmt.Errorf("natsbroker: drain sub: %w", err))
+		}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		b.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		errs = append(errs, fmt.Errorf("natsbroker: drain wait handlers: %w", ctx.Err()))
+	}
+
+	if conn != nil {
+		if err := conn.Flush(); err != nil {
+			errs = append(errs, fmt.Errorf("natsbroker: flush: %w", err))
+		}
+		if err := conn.Drain(); err != nil {
+			conn.Close()
+			errs = append(errs, fmt.Errorf("natsbroker: drain conn: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (b *Broker) Publish(ctx context.Context, msg spi.Message) error {
+	if msg.Topic == "" {
+		return errors.New("natsbroker: message topic is required")
+	}
+	conn, err := b.ensureConn(ctx)
+	if err != nil {
+		return err
+	}
+	nm := &nats.Msg{
+		Subject: msg.Topic,
+		Data:    msg.Payload,
+		Header:  make(nats.Header, len(msg.Headers)+2),
+	}
+	for k, v := range msg.Headers {
+		nm.Header.Set(k, v)
+	}
+	if msg.IdempotencyKey != "" {
+		nm.Header.Set(HeaderIdempotencyKey, msg.IdempotencyKey)
+	}
+	if msg.Key != "" {
+		nm.Header.Set(HeaderMessageKey, msg.Key)
+	}
+	if err := conn.PublishMsg(nm); err != nil {
+		return fmt.Errorf("natsbroker: publish %s: %w", msg.Topic, err)
+	}
+	return nil
+}
+
+func (b *Broker) Subscribe(ctx context.Context, topic string, fn func(ctx context.Context, msg spi.Message) error) error {
+	if topic == "" || fn == nil {
+		return errors.New("natsbroker: topic and handler are required")
+	}
+	conn, err := b.ensureConn(ctx)
+	if err != nil {
+		return err
+	}
+
+	sub, err := conn.Subscribe(topic, func(nm *nats.Msg) {
+		b.wg.Add(1)
+		defer b.wg.Done()
+		b.dispatch(ctx, conn, topic, nm, fn)
+	})
+	if err != nil {
+		return fmt.Errorf("natsbroker: subscribe %s: %w", topic, err)
+	}
+
+	b.mu.Lock()
+	b.subs = append(b.subs, sub)
+	b.mu.Unlock()
+
+	<-ctx.Done()
+	_ = sub.Unsubscribe()
+	return nil
+}
+
+func (b *Broker) dispatch(ctx context.Context, conn connIface, topic string, nm *nats.Msg, fn func(context.Context, spi.Message) error) {
+	msg := fromNATSMsg(topic, nm)
+	if b.cfg.inbox != nil && msg.IdempotencyKey != "" {
+		dup, err := b.cfg.inbox.MarkSeen(ctx, msg.IdempotencyKey)
+		if err != nil {
+			b.handlePoison(ctx, conn, msg, fmt.Errorf("natsbroker: inbox check: %w", err))
+			return
+		}
+		if dup {
+			return
+		}
+	}
+
+	var handlerErr error
+	defer func() {
+		if rec := recover(); rec != nil {
+			b.cfg.logger.ErrorContext(ctx, "nats handler panic",
+				"topic", topic, "idempotency_key", msg.IdempotencyKey, "panic", rec, "stack", string(debug.Stack()))
+			pErr := fmt.Errorf("natsbroker: handler panicked on topic %s", topic)
+			b.handlePoison(ctx, conn, msg, pErr)
+		}
+	}()
+	handlerErr = fn(ctx, msg)
+	if handlerErr != nil {
+		b.handlePoison(ctx, conn, msg, handlerErr)
+	}
+}
+
+func (b *Broker) handlePoison(ctx context.Context, conn connIface, msg spi.Message, cause error) {
+	if b.cfg.dlqTopic != "" && conn != nil {
+		dlqMsg := &nats.Msg{
+			Subject: b.cfg.dlqTopic,
+			Data:    msg.Payload,
+			Header:  make(nats.Header, len(msg.Headers)+3),
+		}
+		for k, v := range msg.Headers {
+			dlqMsg.Header.Set(k, v)
+		}
+		dlqMsg.Header.Set("X-Original-Topic", msg.Topic)
+		if msg.IdempotencyKey != "" {
+			dlqMsg.Header.Set(HeaderIdempotencyKey, msg.IdempotencyKey)
+		}
+		dlqMsg.Header.Set("X-Poison-Error", cause.Error())
+		if err := conn.PublishMsg(dlqMsg); err != nil {
+			b.cfg.logger.ErrorContext(ctx, "nats dlq publish failed", "dlq", b.cfg.dlqTopic, "error", err)
+		}
+	}
+	if b.cfg.onPoison != nil {
+		b.cfg.onPoison(ctx, msg, cause)
+	}
+}
+
+func fromNATSMsg(topic string, nm *nats.Msg) spi.Message {
+	hdrs := make(map[string]string, len(nm.Header))
+	for k := range nm.Header {
+		hdrs[k] = nm.Header.Get(k)
+	}
+	return spi.Message{
+		Topic:          topic,
+		Key:            nm.Header.Get(HeaderMessageKey),
+		IdempotencyKey: nm.Header.Get(HeaderIdempotencyKey),
+		Headers:        hdrs,
+		Payload:        append([]byte(nil), nm.Data...),
+	}
+}
+
+func (b *Broker) ensureConn(_ context.Context) (connIface, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return nil, errors.New("natsbroker: broker closed")
+	}
+	if b.conn != nil {
+		return b.conn, nil
+	}
+	nc, err := nats.Connect(b.cfg.url, b.cfg.natsOpts...)
+	if err != nil {
+		return nil, fmt.Errorf("natsbroker: connect %s: %w", b.cfg.url, err)
+	}
+	b.conn = natsConnAdapter{nc: nc}
+	return b.conn, nil
+}
