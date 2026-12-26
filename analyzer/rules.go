@@ -20,6 +20,7 @@ import (
 const (
 	corePkg  = "github.com/RunningShrimp/ggo/core"
 	httpxPkg = "github.com/RunningShrimp/ggo/core/httpx"
+	spiPkg   = "github.com/RunningShrimp/ggo/core/spi"
 )
 
 var (
@@ -190,16 +191,17 @@ func runGGO001(pass *analysis.Pass) (any, error) {
 	for i, s := range shared {
 		shared[i] = modPrefix(pass, s)
 	}
-	inBiz := curSub == "domain" || strings.HasPrefix(curSub, "domain/") || curSub == "app" || strings.HasPrefix(curSub, "app/")
+	inDomain := curSub == "domain" || strings.HasPrefix(curSub, "domain/")
+	inBiz := inDomain || curSub == "app" || strings.HasPrefix(curSub, "app/")
+	isPref := func(ip, p string) bool { return ip == p || strings.HasPrefix(ip, p+"/") }
 	visitProd(pass, "GGO001", []ast.Node{(*ast.ImportSpec)(nil)}, func(n ast.Node, _ map[int]bool) {
-		ip := strings.Trim(n.(*ast.ImportSpec).Path.Value, `"`)
-		if inBiz && (strings.HasPrefix(ip, "contrib/") || strings.Contains(ip, "/contrib/") || strings.HasSuffix(ip, "/contrib")) {
+		ip, w := strings.Trim(n.(*ast.ImportSpec).Path.Value, `"`), "/"
+		w += ip + "/"
+		if inBiz && strings.Contains(w, "/contrib/") {
 			pass.Reportf(n.Pos(), "business domain/app must not import contrib package %q", ip)
-			return
-		}
-		other, sub, ok := moduleOf(ip, root)
-		if ok && other != curMod && !slices.ContainsFunc(shared, func(p string) bool { return ip == p || strings.HasPrefix(ip, p+"/") }) &&
-			!slices.ContainsFunc(contracts, func(c string) bool { return sub == c || strings.HasPrefix(sub, c+"/") }) {
+		} else if inBiz && (strings.Contains(w, "/adapter/") || strings.Contains(w, "/internal/sdk/") || isPref(ip, httpxPkg) || isPref(ip, "net/http") || isPref(ip, "database/sql") || (inDomain && isPref(ip, spiPkg))) {
+			pass.Reportf(n.Pos(), "business domain/app must not import %q", ip)
+		} else if other, sub, ok := moduleOf(ip, root); ok && other != curMod && !slices.ContainsFunc(shared, func(p string) bool { return isPref(ip, p) }) && !slices.ContainsFunc(contracts, func(c string) bool { return isPref(sub, c) }) {
 			pass.Reportf(n.Pos(), "module %s imports implementation package of module %s (%q); only contract subpackages are allowed", curMod, other, ip)
 		}
 	})
@@ -380,36 +382,32 @@ func runGGO004(pass *analysis.Pass) (any, error) {
 	visitProd(pass, "GGO004", []ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node, _ map[int]bool) {
 		c := n.(*ast.CallExpr)
 		fn, _ := funcObj(pass, c)
-		if !isPkg(fn, corePkg, false) && !isPkg(fn, httpxPkg, false) || !slices.Contains([]string{"Get", "Post", "Put", "Patch", "Delete", "Raw"}, fn.Name()) {
+		if !isPkg(fn, httpxPkg, false) || !slices.Contains([]string{"Get", "Post", "Put", "Patch", "Delete", "Raw"}, fn.Name()) {
 			return
 		}
-		patIdx, optFrom, verb := 1, 3, strings.ToUpper(fn.Name())
-		if sig, _ := fn.Type().(*types.Signature); fn.Name() == "Raw" && (sig == nil || sig.Recv() == nil) {
-			patIdx, optFrom, verb = 2, 4, "ANY"
-		} else if fn.Name() == "Raw" {
+		verb := strings.ToUpper(fn.Name())
+		if fn.Name() == "Raw" {
 			verb = "ANY"
 		}
 		pat := "?"
-		if patIdx < len(c.Args) {
-			pat = strings.Trim(exprText(c.Args[patIdx]), "`\"")
+		if len(c.Args) > 1 {
+			pat = strings.Trim(exprText(c.Args[1]), "`\"")
 		}
 		hasAuth, emptyPerm := false, false
 		chk := func(oc *ast.CallExpr) {
-			ofn, _ := funcObj(pass, oc)
-			if !isPkg(ofn, corePkg, false) && !isPkg(ofn, httpxPkg, false) {
-				return
-			}
-			if ofn.Name() == "Public" || ofn.Name() == "RequireAuth" {
-				hasAuth = true
-			} else if ofn.Name() == "RequirePerm" {
-				nonEmpty := slices.ContainsFunc(oc.Args, func(a ast.Expr) bool {
-					lit, ok := a.(*ast.BasicLit)
-					return !ok || strings.TrimSpace(strings.Trim(lit.Value, "`\"")) != ""
-				})
-				hasAuth, emptyPerm = hasAuth || nonEmpty, emptyPerm || !nonEmpty
+			if ofn, _ := funcObj(pass, oc); isPkg(ofn, httpxPkg, false) {
+				if ofn.Name() == "Public" || ofn.Name() == "RequireAuth" {
+					hasAuth = true
+				} else if ofn.Name() == "RequirePerm" {
+					ok := slices.ContainsFunc(oc.Args, func(a ast.Expr) bool {
+						l, isLit := a.(*ast.BasicLit)
+						return !isLit || strings.TrimSpace(strings.Trim(l.Value, "`\"")) != ""
+					})
+					hasAuth, emptyPerm = hasAuth || ok, emptyPerm || !ok
+				}
 			}
 		}
-		for i := optFrom; i < len(c.Args); i++ {
+		for i := 3; i < len(c.Args); i++ {
 			if a, ok := c.Args[i].(*ast.CallExpr); ok {
 				chk(a)
 			} else if cl, ok := c.Args[i].(*ast.CompositeLit); ok {
@@ -432,7 +430,7 @@ func runGGO005(pass *analysis.Pass) (any, error) {
 	takesCtx := func(ft *ast.FuncType) bool {
 		return ft != nil && ft.Params != nil && slices.ContainsFunc(ft.Params.List, func(pf *ast.Field) bool {
 			t := pass.TypesInfo.TypeOf(pf.Type)
-			return isNamed(t, "context", "Context") || isNamed(t, "net/http", "Request") || isNamed(t, corePkg, "Context") || isNamed(t, httpxPkg, "Context")
+			return isNamed(t, "context", "Context") || isNamed(t, "net/http", "Request") || isNamed(t, httpxPkg, "Context")
 		})
 	}
 	visitProd(pass, "GGO005", []ast.Node{(*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)}, func(n ast.Node, al map[int]bool) {

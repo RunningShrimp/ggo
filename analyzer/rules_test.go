@@ -19,7 +19,7 @@ func testdataDir(t *testing.T) string {
 
 func TestRules(t *testing.T) {
 	ruleFixtures := map[string][]string{
-		"GGO001": {"ggo/internal/modules/order", "ggo/internal/modules/order/domain"},
+		"GGO001": {"ggo/internal/modules/order", "ggo/internal/modules/order/domain", "ggo/internal/modules/order/app"},
 		"GGO002": {"ggo/rules/ggo002"},
 		"GGO003": {"ggo/internal/modules/pay"},
 		"GGO004": {"ggo/rules/ggo004"},
