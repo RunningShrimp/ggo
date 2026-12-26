@@ -281,6 +281,7 @@ type endpoint struct {
 	method, pattern, perm, authScheme string
 	policy                            contract.AuthPolicy
 	verifier                          contract.AuthVerifier
+	raw                               bool
 	status                            int
 	timeout                           time.Duration
 	errorSpecs                        []contract.ErrorSpec
@@ -377,6 +378,7 @@ func registerRaw(r Router, method, pattern string, h http.Handler, opts ...Endpo
 		return
 	}
 	ep := s.newEndpoint(r, method, pattern, nil, 0, opts)
+	ep.raw = true
 	ep.handler = h
 	s.endpoints = append(s.endpoints, ep)
 }
@@ -425,7 +427,7 @@ func (s *Server) build() error {
 		}
 		s.methods[ep.method] = struct{}{}
 		epH := ep.handler
-		if ep.timeout > 0 && ep.status == 0 {
+		if ep.timeout > 0 && ep.raw {
 			d, inner := ep.timeout, epH
 			epH = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				ctx, cancel := context.WithTimeout(req.Context(), d)

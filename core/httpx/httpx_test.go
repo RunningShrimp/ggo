@@ -1129,3 +1129,29 @@ func TestServeHTTPLogsBuildFailureOnce(t *testing.T) {
 		t.Fatalf("expected ServeHTTP to log build failure once, got %d: %s", n, buf.String())
 	}
 }
+
+func TestRawTimeoutWithSuccessStatus(t *testing.T) {
+	s, err := httpx.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hasDeadline bool
+	var remaining time.Duration
+	s.Raw(http.MethodGet, "/raw-timeout", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dl, ok := r.Context().Deadline()
+		hasDeadline = ok
+		if ok {
+			remaining = time.Until(dl)
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}), httpx.Public(), httpx.SuccessStatus(http.StatusAccepted), httpx.Timeout(100*time.Millisecond))
+
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/raw-timeout", nil))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", rec.Code)
+	}
+	if !hasDeadline || remaining <= 0 || remaining > time.Second {
+		t.Fatalf("expected raw route context deadline ~100ms, got hasDeadline=%v remaining=%v", hasDeadline, remaining)
+	}
+}

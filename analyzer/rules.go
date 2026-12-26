@@ -584,14 +584,13 @@ func runGGO009(pass *analysis.Pass) (any, error) {
 	if !slices.ContainsFunc(hotPkgs, func(p string) bool { return pass.Pkg.Path() == p || strings.HasPrefix(pass.Pkg.Path(), p+"/") }) {
 		return nil, nil
 	}
-	// TODO(T1.7): remove legacy root core exemption when legacy core/*.go are deleted.
-	checkUnsafe, reported := pass.Pkg.Path() != corePkg, map[token.Pos]bool{}
+	reported := map[token.Pos]bool{}
 	hotNames := []string{"ServeHTTP", "serve", "dispatch", "dispatchTemplate", "bind", "validate", "validateWithContext", "decodeJSON", "writeSuccess", "writeError", "writeJSONOK", "writeHealth", "handleReadyz", "Handler"}
 	visitProd(pass, "GGO009", []ast.Node{(*ast.SelectorExpr)(nil), (*ast.FuncLit)(nil), (*ast.FuncDecl)(nil)}, func(n ast.Node, al map[int]bool) {
 		switch v := n.(type) {
 		case *ast.SelectorExpr:
-			if o := pass.TypesInfo.ObjectOf(v.Sel); checkUnsafe && o != nil && o.Pkg() != nil && o.Pkg().Path() == "unsafe" && slices.Contains([]string{"Pointer", "Slice", "Add", "String", "SliceData"}, o.Name()) {
-				pass.Reportf(v.Pos(), "unsafe API is not allowed in core subpackages (unsafe.%s)", o.Name())
+			if o := pass.TypesInfo.ObjectOf(v.Sel); o != nil && o.Pkg() != nil && o.Pkg().Path() == "unsafe" && slices.Contains([]string{"Pointer", "Slice", "Add", "String", "SliceData"}, o.Name()) {
+				pass.Reportf(v.Pos(), "unsafe API is not allowed in core packages (unsafe.%s)", o.Name())
 			}
 		case *ast.FuncLit, *ast.FuncDecl:
 			var body *ast.BlockStmt

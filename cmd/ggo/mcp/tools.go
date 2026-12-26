@@ -119,9 +119,12 @@ type treeNode struct {
 	Children []*treeNode `json:"children,omitempty"`
 }
 
-var skipDirs = map[string]bool{
-	".git": true, ".gocache": true, ".gomodcache": true, "testdata": true,
-	"node_modules": true, ".agent-teams": true, ".dsh-memory": true,
+func isSkipDir(name string) bool {
+	switch name {
+	case ".git", ".gocache", ".gomodcache", "testdata", "node_modules", ".agent-teams", ".dsh-memory":
+		return true
+	}
+	return false
 }
 
 // projectMap 输出深度受限、大小标注的项目树 JSON。
@@ -167,7 +170,7 @@ func buildTree(dir, name string, depth int) *treeNode {
 		}
 		full := filepath.Join(dir, e.Name())
 		if e.IsDir() {
-			if skipDirs[e.Name()] {
+			if isSkipDir(e.Name()) {
 				continue
 			}
 			node.Children = append(node.Children, buildTree(full, e.Name(), depth-1))
@@ -203,7 +206,7 @@ func (s *Server) endpointInspect(filter string) (string, error) {
 			return nil
 		}
 		if d.IsDir() {
-			if skipDirs[d.Name()] {
+			if isSkipDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
