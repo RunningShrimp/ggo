@@ -24,7 +24,7 @@ func WithTx(ctx context.Context, db *sql.DB, tx *sql.Tx) context.Context {
 	return context.WithValue(ctx, key{}, entry{db, tx})
 }
 func Executor(ctx context.Context, db *sql.DB) DBTX {
-	if e, _ := ctx.Value(key{}).(entry); e.tx != nil && (db == nil || e.db == nil || e.db == db) {
+	if e, _ := ctx.Value(key{}).(entry); e.tx != nil && db != nil && e.db == db {
 		return e.tx
 	}
 	return db

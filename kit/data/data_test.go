@@ -171,6 +171,42 @@ func TestSQLTXDBTXPrepareContext(t *testing.T) {
 	_ = stmt.Close()
 }
 
+func TestSQLTXExecutorPoolIsolation(t *testing.T) {
+	newStub(t, "iso1")
+	newStub(t, "iso2")
+	db1, err := sql.Open("ggo_mem_v5", "iso1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db1.Close()
+	db2, err := sql.Open("ggo_mem_v5", "iso2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+
+	tx1, err := db1.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx1.Rollback() }()
+
+	ctx := sqltx.WithTx(context.Background(), db1, tx1)
+	if got := sqltx.Executor(ctx, db1); got != tx1 {
+		t.Fatalf("same pool Executor = %T, want tx1", got)
+	}
+	if got := sqltx.Executor(ctx, db2); got != db2 {
+		t.Fatalf("mismatched pool Executor = %T, want db2", got)
+	}
+	if got := sqltx.Executor(ctx, nil); got != (*sql.DB)(nil) {
+		t.Fatalf("nil db Executor = %T (%v), want typed-nil *sql.DB", got, got)
+	}
+	nilPoolCtx := sqltx.WithTx(context.Background(), nil, tx1)
+	if got := sqltx.Executor(nilPoolCtx, nil); got != (*sql.DB)(nil) {
+		t.Fatalf("nil entry pool Executor = %T (%v), want typed-nil *sql.DB", got, got)
+	}
+}
+
 func TestTxManagerSPISavepointAndPanicRollback(t *testing.T) {
 	st := newStub(t, "tx")
 	db, err := sql.Open("ggo_mem_v5", "tx")

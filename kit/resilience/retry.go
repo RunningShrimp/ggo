@@ -76,7 +76,10 @@ func Retry(ctx context.Context, fn func(context.Context, int) error, opts ...Ret
 			return err
 		}
 		err := fn(ctx, attempt)
-		if err == nil || ctx.Err() != nil {
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if attempt == c.maxAttempts || (c.isRetryable != nil && !c.isRetryable(err)) {
@@ -209,6 +212,7 @@ func (rt *outboundRT) RoundTrip(req *http.Request) (*http.Response, error) {
 					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 					_ = resp.Body.Close()
 				}
+				resp = nil
 				return errRetryStatus
 			}
 			err = nil

@@ -16,14 +16,18 @@ import (
 )
 
 type memSource struct {
-	name string
-	init spi.ConfigEvent
-	ch   chan spi.ConfigEvent
+	name     string
+	init     spi.ConfigEvent
+	ch       chan spi.ConfigEvent
+	watchErr error
 }
 
 func (m *memSource) Name() string                                  { return m.name }
 func (m *memSource) Load(context.Context) (spi.ConfigEvent, error) { return m.init, nil }
 func (m *memSource) Watch(context.Context) (<-chan spi.ConfigEvent, error) {
+	if m.watchErr != nil {
+		return nil, m.watchErr
+	}
 	return m.ch, nil
 }
 
@@ -272,4 +276,121 @@ func TestConfigReviewFixesPrecisionRootRedactAndBitWidth(t *testing.T) {
 	if _, err := config.Load[narrow](); err == nil {
 		t.Fatal("expected int8 overflow error for default 200")
 	}
+}
+
+func TestConfigStage1ReviewFixes(t *testing.T) {
+	// 1. Load rejects unsupported format (FormatYAML).
+	type simple struct {
+		MaxItems int `json:"max_items" default:"10"`
+	}
+	yamlSrc := &memSource{
+		name: "yaml",
+		init: spi.ConfigEvent{Data: []byte("max_items: 20"), Format: spi.FormatYAML, Version: "1"},
+	}
+	if _, err := config.Load[simple](config.WithSource(yamlSrc)); err == nil {
+		t.Fatal("expected Load to reject FormatYAML")
+	}
+
+	// 2. Watch returns (nil, err) when src.Watch fails.
+	wantErr := errors.New("watch boom")
+	failSrc := &memSource{
+		name:     "fail-watch",
+		init:     spi.ConfigEvent{Data: []byte(`{"max_items":1}`), Format: spi.FormatJSON, Version: "1"},
+		watchErr: wantErr,
+	}
+	if d, err := config.Watch[simple](context.Background(), failSrc, nil); d != nil || !errors.Is(err, wantErr) {
+		t.Fatalf("Watch on error = (%v, %v), want (nil, %v)", d, err, wantErr)
+	}
+
+	// 3. applyJSON rejects trailing garbage and unknown fields while preserving old Dynamic snapshot.
+	ch := make(chan spi.ConfigEvent, 8)
+	dynSrc := &memSource{
+		name: "dyn",
+		init: spi.ConfigEvent{Data: []byte(`{"max_items":10}`), Format: spi.FormatJSON, Version: "10"},
+		ch:   ch,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var errCount atomic.Int32
+	dyn, err := config.Watch[simple](ctx, dynSrc, func(error) { errCount.Add(1) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Empty version must NOT overwrite version "10".
+	ch <- spi.ConfigEvent{Data: []byte(`{"max_items":99}`), Format: spi.FormatJSON, Version: ""}
+	// Trailing garbage must be rejected.
+	ch <- spi.ConfigEvent{Data: []byte(`{"max_items":98} {"extra":1}`), Format: spi.FormatJSON, Version: "11"}
+	// Unknown field must be rejected.
+	ch <- spi.ConfigEvent{Data: []byte(`{"max_items":97,"typo_field":1}`), Format: spi.FormatJSON, Version: "12"}
+	// Semver ordering: set baseline "1.9.0" then verify "1.10.0" > "1.9.0" and "v1.11.0" > "1.10.0".
+	ch <- spi.ConfigEvent{Data: []byte(`{"max_items":25}`), Format: spi.FormatJSON, Version: "13"}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if dyn.Get().MaxItems == 25 && errCount.Load() == 3 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if dyn.Get().MaxItems != 25 || errCount.Load() != 3 {
+		t.Fatalf("after invalid reloads: MaxItems=%d errCount=%d, want 25 and 3", dyn.Get().MaxItems, errCount.Load())
+	}
+
+	// Semver test on fresh Dynamic starting at "1.9.0".
+	svCh := make(chan spi.ConfigEvent, 4)
+	svSrc := &memSource{
+		name: "semver",
+		init: spi.ConfigEvent{Data: []byte(`{"max_items":9}`), Format: spi.FormatJSON, Version: "1.9.0"},
+		ch:   svCh,
+	}
+	var svErrs atomic.Int32
+	svDyn, err := config.Watch[simple](ctx, svSrc, func(error) { svErrs.Add(1) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	svCh <- spi.ConfigEvent{Data: []byte(`{"max_items":10}`), Format: spi.FormatJSON, Version: "1.10.0"}
+	svCh <- spi.ConfigEvent{Data: []byte(`{"max_items":11}`), Format: spi.FormatJSON, Version: "v1.11.0"}
+	svCh <- spi.ConfigEvent{Data: []byte(`{"max_items":1}`), Format: spi.FormatJSON, Version: "v1.9.9"}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if svDyn.Get().MaxItems == 11 && svErrs.Load() == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if svDyn.Get().MaxItems != 11 || svErrs.Load() != 1 {
+		t.Fatalf("semver watch: MaxItems=%d errs=%d, want 11 and 1", svDyn.Get().MaxItems, svErrs.Load())
+	}
+
+	// 4. d.loop recovers panics in validator and onErr and continues processing.
+	pCh := make(chan spi.ConfigEvent, 4)
+	pSrc := &memSource{
+		name: "panic",
+		init: spi.ConfigEvent{Data: []byte(`{"max_items":1}`), Format: spi.FormatJSON, Version: "1"},
+		ch:   pCh,
+	}
+	var panicErrs atomic.Int32
+	pDyn, err := config.Watch[simple](ctx, pSrc, func(error) {
+		if panicErrs.Add(1) == 1 {
+			panic("onErr boom")
+		}
+	}, config.WithValidator(func(v any) error {
+		if v.(*simple).MaxItems == 2 {
+			panic("validator boom")
+		}
+		return nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pCh <- spi.ConfigEvent{Data: []byte(`{"max_items":2}`), Format: spi.FormatJSON, Version: "2"}
+	pCh <- spi.ConfigEvent{Data: []byte(`{"max_items":3}`), Format: spi.FormatJSON, Version: "3"}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if pDyn.Get().MaxItems == 3 && panicErrs.Load() == 1 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("panic recovery: MaxItems=%d panicErrs=%d, want 3 and 1", pDyn.Get().MaxItems, panicErrs.Load())
 }

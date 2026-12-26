@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,6 +86,9 @@ func Load[T any](opts ...Option) (*T, error) {
 		ev, err := l.src.Load(context.Background())
 		if err != nil {
 			return nil, fmt.Errorf("config: source %s: %w", l.src.Name(), err)
+		}
+		if ev.Format != spi.FormatUnknown && ev.Format != spi.FormatJSON {
+			return nil, fmt.Errorf("config: unsupported format %d", ev.Format)
 		}
 		data = ev.Data
 	}
@@ -198,8 +203,11 @@ func Watch[T any](ctx context.Context, src spi.ConfigSource, onErr func(error), 
 	d := &Dynamic[T]{version: ev.Version}
 	d.cur.Store(initCfg)
 	ch, err := src.Watch(ctx)
-	if err != nil || ch == nil {
-		return d, err
+	if err != nil {
+		return nil, err
+	}
+	if ch == nil {
+		return d, nil
 	}
 	go d.loop(ctx, ch, l, onErr)
 	return d, nil
@@ -214,36 +222,70 @@ func (d *Dynamic[T]) loop(ctx context.Context, ch <-chan spi.ConfigEvent, l *loa
 			if !ok {
 				return
 			}
-			d.mu.Lock()
-			var uerr error
-			if !versionNewer(ev.Version, d.version) {
-				uerr = fmt.Errorf("config: out-of-order version %q", ev.Version)
-			} else if ev.Format != spi.FormatUnknown && ev.Format != spi.FormatJSON {
-				uerr = fmt.Errorf("config: unsupported format %d", ev.Format)
-			} else if next, e := build[T](l, ev.Data); e != nil {
-				uerr = e
-			} else {
-				d.version = ev.Version
-				d.cur.Store(next)
-			}
-			d.mu.Unlock()
-			if uerr != nil && onErr != nil {
-				onErr(uerr)
-			}
+			d.handle(ev, l, onErr)
 		}
 	}
 }
 
+func (d *Dynamic[T]) handle(ev spi.ConfigEvent, l *loader, onErr func(error)) {
+	var uerr error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				uerr = fmt.Errorf("config: reload panic: %v", r)
+				slog.Error("config: reload panic", "panic", r)
+			}
+		}()
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if !versionNewer(ev.Version, d.version) {
+			uerr = fmt.Errorf("config: out-of-order version %q", ev.Version)
+		} else if ev.Format != spi.FormatUnknown && ev.Format != spi.FormatJSON {
+			uerr = fmt.Errorf("config: unsupported format %d", ev.Format)
+		} else if next, err := build[T](l, ev.Data); err != nil {
+			uerr = err
+		} else {
+			d.version = ev.Version
+			d.cur.Store(next)
+		}
+	}()
+	if uerr != nil && onErr != nil {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("config: onErr panic", "panic", r)
+			}
+		}()
+		onErr(uerr)
+	}
+}
+
 func versionNewer(next, cur string) bool {
-	if next == "" || cur == "" {
+	if cur == "" {
 		return true
 	}
-	ni, en := strconv.ParseInt(next, 10, 64)
-	ci, ec := strconv.ParseInt(cur, 10, 64)
-	if en == nil && ec == nil {
-		return ni > ci
+	if next == "" {
+		return false
+	}
+	if a, b := parseVer(next), parseVer(cur); a != nil && b != nil {
+		return slices.Compare(a, b) > 0
 	}
 	return next > cur
+}
+
+func parseVer(s string) []uint64 {
+	parts := strings.Split(strings.TrimPrefix(s, "v"), ".")
+	out := make([]uint64, len(parts))
+	for i, p := range parts {
+		n, err := strconv.ParseUint(p, 10, 64)
+		if err != nil {
+			return nil
+		}
+		out[i] = n
+	}
+	for len(out) > 1 && out[len(out)-1] == 0 {
+		out = out[:len(out)-1]
+	}
+	return out
 }
 
 type visitKey struct {
@@ -359,12 +401,20 @@ func applyJSON(v reflect.Value, data []byte) error {
 	if err := dec.Decode(&tree); err != nil {
 		return fmt.Errorf("config: parse json: %w", err)
 	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		if err == nil {
+			return errors.New("config: trailing json data")
+		}
+		return fmt.Errorf("config: trailing json data: %w", err)
+	}
 	fixDurations(v, tree)
 	b, err := json.Marshal(tree)
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(b, v.Addr().Interface())
+	d2 := json.NewDecoder(bytes.NewReader(b))
+	d2.DisallowUnknownFields()
+	return d2.Decode(v.Addr().Interface())
 }
 
 func fixDurations(v reflect.Value, node map[string]any) {

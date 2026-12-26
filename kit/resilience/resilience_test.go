@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -324,5 +325,57 @@ func TestLocalLimiterEvictionScanAndClientIPHardening(t *testing.T) {
 	r2.Header.Set("X-Forwarded-For", "203.0.113.5, not-an-ip, 10.0.0.2")
 	if got := resilience.ClientIP(r2, []*net.IPNet{cidr}); got != "10.0.0.1" {
 		t.Fatalf("malformed XFF should fail closed to peer, got %q", got)
+	}
+}
+
+type rtFunc func(*http.Request) (*http.Response, error)
+
+func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestRetryReturnsNilWhenContextExpiresDuringWinningCall(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	err := resilience.Retry(ctx, func(context.Context, int) error {
+		cancel()
+		return nil
+	}, resilience.WithIdempotent(true), resilience.WithMaxAttempts(2))
+	if err != nil {
+		t.Fatalf("expected nil when fn succeeded right as ctx canceled, got %v", err)
+	}
+}
+
+func TestOutboundRoundTripClearsClosedResponseBeforeNextAttemptError(t *testing.T) {
+	var hits atomic.Int32
+	base := rtFunc(func(r *http.Request) (*http.Response, error) {
+		if hits.Add(1) == 1 {
+			return &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Body:       io.NopCloser(strings.NewReader("retry me")),
+				Header:     make(http.Header),
+				Request:    r,
+			}, nil
+		}
+		t.Fatal("unexpected second roundtrip after GetBody failure")
+		return nil, nil
+	})
+	rt, err := resilience.OutboundRoundTripper(base,
+		resilience.WithOutboundRetry(
+			resilience.WithIdempotent(true),
+			resilience.WithMaxAttempts(2),
+			resilience.WithBaseDelay(0),
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	getBodyErr := errors.New("rewind failed")
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPut, "http://example.com", io.NopCloser(strings.NewReader("payload")))
+	req.GetBody = func() (io.ReadCloser, error) { return nil, getBodyErr }
+
+	resp, err := rt.RoundTrip(req)
+	if !errors.Is(err, getBodyErr) {
+		t.Fatalf("err = %v, want %v", err, getBodyErr)
+	}
+	if resp != nil {
+		t.Fatalf("expected nil resp when retry attempt fails after closing prior 503 body, got %#v", resp)
 	}
 }
