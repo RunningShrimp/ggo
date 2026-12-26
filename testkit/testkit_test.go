@@ -238,6 +238,17 @@ func TestDecodeExplicitEnvelopeMode(t *testing.T) {
 	if !probe.fatalCalled || !probe.helperCalled {
 		t.Fatalf("expected Fatal + Helper on missing envelope field, got %+v", probe)
 	}
+
+	// Trailing garbage and concatenated JSON values must fail cleanly.
+	for _, raw := range []string{`{"id":1} junk`, `{"id":1}{"id":2}`} {
+		p := &fakeTB{}
+		ra := &ResponseAssertion{a: p, body: []byte(raw)}
+		var out map[string]any
+		ra.Decode(&out)
+		if !p.fatalCalled {
+			t.Errorf("Decode(%q) should fail on trailing data", raw)
+		}
+	}
 }
 
 func TestLookupPathOverflowAndEmptySegment(t *testing.T) {
