@@ -6,9 +6,29 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/httpx"
+	"github.com/RunningShrimp/ggo/kit/jobs"
 	"github.com/RunningShrimp/ggo/testkit"
 )
+
+func startTestPool(t *testing.T, p *jobs.Pool) {
+	t.Helper()
+	if _, err := p.Bind(context.Background()); err != nil {
+		t.Fatalf("bind pool %s: %v", p.Name(), err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = p.Serve(context.Background())
+	}()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = p.Drain(ctx)
+		<-done
+	})
+}
 
 // newRuoYiApp 组装一个内存外的临时 SQLite 全链路 TestApp（登录→JWT→鉴权→CRUD→健康）。
 func newRuoYiApp(t *testing.T) *testkit.TestApp {
@@ -17,21 +37,21 @@ func newRuoYiApp(t *testing.T) *testkit.TestApp {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	t.Cleanup(func() { _ = bundle.Stop.OnStop(context.Background()) })
-	queue, err := newOperLogQueue(bundle.DB)
+	t.Cleanup(func() { _ = bundle.OnStop(context.Background()) })
+	queue, err := newOperLogQueue(bundle.SQL())
 	if err != nil {
 		t.Fatalf("operlog queue: %v", err)
 	}
-	loginLogQ, err := newLoginLogQueue(bundle.DB)
+	loginLogQ, err := newLoginLogQueue(bundle.SQL())
 	if err != nil {
 		t.Fatalf("loginlog queue: %v", err)
 	}
-	store, err := NewStore(WithDB(bundle.DB), WithLogs(queue))
+	store, err := NewStore(WithDB(bundle.SQL()), WithLogs(queue))
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
 	authSvc, err := NewAuthService(
-		WithAuthDB(bundle.DB),
+		WithAuthDB(bundle.SQL()),
 		WithSecret([]byte("ruoyi-test-secret-32-bytes-long!")),
 		WithIssuer("ruoyi-ggo"),
 		WithAudience("ruoyi-web"),
@@ -45,12 +65,21 @@ func newRuoYiApp(t *testing.T) *testkit.TestApp {
 	if err != nil {
 		t.Fatalf("verifier: %v", err)
 	}
+	dbComp := dbHealthModule{name: "sqlite", hc: bundle, stop: bundle}
+	hr, err := host.NewHealthRunner(host.WithHealthComponents(dbComp))
+	if err != nil {
+		t.Fatalf("health runner: %v", err)
+	}
+	startTestPool(t, queue.pool)
+	startTestPool(t, loginLogQ.pool)
 	return testkit.NewAppWithOptions(t,
-		core.WithResponseEnvelope(false),
-		core.WithAuthVerifier(verifier),
-		core.WithStrictAuth(true),
-		core.WithErrorMapper(errorMapper),
-		core.WithModules(store.module(authSvc), dbHealthModule{name: "sqlite", hc: bundle.Health, stop: bundle.Stop}, queue.worker, loginLogQ.worker),
+		func(s *httpx.Server) {
+			store.registerRoutes(s, authSvc)
+			registerReadyz(s, hr)
+		},
+		httpx.WithAuthVerifier(verifier),
+		httpx.WithErrorMapper(errorMapper),
+		httpx.WithMiddleware(requestMetaMiddleware),
 	)
 }
 
@@ -145,7 +174,7 @@ func TestDeptTree(t *testing.T) {
 	token := login(t, ta, "admin", "admin123")
 	var list []DeptR
 	ta.Get("/system/dept/list").Header("Authorization", "Bearer "+token).Do().
-		AssertStatus(200).Decode(&list)
+		AssertStatus(200).DecodeEnvelope("data", &list)
 	if len(list) == 0 {
 		t.Fatalf("dept list: %+v", list)
 	}
@@ -158,9 +187,9 @@ func TestDeptTree(t *testing.T) {
 func TestDictData(t *testing.T) {
 	ta := newRuoYiApp(t)
 	token := login(t, ta, "admin", "admin123")
-	var list []DictDataR // testkit.Decode 自动解包 {code,msg,data} 的 data
+	var list []DictDataR
 	ta.Get("/system/dict/data/type/sys_user_sex").Header("Authorization", "Bearer "+token).Do().
-		AssertStatus(200).Decode(&list)
+		AssertStatus(200).DecodeEnvelope("data", &list)
 	if len(list) == 0 {
 		t.Fatalf("dict data rows empty")
 	}

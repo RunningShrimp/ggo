@@ -3,18 +3,19 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
 
-	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/testkit"
 )
 
 func newOrderApp(t *testing.T) *testkit.TestApp {
 	t.Helper()
 	repo := NewOrderRepo()
-	return testkit.NewApp(t, NewOrderModule(NewOrderService(repo)))
+	return testkit.NewApp(t, NewOrderModule(NewOrderService(repo)).Routes)
 }
 
 // --- 权限边界（GGO004：每个端点都有显式 auth policy） ---
@@ -130,8 +131,8 @@ func TestListOrdersFilter(t *testing.T) {
 		t.Fatalf("paid filter: got %+v want exactly ord-000001", paid.Items)
 	}
 
-	// 非法过滤值 → 400（oneof 校验）。
-	ta.Get("/v1/orders?status=bogus").AsUser("alice").Do().AssertStatus(400)
+	// 非法过滤值 → 422（oneof 校验）。
+	ta.Get("/v1/orders?status=bogus").AsUser("alice").Do().AssertStatus(422)
 
 	// 默认 all：3 单。
 	var all ListOrdersResp
@@ -146,10 +147,10 @@ func TestCreateOrderValidation(t *testing.T) {
 	ta := newOrderApp(t)
 	// quantity=0 违反 required（JSON required = 零值裁决）。
 	ta.Post("/v1/orders").AsUser("alice", "order:create").
-		JSON(map[string]any{"sku": "sku-pen", "quantity": 0}).Do().AssertStatus(400)
+		JSON(map[string]any{"sku": "sku-pen", "quantity": 0}).Do().AssertStatus(422)
 	// quantity 超上限。
 	ta.Post("/v1/orders").AsUser("alice", "order:create").
-		JSON(map[string]any{"sku": "sku-pen", "quantity": 1001}).Do().AssertStatus(400)
+		JSON(map[string]any{"sku": "sku-pen", "quantity": 1001}).Do().AssertStatus(422)
 	// 未知 SKU → 业务 400。
 	ta.Post("/v1/orders").AsUser("alice", "order:create").
 		JSON(map[string]any{"sku": "sku-ufo", "quantity": 1}).Do().
@@ -190,6 +191,7 @@ func TestConcurrentCreateAndPay(t *testing.T) {
 			resp := ta.Post("/v1/orders").
 				Header("X-GGo-Test-Subject", fmt.Sprintf("user-%d", n)).
 				Header("X-GGo-Test-Perms", "order:create").
+				Header("Content-Type", "application/json").
 				Raw([]byte(body)).Do()
 			resp.AssertStatus(201)
 			var out CreateOrderResp // Decode 自动解包信封 data 字段
@@ -218,7 +220,7 @@ func TestConcurrentCreateAndPay(t *testing.T) {
 func TestServiceStateTransitionUnit(t *testing.T) {
 	repo := NewOrderRepo()
 	svc := NewOrderService(repo)
-	p := core.Principal{Subject: "alice"}
+	p := contract.Principal{Subject: "alice"}
 
 	resp, err := svc.Create(p, &CreateOrderReq{SKU: "sku-pen", Quantity: 3})
 	if err != nil {
@@ -231,9 +233,10 @@ func TestServiceStateTransitionUnit(t *testing.T) {
 	if _, err := svc.Pay(p, &OrderActionReq{ID: resp.ID}); err != nil {
 		t.Fatalf("pay: %v", err)
 	}
+	var ce *contract.Error
 	if _, err := svc.Cancel(p, &OrderActionReq{ID: resp.ID}); err == nil {
 		t.Fatal("cancel after pay must fail")
-	} else if e, ok := core.AsError(err); !ok || e.Code != CodeOrderState {
+	} else if !errors.As(err, &ce) || ce.Code() != CodeOrderState {
 		t.Fatalf("want %s, got %v", CodeOrderState, err)
 	}
 

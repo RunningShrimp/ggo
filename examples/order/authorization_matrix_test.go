@@ -13,7 +13,7 @@ import (
 func matrixApp(t *testing.T) (*OrderRepo, *testkit.TestApp) {
 	t.Helper()
 	repo := NewOrderRepo()
-	ta := testkit.NewApp(t, NewOrderModule(NewOrderService(repo)))
+	ta := testkit.NewApp(t, NewOrderModule(NewOrderService(repo)).Routes)
 	ta.Post("/v1/orders").AsUser("alice", "order:create").
 		JSON(map[string]any{"sku": "sku-book", "quantity": 1}).
 		Do().AssertStatus(201)

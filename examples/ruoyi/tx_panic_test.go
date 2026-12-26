@@ -16,12 +16,13 @@ func TestTxPanicRollback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	t.Cleanup(func() { _ = bundle.Stop.OnStop(context.Background()) })
-	if _, err := bundle.DB.ExecContext(context.Background(),
+	t.Cleanup(func() { _ = bundle.OnStop(context.Background()) })
+	db := bundle.SQL()
+	if _, err := db.ExecContext(context.Background(),
 		"CREATE TABLE IF NOT EXISTS tx_probe (id INTEGER PRIMARY KEY, v TEXT)"); err != nil {
 		t.Fatalf("create table: %v", err)
 	}
-	tm, err := data.NewTxManager(data.WithDB(bundle.DB))
+	tm, err := data.NewTxManager(data.WithDB(db))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +30,7 @@ func TestTxPanicRollback(t *testing.T) {
 
 	// 对照：正常提交一行，证明同一插入语句在该驱动上生效。
 	if err := tm.WithinTx(ctx, func(ctx context.Context) error {
-		_, err := sqltx.Executor(ctx, bundle.DB).ExecContext(ctx, "INSERT INTO tx_probe (v) VALUES ('committed')")
+		_, err := sqltx.Executor(ctx, db).ExecContext(ctx, "INSERT INTO tx_probe (v) VALUES ('committed')")
 		return err
 	}); err != nil {
 		t.Fatalf("control commit: %v", err)
@@ -39,7 +40,7 @@ func TestTxPanicRollback(t *testing.T) {
 	got := func() (r any) {
 		defer func() { r = recover() }()
 		_ = tm.WithinTx(ctx, func(ctx context.Context) error {
-			if _, err := sqltx.Executor(ctx, bundle.DB).ExecContext(ctx, "INSERT INTO tx_probe (v) VALUES ('leaked')"); err != nil {
+			if _, err := sqltx.Executor(ctx, db).ExecContext(ctx, "INSERT INTO tx_probe (v) VALUES ('leaked')"); err != nil {
 				return err
 			}
 			panic("tx-boom")
@@ -51,16 +52,16 @@ func TestTxPanicRollback(t *testing.T) {
 	}
 
 	// 取消前连接归还（事务创建者清理，不依赖 ctx cancel）。
-	if n := bundle.DB.Stats().InUse; n != 0 {
+	if n := db.Stats().InUse; n != 0 {
 		t.Fatalf("before cancel: InUse=%d", n)
 	}
 
 	// 事务外真实行数读回：panic 事务零残留，对照提交恰一行。
 	var leaked, committed int64
-	if err := bundle.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM tx_probe WHERE v='leaked'").Scan(&leaked); err != nil {
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM tx_probe WHERE v='leaked'").Scan(&leaked); err != nil {
 		t.Fatalf("count leaked: %v", err)
 	}
-	if err := bundle.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM tx_probe WHERE v='committed'").Scan(&committed); err != nil {
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM tx_probe WHERE v='committed'").Scan(&committed); err != nil {
 		t.Fatalf("count committed: %v", err)
 	}
 	if leaked != 0 || committed != 1 {

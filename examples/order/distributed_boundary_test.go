@@ -31,7 +31,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/core/contract"
+	"github.com/RunningShrimp/ggo/core/httpx"
 	"github.com/RunningShrimp/ggo/kit/jobs"
 	"github.com/RunningShrimp/ggo/testkit"
 )
@@ -59,7 +60,7 @@ func (q *quoteOutbound) call(ctx context.Context) (*quoteResponse, error) {
 		return &quoteResponse{PriceCents: 990}, nil
 	case <-ctx.Done():
 		q.cancelled.Store(true)
-		return nil, core.NewError(core.KindUnavailable, "QUOTE_UPSTREAM_CANCELLED",
+		return nil, contract.NewError(contract.KindUnavailable, "QUOTE_UPSTREAM_CANCELLED",
 			"quote upstream call cancelled by deadline")
 	}
 }
@@ -76,19 +77,21 @@ type quoteBridge struct {
 	ob *quoteOutbound
 }
 
-func (m *quoteBridge) Name() string { return "quote-bridge" }
-
-func (m *quoteBridge) Routes(r *core.Router) {
-	core.Post(r, "/v1/quotes", m.quote, core.RequirePerm("quote:read"))
+func (m *quoteBridge) Routes(s *httpx.Server) {
+	httpx.Post(s, "/v1/quotes", m.quote, httpx.RequirePerm("quote:read"))
 }
 
-func (m *quoteBridge) quote(c *core.Context, req *quoteRequest) (*quoteResponse, error) {
-	return m.ob.call(c.Context())
+func (m *quoteBridge) quote(ctx context.Context, _ quoteRequest) (quoteResponse, error) {
+	resp, err := m.ob.call(ctx)
+	if err != nil {
+		return quoteResponse{}, err
+	}
+	return *resp, nil
 }
 
 // deadlineInjector 给每个请求的 context 注入统一截止时间，模拟网关侧的调用预算；
-// 业务代码经 core.Context 取到该截止时间并传递给外呼。
-func deadlineInjector(defaultMs int64) core.Middleware {
+// 业务代码经 ctx 取到该截止时间并传递给外呼。
+func deadlineInjector(defaultMs int64) httpx.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx, cancel := context.WithTimeout(r.Context(), time.Duration(defaultMs)*time.Millisecond)
@@ -101,8 +104,8 @@ func deadlineInjector(defaultMs int64) core.Middleware {
 func quoteBridgeApp(t *testing.T, deadlineMs int64, ob *quoteOutbound) *testkit.TestApp {
 	t.Helper()
 	return testkit.NewAppWithOptions(t,
-		core.WithModules(&quoteBridge{ob: ob}),
-		core.WithMiddleware(deadlineInjector(deadlineMs)),
+		(&quoteBridge{ob: ob}).Routes,
+		httpx.WithMiddleware(deadlineInjector(deadlineMs)),
 	)
 }
 
@@ -245,9 +248,9 @@ func TestDuplicateDeliveryAppliedOnce(t *testing.T) {
 // 不得把 Worker 的重复执行当作可靠投递的证据。
 func TestWorkerIdempotencyKeyIsQueueOnly(t *testing.T) {
 	ctx := context.Background()
-	w, err := jobs.NewWorker(jobs.WithConcurrency(1), jobs.WithQueueSize(16))
+	w, err := jobs.NewPool(jobs.WithConcurrency(1), jobs.WithQueueSize(16))
 	if err != nil {
-		t.Fatalf("new worker: %v", err)
+		t.Fatalf("new pool: %v", err)
 	}
 	var executed atomic.Int32
 	if err := w.Register("dedup-probe", func(ctx context.Context, job jobs.Job) error {
@@ -256,12 +259,20 @@ func TestWorkerIdempotencyKeyIsQueueOnly(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("register handler: %v", err)
 	}
-	if err := w.OnStart(ctx); err != nil {
-		t.Fatalf("start worker: %v", err)
+	if _, err := w.Bind(ctx); err != nil {
+		t.Fatalf("bind pool: %v", err)
 	}
-	defer func() { _ = w.OnStop(context.Background()) }()
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		_ = w.Serve(ctx)
+	}()
+	defer func() {
+		_ = w.Drain(context.Background())
+		<-serveDone
+	}()
 
-	job := jobs.Job{Type: "dedup-probe", IdempotencyKey: "evt-1"}
+	job := jobs.Job{Type: "dedup-probe", Payload: []byte("evt-1")}
 	if err := w.Enqueue(ctx, job); err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}

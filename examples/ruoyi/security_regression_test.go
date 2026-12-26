@@ -8,7 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/httpx"
 	"github.com/RunningShrimp/ggo/testkit"
 )
 
@@ -19,21 +20,21 @@ func newRuoYiAppWithOperLog(t *testing.T) (*testkit.TestApp, *sql.DB, *operLogQu
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	t.Cleanup(func() { _ = bundle.Stop.OnStop(context.Background()) })
-	queue, err := newOperLogQueue(bundle.DB)
+	t.Cleanup(func() { _ = bundle.OnStop(context.Background()) })
+	queue, err := newOperLogQueue(bundle.SQL())
 	if err != nil {
 		t.Fatalf("operlog queue: %v", err)
 	}
-	loginLogQ, err := newLoginLogQueue(bundle.DB)
+	loginLogQ, err := newLoginLogQueue(bundle.SQL())
 	if err != nil {
 		t.Fatalf("loginlog queue: %v", err)
 	}
-	store, err := NewStore(WithDB(bundle.DB), WithLogs(queue))
+	store, err := NewStore(WithDB(bundle.SQL()), WithLogs(queue))
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
 	authSvc, err := NewAuthService(
-		WithAuthDB(bundle.DB),
+		WithAuthDB(bundle.SQL()),
 		WithSecret([]byte("ruoyi-test-secret-32-bytes-long!")),
 		WithIssuer("ruoyi-ggo"),
 		WithAudience("ruoyi-web"),
@@ -47,20 +48,24 @@ func newRuoYiAppWithOperLog(t *testing.T) (*testkit.TestApp, *sql.DB, *operLogQu
 	if err != nil {
 		t.Fatalf("verifier: %v", err)
 	}
+	dbComp := dbHealthModule{name: "sqlite", hc: bundle, stop: bundle}
+	hr, err := host.NewHealthRunner(host.WithHealthComponents(dbComp))
+	if err != nil {
+		t.Fatalf("health runner: %v", err)
+	}
+	startTestPool(t, queue.pool)
+	startTestPool(t, loginLogQ.pool)
 	ta := testkit.NewAppWithOptions(t,
-		core.WithResponseEnvelope(false),
-		core.WithAuthVerifier(verifier),
-		core.WithStrictAuth(true),
-		core.WithErrorMapper(errorMapper),
-		core.WithModules(
-			store.module(authSvc),
-			dbHealthModule{name: "sqlite", hc: bundle.Health, stop: bundle.Stop},
-			queue.worker,
-			loginLogQ.worker,
-		),
-		core.WithMiddleware(operLogMiddleware(queue)),
+		func(s *httpx.Server) {
+			store.registerRoutes(s, authSvc)
+			registerReadyz(s, hr)
+		},
+		httpx.WithAuthVerifier(verifier),
+		httpx.WithErrorMapper(errorMapper),
+		httpx.WithMiddleware(requestMetaMiddleware, operLogMiddleware(queue)),
+		httpx.WithPostAuthMiddleware(operLogPrincipalMiddleware),
 	)
-	return ta, bundle.DB, queue
+	return ta, bundle.SQL(), queue
 }
 
 // TestAuthRoleRequiresPermissionAndProtectsAdmin 验证权限收口与超级管理员保护。

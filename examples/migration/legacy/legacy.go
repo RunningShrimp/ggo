@@ -92,12 +92,13 @@ func (s *Store) Status(id string) string {
 
 // 与 gGo 侧冻结一致的业务错误码。
 const (
-	codeNotFound        = "ORDER_NOT_FOUND"
-	codeNotOwned        = "ORDER_NOT_OWNED"
-	codeInvalidState    = "ORDER_STATE_INVALID"
-	codeInvalidArgument = "INVALID_ARGUMENT"
-	codeUnauth          = "UNAUTHENTICATED"
-	codeForbidden       = "FORBIDDEN"
+	codeNotFound         = "ORDER_NOT_FOUND"
+	codeNotOwned         = "ORDER_NOT_OWNED"
+	codeInvalidState     = "ORDER_STATE_INVALID"
+	codeValidationFailed = "VALIDATION_FAILED"
+	codeInvalidArgument  = "INVALID_ARGUMENT"
+	codeUnauth           = "UNAUTHENTICATED"
+	codeForbidden        = "FORBIDDEN"
 )
 
 // 鉴权头：与 testkit 注入的 gGo 侧头同名同语义（perms 逗号分隔）。
@@ -127,8 +128,8 @@ func Handler(store *Store) http.Handler {
 			return
 		}
 		if body.SKU == "" || body.Quantity < 1 {
-			// 与 gGo 校验层冻结一致：业务码 INVALID_ARGUMENT。
-			writeError(w, http.StatusBadRequest, codeInvalidArgument, "request validation failed")
+			// 与 v0.5 httpx 校验层冻结一致：422 VALIDATION_FAILED。
+			writeError(w, http.StatusUnprocessableEntity, codeValidationFailed, "request validation failed")
 			return
 		}
 		o := store.Create(id.subject, body.SKU, body.Quantity)

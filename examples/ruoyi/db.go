@@ -22,13 +22,14 @@ import (
 var schemaSQL string
 
 // openDB 打开有界 SQLite 连接池并执行种子 schema（幂等：IF NOT EXISTS/INSERT OR IGNORE）。
-func openDB(path string) (*data.DBBundle, error) {
+func openDB(path string) (*data.DB, error) {
 	// 连接池>1 + 异步日志 worker 并发写：SQLite 默认回滚日志下读会撞 SQLITE_BUSY。
 	// WAL 让读写不互斥，busy_timeout 让写-写冲突等待重试而非立刻失败。
 	if !strings.Contains(path, "?") {
 		path = "file:" + path + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)"
 	}
 	bundle, err := data.NewDB(
+		context.Background(),
 		data.WithDriver("sqlite"),
 		data.WithDSN(path),
 		data.WithMaxOpenConns(8),
@@ -39,7 +40,8 @@ func openDB(path string) (*data.DBBundle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: open db: %w", err)
 	}
-	if _, err := bundle.DB.ExecContext(context.Background(), schemaSQL); err != nil {
+	if _, err := bundle.SQL().ExecContext(context.Background(), schemaSQL); err != nil {
+		_ = bundle.OnStop(context.Background())
 		return nil, fmt.Errorf("ruoyi: apply schema: %w", err)
 	}
 	return bundle, nil

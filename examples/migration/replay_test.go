@@ -78,8 +78,8 @@ func TestReplay(t *testing.T) {
 				switch side {
 				case "ggo":
 					st := migration.NewOrderStore()
-					app := testkit.NewApp(t, migration.NewModule(st))
-					h, eff = app.App.Handler(), st
+					app := testkit.NewApp(t, migration.NewModule(st).Routes)
+					h, eff = app.Server, st
 				case "legacy":
 					st := legacy.NewStore()
 					h, eff = legacy.Handler(st), st
@@ -95,6 +95,9 @@ func TestReplay(t *testing.T) {
 						_ = json.NewEncoder(&body).Encode(step.Body)
 					}
 					req := httptest.NewRequest(step.Method, path, &body)
+					if step.Body != nil {
+						req.Header.Set("Content-Type", "application/json")
+					}
 					if step.Subject != "" {
 						req.Header.Set("X-GGo-Test-Subject", step.Subject)
 					}

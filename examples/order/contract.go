@@ -26,14 +26,14 @@ type CreateOrderReq struct {
 type CreateOrderResp OrderView
 
 type GetOrderReq struct {
-	ID string `bind:"path:id" validate:"required"`
+	ID string `path:"id" validate:"required"`
 }
 
 type GetOrderResp OrderView
 
 type ListOrdersReq struct {
 	// 可选过滤：不传绑定 default，传了必须合法（oneof 在非零值上裁决）。
-	Status string `bind:"query:status,default=all" validate:"oneof=all|pending|paid|cancelled"`
+	Status string `query:"status" default:"all" validate:"oneof=all|pending|paid|cancelled"`
 }
 
 type ListOrdersResp struct {

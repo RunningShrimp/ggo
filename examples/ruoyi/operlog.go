@@ -3,35 +3,71 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"strings"
 
-	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/core/contract"
+	"github.com/RunningShrimp/ggo/core/httpx"
 	"github.com/RunningShrimp/ggo/kit/jobs"
 )
 
-// businessTypeMap 把 HTTP 方法映射为 RuoYi 操作类别（1新增 2修改 3删除）。
-var businessTypeMap = map[string]int64{
-	http.MethodPost:   1,
-	http.MethodPut:    2,
-	http.MethodPatch:  2,
-	http.MethodDelete: 3,
+// businessTypeFor 把 HTTP 方法映射为 RuoYi 操作类别（1新增 2修改 3删除）。
+func businessTypeFor(method string) (int64, bool) {
+	switch method {
+	case http.MethodPost:
+		return 1, true
+	case http.MethodPut, http.MethodPatch:
+		return 2, true
+	case http.MethodDelete:
+		return 3, true
+	default:
+		return 0, false
+	}
 }
 
-// operLogQueue 基于 kit/jobs Worker 的异步日志队列（背压有界，停机排空）。
+// operActor holds the verified principal name populated post-auth for pre-auth operlog recording.
+type operActor struct{ name string }
+
+type operActorKey struct{}
+
+// reqMeta captures request metadata (client IP, User-Agent) for typed handlers.
+type reqMeta struct {
+	remoteAddr string
+	userAgent  string
+}
+
+type reqMetaKey struct{}
+
+func reqMetaFromContext(ctx context.Context) reqMeta {
+	m, _ := ctx.Value(reqMetaKey{}).(reqMeta)
+	return m
+}
+
+func requestMetaMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), reqMetaKey{}, reqMeta{
+			remoteAddr: r.RemoteAddr,
+			userAgent:  r.UserAgent(),
+		})
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// operLogQueue 基于 kit/jobs Pool 的异步日志队列（背压有界，停机排空）。
 type operLogQueue struct {
-	worker *jobs.Worker
-	db     *sql.DB
+	pool *jobs.Pool
+	db   *sql.DB
 }
 
-// newOperLogQueue 构造 Worker 并注册落库 handler。
+// newOperLogQueue 构造 Pool 并注册落库 handler。
 func newOperLogQueue(db *sql.DB) (*operLogQueue, error) {
-	w, err := jobs.NewWorker(jobs.WithConcurrency(2), jobs.WithQueueSize(256))
+	p, err := jobs.NewPool(jobs.WithName("jobs.operlog"), jobs.WithConcurrency(2), jobs.WithQueueSize(256))
 	if err != nil {
 		return nil, err
 	}
-	q := &operLogQueue{worker: w, db: db}
-	if err := w.Register("operlog", q.writeOne); err != nil {
+	q := &operLogQueue{pool: p, db: db}
+	if err := p.Register("operlog", q.writeOne); err != nil {
 		return nil, err
 	}
 	return q, nil
@@ -39,13 +75,17 @@ func newOperLogQueue(db *sql.DB) (*operLogQueue, error) {
 
 // EnqueueOperLog 投递一条操作日志（写入失败不影响主链路）。
 func (q *operLogQueue) EnqueueOperLog(ctx context.Context, e OperLogR) {
-	_ = q.worker.Enqueue(ctx, jobs.Job{Type: "operlog", Payload: e})
+	raw, err := json.Marshal(e)
+	if err != nil {
+		return
+	}
+	_ = q.pool.Enqueue(ctx, jobs.Job{Type: "operlog", Payload: raw})
 }
 
 // writeOne 单条落库（参数化写入；失败仅记队列错误）。
 func (q *operLogQueue) writeOne(ctx context.Context, job jobs.Job) error {
-	e, ok := job.Payload.(OperLogR)
-	if !ok {
+	var e OperLogR
+	if err := json.Unmarshal(job.Payload, &e); err != nil {
 		return nil
 	}
 	_, err := q.db.ExecContext(ctx,
@@ -55,34 +95,44 @@ func (q *operLogQueue) writeOne(ctx context.Context, job jobs.Job) error {
 	return err
 }
 
+// operLogPrincipalMiddleware records the verified principal name after authGate succeeds.
+func operLogPrincipalMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if actor, ok := r.Context().Value(operActorKey{}).(*operActor); ok {
+			if p, ok := contract.PrincipalFromContext(r.Context()); ok {
+				if uname, ok := p.Claims["uname"].(string); ok && uname != "" {
+					actor.name = uname
+				} else {
+					actor.name = p.Subject
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // operLogMiddleware 复刻 RuoYi 的 @Log AOP：变更请求完成后异步落一条操作日志。
-func operLogMiddleware(q *operLogQueue) core.Middleware {
+func operLogMiddleware(q *operLogQueue) httpx.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			bt, ok := businessTypeMap[r.Method]
+			bt, ok := businessTypeFor(r.Method)
 			if !ok {
 				next.ServeHTTP(w, r)
 				return
 			}
+			actor := &operActor{}
+			ctx := context.WithValue(r.Context(), operActorKey{}, actor)
 			sw := &statusWriter{ResponseWriter: w, code: http.StatusOK}
-			next.ServeHTTP(sw, r)
-			operName := ""
-			if p, ok := core.PrincipalFromContext(r.Context()); ok {
-				if uname, ok := p.Claims["uname"].(string); ok && uname != "" {
-					operName = uname
-				} else {
-					operName = p.Subject
-				}
-			}
+			next.ServeHTTP(sw, r.WithContext(ctx))
 			// 队列任务活得比请求久：解绑 request 取消信号（保留 trace 等值），否则响应返回后 ctx
 			// 已取消、Enqueue 会静默丢任务。
-			q.EnqueueOperLog(context.WithoutCancel(r.Context()), OperLogR{
+			q.EnqueueOperLog(context.WithoutCancel(ctx), OperLogR{
 				Title:         "ruoyi-system",
 				BusinessType:  bt,
 				RequestMethod: r.Method,
-				OperName:      operName,
+				OperName:      actor.name,
 				OperURL:       r.URL.Path,
-				OperIP:        remoteIP(r),
+				OperIP:        remoteIP(r.RemoteAddr),
 				Status:        statusFromCode(sw.code),
 				OperTime:      nowSeconds(),
 			})
@@ -90,7 +140,7 @@ func operLogMiddleware(q *operLogQueue) core.Middleware {
 	}
 }
 
-// statusWriter 捕获响应码（与 core AccessLog 同法）。
+// statusWriter 捕获响应码。
 type statusWriter struct {
 	http.ResponseWriter
 	code int
@@ -108,10 +158,9 @@ func statusFromCode(code int) int64 {
 	return 1
 }
 
-func remoteIP(r *http.Request) string {
-	host := r.RemoteAddr
-	if i := strings.LastIndex(host, ":"); i > 0 {
-		host = host[:i]
+func remoteIP(addr string) string {
+	if i := strings.LastIndex(addr, ":"); i > 0 {
+		addr = addr[:i]
 	}
-	return host
+	return addr
 }

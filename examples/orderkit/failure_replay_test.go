@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/RunningShrimp/ggo/kit/data"
 	"github.com/RunningShrimp/ggo/kit/data/sqltx"
 	"github.com/RunningShrimp/ggo/kit/jobs"
@@ -25,9 +26,10 @@ var errDeclined = errors.New("declined by replay fixture")
 const seedSchema = "CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, balance INTEGER NOT NULL)"
 
 // replayLedger 打开临时 SQLite 账本（alice=100, bob=0）并绑定 TxManager。
-func replayLedger(t *testing.T) (data.TxManager, *sql.DB) {
+func replayLedger(t *testing.T) (spi.TxManager, *sql.DB) {
 	t.Helper()
 	bundle, err := data.NewDB(
+		context.Background(),
 		data.WithDriver("sqlite"),
 		data.WithDSN("file:"+filepath.Join(t.TempDir(), "ledger.db")+"?_pragma=busy_timeout(10000)"),
 		data.WithMaxOpenConns(2),
@@ -38,19 +40,20 @@ func replayLedger(t *testing.T) (data.TxManager, *sql.DB) {
 	if err != nil {
 		t.Fatalf("open ledger: %v", err)
 	}
-	if _, err := bundle.DB.ExecContext(context.Background(), seedSchema); err != nil {
+	t.Cleanup(func() { _ = bundle.OnStop(context.Background()) })
+	if _, err := bundle.SQL().ExecContext(context.Background(), seedSchema); err != nil {
 		t.Fatalf("schema: %v", err)
 	}
 	for _, row := range [][2]any{{"alice", 100}, {"bob", 0}} {
-		if _, err := bundle.DB.ExecContext(context.Background(), "INSERT INTO accounts (id, balance) VALUES (?, ?)", row[0], row[1]); err != nil {
+		if _, err := bundle.SQL().ExecContext(context.Background(), "INSERT INTO accounts (id, balance) VALUES (?, ?)", row[0], row[1]); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
 	}
-	txm, err := data.NewTxManager(data.WithDB(bundle.DB))
+	txm, err := data.NewTxManager(data.WithDB(bundle.SQL()))
 	if err != nil {
 		t.Fatalf("tx manager: %v", err)
 	}
-	return txm, bundle.DB
+	return txm, bundle.SQL()
 }
 
 func balance(t *testing.T, db *sql.DB, id string) int {
@@ -121,7 +124,7 @@ func TestFailureReplay(t *testing.T) {
 
 	t.Run("commit then queue full reports enqueue failure without retry", func(t *testing.T) {
 		txm, db := replayLedger(t)
-		worker, err := jobs.NewWorker(jobs.WithConcurrency(1), jobs.WithQueueSize(1))
+		worker, err := jobs.NewPool(jobs.WithConcurrency(1), jobs.WithQueueSize(1))
 		if err != nil {
 			t.Fatalf("worker: %v", err)
 		}

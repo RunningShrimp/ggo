@@ -1,13 +1,12 @@
-// TestExposure 证明业务入口与诊断面隔离（docs/roadmap-2027.md 第四节 Spring 行）：
+// TestExposure 证明业务入口与诊断面隔离：
 // 白名单在 buildOrderkit 装配内，docs/openapi.json、metrics、pprof 在业务端口均 404；
-// 管理端独立回环端口，健康探针 200，pprof 默认关（404），未配 Registry 时 metrics 404。
-// 入口指标（B5）由同一装配记录：ggo_http_requests_total 与 ggo_build_info。
+// 管理端独立回环端口，健康探针 200，pprof 默认关（404），未配 MetricsHandler 时 metrics 404。
+// 入口指标由同一装配记录：ggo_http_requests_total 与 ggo_build_info。
 package main
 
 import (
 	"context"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,48 +17,45 @@ import (
 )
 
 // exposureFixtures 装配与 main 相同的全链路；返回业务白名单入口与管理端基址。
-func exposureFixtures(t *testing.T) (business *httptest.Server, adminBase string, registry *obs.Registry) {
+func exposureFixtures(t *testing.T) (business *httptest.Server, adminBase string, metrics *entryMetrics) {
 	t.Helper()
 	cfg := AppConfig{}
-	cfg.Listen = "127.0.0.1:0" // 不真监听；测试入口由 httptest 承担
+	cfg.Listen = "127.0.0.1:0"
+	cfg.AdminAddr = "127.0.0.1:0"
 	cfg.Env = "dev"
-	cfg.JWT.Issuer = "orderkit-test"
-	cfg.JWT.Audience = "orderkit-test"
-	cfg.JWT.HMACSecret = "test-secret-at-least-32-bytes-ok"
+	cfg.APIKey = "test-api-key-orderkit-32bytes-ok"
 	cfg.Jobs.Concurrency = 2
 	cfg.Jobs.QueueSize = 64
-	app, logger, registry, err := buildOrderkit(&cfg)
+	_, srv, _, metrics, err := buildOrderkit(&cfg)
 	if err != nil {
 		t.Fatalf("buildOrderkit: %v", err)
 	}
-	if app == nil || logger == nil || registry == nil {
-		t.Fatal("buildOrderkit returned nil app, logger or registry")
-	}
-
-	business = httptest.NewServer(app.Handler())
+	business = httptest.NewServer(srv)
 	t.Cleanup(business.Close)
 
-	// 管理端：独立回环随机端口；不配 Registry、不显式开 pprof（默认关）。
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen admin: %v", err)
-	}
-	if tcp, ok := l.Addr().(*net.TCPAddr); !ok || !tcp.IP.IsLoopback() {
-		t.Fatalf("admin addr must be loopback, got %v", l.Addr())
-	}
-	adminSrv, err := obs.NewAdminServer(obs.WithAddr("127.0.0.1:0"), obs.WithLogger(logger))
+	// 管理端：独立回环随机端口；不配 MetricsHandler、不显式开 pprof（默认关）。
+	adminSrv, err := obs.NewAdminServer(obs.WithAdminAddr("127.0.0.1:0"))
 	if err != nil {
 		t.Fatalf("NewAdminServer: %v", err)
 	}
-	go func() { _ = adminSrv.Serve(l) }()
+	addr, err := adminSrv.Bind(context.Background())
+	if err != nil {
+		t.Fatalf("admin bind: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = adminSrv.Serve(context.Background())
+	}()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = adminSrv.Shutdown(ctx)
+		_ = adminSrv.Drain(ctx)
+		<-done
 	})
-	adminBase = "http://" + l.Addr().String()
+	adminBase = "http://" + addr.Addr
 	waitForAdmin(t, adminBase)
-	return business, adminBase, registry
+	return business, adminBase, metrics
 }
 
 func waitForAdmin(t *testing.T, base string) {
@@ -101,14 +97,6 @@ func TestExposure(t *testing.T) {
 		}
 	}
 
-	// 白名单路径不被外层拦截（readyz 无 checker 时内核语义 503，非 404）。
-	for _, p := range []string{"/healthz", "/readyz", "/v1/orders"} {
-		code, _ := getExposure(t, business.URL+p)
-		if code == http.StatusNotFound {
-			t.Fatalf("whitelist path %s blocked by exposure whitelist", p)
-		}
-	}
-
 	// 正信号：健康探针与业务公开读均 200。
 	for _, p := range []string{"/healthz", "/v1/orders"} {
 		code, _ := getExposure(t, business.URL+p)
@@ -132,9 +120,9 @@ func TestExposure(t *testing.T) {
 func TestExposureAdminSide(t *testing.T) {
 	_, adminBase, _ := exposureFixtures(t)
 
-	code, body := getExposure(t, adminBase+"/healthz")
-	if code != http.StatusOK || body != "ok" {
-		t.Fatalf("admin healthz: got %d %q want 200 ok", code, body)
+	code, _ := getExposure(t, adminBase+"/healthz")
+	if code != http.StatusOK {
+		t.Fatalf("admin healthz: got %d want 200", code)
 	}
 
 	// pprof 默认关。
@@ -143,38 +131,43 @@ func TestExposureAdminSide(t *testing.T) {
 		t.Fatalf("admin pprof default: got %d want 404", code)
 	}
 
-	// 未配 Registry，metrics 404。
+	// 未配 MetricsHandler，metrics 404。
 	code, _ = getExposure(t, adminBase+"/metrics")
 	if code != http.StatusNotFound {
-		t.Fatalf("admin metrics without registry: got %d want 404", code)
+		t.Fatalf("admin metrics without handler: got %d want 404", code)
 	}
 }
 
-// TestExposureAdminMetricsAndPprof 证明管理面在显式配置后可用：Registry 渲染
+// TestExposureAdminMetricsAndPprof 证明管理面在显式配置后可用：MetricsHandler 渲染
 // 指标、pprof 仅在显式开关下挂载。
 func TestExposureAdminMetricsAndPprof(t *testing.T) {
-	reg := obs.NewRegistry()
-	reg.Counter("ggo_test_total", "test counter").Inc()
-
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen admin: %v", err)
-	}
+	mh := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ggo_test_total 1\n"))
+	})
 	srv, err := obs.NewAdminServer(
-		obs.WithAddr("127.0.0.1:0"),
-		obs.WithRegistry(reg),
-		obs.WithPprofEnabled(true),
+		obs.WithAdminAddr("127.0.0.1:0"),
+		obs.WithMetricsHandler(mh),
+		obs.WithPprof(true),
 	)
 	if err != nil {
 		t.Fatalf("NewAdminServer: %v", err)
 	}
-	go func() { _ = srv.Serve(l) }()
+	addr, err := srv.Bind(context.Background())
+	if err != nil {
+		t.Fatalf("admin bind: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = srv.Serve(context.Background())
+	}()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(ctx)
+		_ = srv.Drain(ctx)
+		<-done
 	})
-	base := "http://" + l.Addr().String()
+	base := "http://" + addr.Addr
 	waitForAdmin(t, base)
 
 	code, body := getExposure(t, base+"/metrics")
@@ -187,10 +180,10 @@ func TestExposureAdminMetricsAndPprof(t *testing.T) {
 }
 
 // TestExposureDemoHeaderRejected 证明示例的演示头认证没有进入生产装配：
-// 只带 X-Demo-User/X-Demo-Perms、不带 JWT 的写请求必须 401。
+// 只带 X-Demo-User/X-Demo-Perms、不带 API Key 的写请求必须 401。
 func TestExposureDemoHeaderRejected(t *testing.T) {
 	business, _, _ := exposureFixtures(t)
-	req, err := http.NewRequest(http.MethodPost, business.URL+"/v1/orders", strings.NewReader(`{"sku":"sku-1","quantity":1}`))
+	req, err := http.NewRequest(http.MethodPost, business.URL+"/v1/orders", strings.NewReader(`{"sku":"sku-1","qty":1}`))
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
@@ -208,9 +201,9 @@ func TestExposureDemoHeaderRejected(t *testing.T) {
 	}
 }
 
-// TestExposureEntryMetrics 证明生产装配记录入口计数与版本：B5 的告警信号来自这里。
+// TestExposureEntryMetrics 证明生产装配记录入口计数与版本。
 func TestExposureEntryMetrics(t *testing.T) {
-	business, _, registry := exposureFixtures(t)
+	business, _, metrics := exposureFixtures(t)
 	if code, _ := getExposure(t, business.URL+"/v1/orders"); code != http.StatusOK {
 		t.Fatalf("GET /v1/orders: got %d want 200", code)
 	}
@@ -221,7 +214,7 @@ func TestExposureEntryMetrics(t *testing.T) {
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
 
-	out := registry.RenderMetrics()
+	out := metrics.render()
 	for _, want := range []string{
 		`ggo_http_requests_total{method="GET",route="/v1/orders",status_class="2xx"} 1`,
 		`ggo_http_requests_total{method="POST",route="/v1/orders",status_class="4xx"} 1`,

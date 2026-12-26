@@ -17,7 +17,7 @@ var statePerms = []string{"order:create", "order:pay", "order:cancel"}
 func stateApp(t *testing.T, initial string) (*testkit.TestApp, string) {
 	t.Helper()
 	repo := NewOrderRepo()
-	ta := testkit.NewApp(t, NewOrderModule(NewOrderService(repo)))
+	ta := testkit.NewApp(t, NewOrderModule(NewOrderService(repo)).Routes)
 	var created CreateOrderResp
 	ta.Post("/v1/orders").AsUser("alice", statePerms...).
 		JSON(map[string]any{"sku": "sku-book", "quantity": 1}).
@@ -75,7 +75,7 @@ func TestOrderTransitions(t *testing.T) {
 
 func TestOrderCompetingWrites(t *testing.T) {
 	repo := NewOrderRepo()
-	ta := testkit.NewApp(t, NewOrderModule(NewOrderService(repo)))
+	ta := testkit.NewApp(t, NewOrderModule(NewOrderService(repo)).Routes)
 	const rounds = 100
 	for i := 1; i <= rounds; i++ {
 		var created CreateOrderResp
