@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/RunningShrimp/ggo/core/contract"
 )
 
 func signTestJWT(t *testing.T, secret []byte, hdrJSON, claimsJSON string) string {
@@ -40,7 +42,7 @@ func setNonZeroPadBit(t *testing.T, s string) string {
 	return s[:len(s)-1] + string(alpha[flipped])
 }
 
-func verifyReq(t *testing.T, v *hs256Verifier, tok string) error {
+func verifyReq(t *testing.T, v contract.AuthVerifier, tok string) error {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/test", nil)
 	if tok != "" {
@@ -52,7 +54,10 @@ func verifyReq(t *testing.T, v *hs256Verifier, tok string) error {
 
 func TestHS256VerifierHardening(t *testing.T) {
 	secret := []byte("ruoyi-test-secret-32-bytes-long!")
-	v := &hs256Verifier{secret: secret, issuer: "ruoyi-ggo", audience: "ruoyi-web"}
+	v, err := (&AuthService{secret: secret, issuer: "ruoyi-ggo", audience: "ruoyi-web"}).newJWTVerifier()
+	if err != nil {
+		t.Fatalf("newJWTVerifier: %v", err)
+	}
 	now := time.Now().Unix()
 
 	validClaims := func(extra map[string]any) string {

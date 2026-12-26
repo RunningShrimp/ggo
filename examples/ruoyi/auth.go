@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -16,8 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/RunningShrimp/ggo/contrib/auth/oidc"
 	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/httpx"
 )
@@ -288,14 +289,19 @@ func (s *AuthService) loadPerms(ctx context.Context, userID int64) ([]string, er
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: check admin: %w", err)
 	}
-	q := `SELECT DISTINCT m.perms FROM sys_menu m
-	      JOIN sys_role_menu rm ON rm.menu_id = m.menu_id
-	      JOIN sys_user_role ur ON ur.role_id = rm.role_id
-	      WHERE ur.user_id = ? AND m.perms <> '' AND m.status = '0'`
+	var (
+		rows *sql.Rows
+	)
 	if isAdmin > 0 {
-		q = `SELECT DISTINCT perms FROM sys_menu WHERE perms <> '' AND status = '0'`
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT DISTINCT perms FROM sys_menu WHERE perms <> '' AND status = '0'`)
+	} else {
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT DISTINCT m.perms FROM sys_menu m
+			 JOIN sys_role_menu rm ON rm.menu_id = m.menu_id
+			 JOIN sys_user_role ur ON ur.role_id = rm.role_id
+			 WHERE ur.user_id = ? AND m.perms <> '' AND m.status = '0'`, userID)
 	}
-	rows, err := s.db.QueryContext(ctx, q, userID)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: query perms: %w", err)
 	}
@@ -423,81 +429,72 @@ func (s *AuthService) getInfo(ctx context.Context, _ httpx.Empty) (GetInfoResp, 
 // logout 端点：无状态 JWT 由客户端丢弃；服务端仅返回成功。
 func (s *AuthService) logout(_ context.Context, _ httpx.Empty) (R, error) { return *rc(), nil }
 
-// hs256Verifier is a local HS256 JWT verifier implementing contract.AuthVerifier
-// until contrib/auth/oidc lands in T2.3. Enforces >=32B secret, mandatory exp > 0,
-// and constant-time HMAC-SHA256 verification.
-type hs256Verifier struct {
-	secret           []byte
-	issuer, audience string
+// newJWTVerifier constructs an HS256 JWT verifier via contrib/auth/oidc with
+// strict canonical base64url and safe-int exp/nbf checks.
+func (s *AuthService) newJWTVerifier() (contract.AuthVerifier, error) {
+	opts := []oidc.Option{
+		oidc.WithHS256Secret(s.secret),
+		oidc.WithClaimsMapper(ruoyiClaimsMapper),
+	}
+	if s.issuer != "" {
+		opts = append(opts, oidc.WithIssuer(s.issuer))
+	}
+	if s.audience != "" {
+		opts = append(opts, oidc.WithAudience(s.audience))
+	}
+	v, err := oidc.NewVerifier(opts...)
+	if err != nil {
+		return nil, err
+	}
+	return strictJWTVerifier{inner: v}, nil
 }
 
-func (v *hs256Verifier) Verify(_ context.Context, r *http.Request) (contract.Principal, error) {
-	unauth := func(msg string) (contract.Principal, error) {
-		return contract.Principal{}, contract.NewError(contract.KindUnauthenticated, "UNAUTHENTICATED", msg)
+type strictJWTVerifier struct {
+	inner contract.AuthVerifier
+}
+
+func (v strictJWTVerifier) Verify(ctx context.Context, r *http.Request) (contract.Principal, error) {
+	if r != nil {
+		if scheme, tok, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok && strings.EqualFold(scheme, "Bearer") {
+			parts := strings.Split(strings.TrimSpace(tok), ".")
+			if len(parts) != 3 {
+				return contract.Principal{}, contract.NewError(contract.KindUnauthenticated, "UNAUTHENTICATED", "malformed token")
+			}
+			for _, part := range parts {
+				if _, err := base64.RawURLEncoding.Strict().DecodeString(part); err != nil {
+					return contract.Principal{}, contract.NewError(contract.KindUnauthenticated, "UNAUTHENTICATED", "non-canonical token encoding")
+				}
+			}
+		}
 	}
-	scheme, tok, ok := strings.Cut(r.Header.Get("Authorization"), " ")
-	if !ok || !strings.EqualFold(scheme, "Bearer") || tok == "" {
-		return unauth("missing bearer token")
-	}
-	parts := strings.Split(tok, ".")
-	if len(parts) != 3 {
-		return unauth("malformed token")
-	}
-	strictB64 := base64.RawURLEncoding.Strict()
-	hdrBytes, err := strictB64.DecodeString(parts[0])
-	if err != nil {
-		return unauth("invalid token header")
-	}
-	var hdr struct {
-		Alg string `json:"alg"`
-	}
-	if json.Unmarshal(hdrBytes, &hdr) != nil || hdr.Alg != "HS256" {
-		return unauth("unsupported algorithm")
-	}
-	sig, err := strictB64.DecodeString(parts[2])
-	if err != nil {
-		return unauth("invalid signature")
-	}
-	mac := hmac.New(sha256.New, v.secret)
-	mac.Write([]byte(parts[0] + "." + parts[1]))
-	if subtle.ConstantTimeCompare(sig, mac.Sum(nil)) != 1 {
-		return unauth("signature mismatch")
-	}
-	raw, err := strictB64.DecodeString(parts[1])
-	if err != nil {
-		return unauth("invalid claims")
-	}
-	var claims map[string]any
-	if json.Unmarshal(raw, &claims) != nil {
-		return unauth("invalid claims")
-	}
+	return v.inner.Verify(ctx, r)
+}
+
+func ruoyiClaimsMapper(claims jwt.MapClaims) (contract.Principal, error) {
 	const maxSafeInt = float64(1 << 53)
 	expF, expOK := claims["exp"].(float64)
-	now := time.Now().Unix()
-	if !expOK || math.IsNaN(expF) || math.IsInf(expF, 0) || expF <= 0 || expF >= maxSafeInt || now >= int64(expF) {
-		return unauth("token expired")
+	if !expOK || math.IsNaN(expF) || math.IsInf(expF, 0) || expF <= 0 || expF >= maxSafeInt {
+		return contract.Principal{}, errors.New("ruoyi: invalid exp claim")
 	}
 	if nbfRaw, exists := claims["nbf"]; exists {
 		nbfF, nbfOK := nbfRaw.(float64)
-		if !nbfOK || math.IsNaN(nbfF) || math.IsInf(nbfF, 0) || nbfF < 0 || nbfF >= maxSafeInt || now < int64(nbfF) {
-			return unauth("token not yet valid")
+		if !nbfOK || math.IsNaN(nbfF) || math.IsInf(nbfF, 0) || nbfF < 0 || nbfF >= maxSafeInt || time.Now().Unix() < int64(nbfF) {
+			return contract.Principal{}, errors.New("ruoyi: invalid nbf claim")
 		}
-	}
-	if iss, _ := claims["iss"].(string); v.issuer != "" && iss != v.issuer {
-		return unauth("invalid issuer")
-	}
-	if aud, _ := claims["aud"].(string); v.audience != "" && aud != v.audience {
-		return unauth("invalid audience")
 	}
 	sub, _ := claims["sub"].(string)
 	if sub == "" {
-		return unauth("missing sub")
+		return contract.Principal{}, errors.New("ruoyi: missing sub claim")
 	}
-	p := contract.Principal{Subject: sub, Roles: toSlice(claims["roles"]), Perms: toSet(claims["perms"]), Claims: claims}
-	return p, nil
+	return contract.Principal{
+		Subject: sub,
+		Roles:   claimSlice(claims["roles"]),
+		Perms:   claimSet(claims["perms"]),
+		Claims:  map[string]any(claims),
+	}, nil
 }
 
-func toSlice(v any) []string {
+func claimSlice(v any) []string {
 	list, _ := v.([]any)
 	if len(list) == 0 {
 		return nil
@@ -511,7 +508,7 @@ func toSlice(v any) []string {
 	return out
 }
 
-func toSet(v any) map[string]struct{} {
+func claimSet(v any) map[string]struct{} {
 	list, _ := v.([]any)
 	if len(list) == 0 {
 		return nil
@@ -523,14 +520,6 @@ func toSet(v any) map[string]struct{} {
 		}
 	}
 	return out
-}
-
-// newJWTVerifier 构造本地 HS256 校验器（>=32 字节密钥，强制 exp > 0）。
-func (s *AuthService) newJWTVerifier() (contract.AuthVerifier, error) {
-	if len(s.secret) < 32 {
-		return nil, errors.New("ruoyi: jwt secret must be >= 32 bytes")
-	}
-	return &hs256Verifier{secret: s.secret, issuer: s.issuer, audience: s.audience}, nil
 }
 
 // userName 取当前主体名。

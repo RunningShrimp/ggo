@@ -19,6 +19,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/RunningShrimp/ggo/core/contract"
+	"github.com/RunningShrimp/ggo/kit/data/sqltx"
 )
 
 // ---- 新增业务哨兵错误（映射见 errorMapper）----
@@ -645,22 +646,20 @@ func (s *Store) insertUserAuthRole(ctx context.Context, req *InsertAuthRoleReq) 
 	if slices.Contains(ids, 1) && !isSuperAdmin(ctx) {
 		return nil, errAdminProtected
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("ruoyi: begin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sys_user_role WHERE user_id = ?`, req.UserID); err != nil {
-		return nil, fmt.Errorf("ruoyi: clear user roles: %w", err)
-	}
-	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT OR IGNORE INTO sys_user_role (user_id, role_id) VALUES (?, ?)`, req.UserID, id); err != nil {
-			return nil, fmt.Errorf("ruoyi: insert user role: %w", err)
+	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		if _, err := exec.ExecContext(txCtx, `DELETE FROM sys_user_role WHERE user_id = ?`, req.UserID); err != nil {
+			return fmt.Errorf("ruoyi: clear user roles: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("ruoyi: commit user roles: %w", err)
+		for _, id := range ids {
+			if _, err := exec.ExecContext(txCtx,
+				`INSERT OR IGNORE INTO sys_user_role (user_id, role_id) VALUES (?, ?)`, req.UserID, id); err != nil {
+				return fmt.Errorf("ruoyi: insert user role: %w", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return rc(), nil
 }
@@ -936,29 +935,27 @@ func (s *Store) roleDataScope(ctx context.Context, req *RoleDataScopeReq) (*R, e
 	if req.RoleID == 1 && !isSuperAdmin(ctx) {
 		return nil, errAdminProtected
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("ruoyi: begin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE sys_role SET data_scope = ?, update_by = ?, update_time = ? WHERE role_id = ? AND del_flag = '0'`,
-		req.DataScope, userName(ctx), nowSeconds(), req.RoleID); err != nil {
-		return nil, fmt.Errorf("ruoyi: update data scope: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sys_role_dept WHERE role_id = ?`, req.RoleID); err != nil {
-		return nil, fmt.Errorf("ruoyi: clear role depts: %w", err)
-	}
-	if req.DataScope == "2" {
-		for _, id := range req.DeptIDs {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT OR IGNORE INTO sys_role_dept (role_id, dept_id) VALUES (?, ?)`, req.RoleID, id); err != nil {
-				return nil, fmt.Errorf("ruoyi: insert role dept: %w", err)
+	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		if _, err := exec.ExecContext(txCtx,
+			`UPDATE sys_role SET data_scope = ?, update_by = ?, update_time = ? WHERE role_id = ? AND del_flag = '0'`,
+			req.DataScope, userName(txCtx), nowSeconds(), req.RoleID); err != nil {
+			return fmt.Errorf("ruoyi: update data scope: %w", err)
+		}
+		if _, err := exec.ExecContext(txCtx, `DELETE FROM sys_role_dept WHERE role_id = ?`, req.RoleID); err != nil {
+			return fmt.Errorf("ruoyi: clear role depts: %w", err)
+		}
+		if req.DataScope == "2" {
+			for _, id := range req.DeptIDs {
+				if _, err := exec.ExecContext(txCtx,
+					`INSERT OR IGNORE INTO sys_role_dept (role_id, dept_id) VALUES (?, ?)`, req.RoleID, id); err != nil {
+					return fmt.Errorf("ruoyi: insert role dept: %w", err)
+				}
 			}
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("ruoyi: commit data scope: %w", err)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return rc(), nil
 }

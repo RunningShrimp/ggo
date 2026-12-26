@@ -212,3 +212,59 @@ func TestOperLogRejectsForgedUnsignedJWT(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// TestCommonRoleCannotRemoveOperLog verifies role 2 lacks menu 1151 (monitor:operlog:remove).
+func TestCommonRoleCannotRemoveOperLog(t *testing.T) {
+	ta := newRuoYiApp(t)
+	ryToken := login(t, ta, "ry", "admin123")
+	ta.Delete("/monitor/operlog/999").Header("Authorization", "Bearer "+ryToken).Do().AssertStatus(403)
+	ta.Delete("/monitor/operlog/clean").Header("Authorization", "Bearer "+ryToken).Do().AssertStatus(403)
+}
+
+// TestRoleMenuEscalationAndAdminKeyGuard verifies non-superadmins cannot grant unheld menus
+// or create/modify roles with roleKey == "admin".
+func TestRoleMenuEscalationAndAdminKeyGuard(t *testing.T) {
+	ta := newRuoYiApp(t)
+	adminToken := login(t, ta, "admin", "admin123")
+
+	// Create a sub-admin role (role 3) holding only role management menus (101, 1101, 1102, 1103).
+	ta.Post("/system/role").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"roleName": "角色管理员", "roleKey": "roleadmin", "roleSort": 5, "status": "0",
+		"menuIds": []int64{101, 1101, 1102, 1103},
+	}).Do().AssertStatus(200)
+	ta.Post("/system/user").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"userName": "roleadmin", "nickName": "角色管理员", "password": "Test@123456",
+		"deptId": 100, "roleIds": []int64{3}, "status": "0",
+	}).Do().AssertStatus(200)
+	subToken := login(t, ta, "roleadmin", "Test@123456")
+
+	// 1. Sub-admin cannot add a role with roleKey == "admin".
+	ta.Post("/system/role").Header("Authorization", "Bearer "+subToken).JSON(map[string]any{
+		"roleName": "伪超管", "roleKey": "admin", "roleSort": 9, "status": "0",
+		"menuIds": []int64{101},
+	}).Do().AssertStatus(403)
+
+	// 2. Sub-admin cannot edit role 2 to have roleKey == "admin".
+	ta.Put("/system/role").Header("Authorization", "Bearer "+subToken).JSON(map[string]any{
+		"roleId": 2, "roleName": "普通角色", "roleKey": "admin", "roleSort": 2, "status": "0",
+		"menuIds": []int64{101},
+	}).Do().AssertStatus(403)
+
+	// 3. Sub-admin cannot edit role 2 to grant unheld menu 1004 (system:user:remove).
+	ta.Put("/system/role").Header("Authorization", "Bearer "+subToken).JSON(map[string]any{
+		"roleId": 2, "roleName": "普通角色", "roleKey": "common", "roleSort": 2, "status": "0",
+		"menuIds": []int64{101, 1004},
+	}).Do().AssertStatus(403)
+
+	// 4. Sub-admin cannot add a new role with unheld menu 1004.
+	ta.Post("/system/role").Header("Authorization", "Bearer "+subToken).JSON(map[string]any{
+		"roleName": "提权角色", "roleKey": "escrole", "roleSort": 8, "status": "0",
+		"menuIds": []int64{1004},
+	}).Do().AssertStatus(403)
+
+	// 5. Sub-admin CAN edit role 2 using a subset of its own held menus.
+	ta.Put("/system/role").Header("Authorization", "Bearer "+subToken).JSON(map[string]any{
+		"roleId": 2, "roleName": "普通角色", "roleKey": "common", "roleSort": 2, "status": "0",
+		"menuIds": []int64{101, 1101},
+	}).Do().AssertStatus(200)
+}

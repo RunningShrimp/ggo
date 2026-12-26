@@ -296,7 +296,7 @@ INSERT OR IGNORE INTO sys_role_menu (role_id, menu_id) VALUES (1,1),(1,100),(1,1
 -- 缺此组授权时 ry 登录后任何 RequirePerm 路由一律 403（2026-12-10 深测发现并修复）。
 INSERT OR IGNORE INTO sys_role_menu (role_id, menu_id) VALUES
  (2,1),(2,100),(2,101),(2,102),(2,103),(2,104),(2,105),(2,106),(2,107),(2,108),(2,109),
- (2,1001),(2,1101),(2,1111),(2,1121),(2,1131),(2,1141),(2,1041),(2,1151),(2,1161),(2,1171);
+ (2,1001),(2,1101),(2,1111),(2,1121),(2,1131),(2,1141),(2,1041),(2,1161),(2,1171);
 
 INSERT OR IGNORE INTO sys_dict_type (dict_id, dict_name, dict_type, status, create_time, remark) VALUES
  (1, '用户性别', 'sys_user_sex', '0', 1733700000, '用户性别列表'),

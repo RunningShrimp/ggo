@@ -5,11 +5,13 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
+	github.com/RunningShrimp/ggo/contrib/auth/oidc v0.0.0-00010101000000-000000000000
 	github.com/RunningShrimp/ggo/contrib/obs/otel v0.0.0
 	github.com/RunningShrimp/ggo/contrib/transport/grpc v0.0.0
 	github.com/RunningShrimp/ggo/core v0.0.0
 	github.com/RunningShrimp/ggo/kit v0.0.0
 	github.com/RunningShrimp/ggo/testkit v0.0.0
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	golang.org/x/crypto v0.60.0
 	google.golang.org/grpc v1.86.0
 	modernc.org/sqlite v1.34.5

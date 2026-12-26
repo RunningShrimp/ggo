@@ -14,6 +14,9 @@ import (
 
 	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/httpx"
+	"github.com/RunningShrimp/ggo/core/spi"
+	"github.com/RunningShrimp/ggo/kit/data"
+	"github.com/RunningShrimp/ggo/kit/data/sqltx"
 )
 
 // ---- 视图类型（字段名对齐 RuoYi 前端）----
@@ -148,6 +151,7 @@ func dataR[T any](data T) *DataR[T] { return &DataR[T]{Code: 200, Msg: "操作�
 // Store 聚合 db 连接与异步日志队列。
 type Store struct {
 	db   *sql.DB
+	tx   spi.TxManager
 	logs LogEnqueuer
 }
 
@@ -188,6 +192,11 @@ func NewStore(opts ...StoreOption) (*Store, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("ruoyi: nil db")
 	}
+	txMgr, err := data.NewTxManager(data.WithDB(s.db))
+	if err != nil {
+		return nil, fmt.Errorf("ruoyi: tx manager: %w", err)
+	}
+	s.tx = txMgr
 	return s, nil
 }
 
@@ -317,30 +326,28 @@ func (s *Store) addUser(ctx context.Context, req *UserAddReq) (*R, error) {
 		return nil, fmt.Errorf("ruoyi: hash password: %w", err)
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("ruoyi: begin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx,
-		`INSERT INTO sys_user (dept_id, user_name, nick_name, email, phonenumber, sex, password, status, create_by, create_time, remark)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		req.DeptID, req.UserName, req.NickName, req.Email, req.Phonenumber, req.Sex, string(hash), req.Status,
-		userName(ctx), nowSeconds(), req.Remark)
-	if err != nil {
-		return nil, fmt.Errorf("ruoyi: insert user: %w", err)
-	}
-	uid, err := res.LastInsertId()
-	if err != nil {
-		return nil, fmt.Errorf("ruoyi: last insert id: %w", err)
-	}
-	for _, rid := range req.RoleIDs {
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO sys_user_role (user_id, role_id) VALUES (?, ?)`, uid, rid); err != nil {
-			return nil, fmt.Errorf("ruoyi: link role: %w", err)
+	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		res, err := exec.ExecContext(txCtx,
+			`INSERT INTO sys_user (dept_id, user_name, nick_name, email, phonenumber, sex, password, status, create_by, create_time, remark)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			req.DeptID, req.UserName, req.NickName, req.Email, req.Phonenumber, req.Sex, string(hash), req.Status,
+			userName(txCtx), nowSeconds(), req.Remark)
+		if err != nil {
+			return fmt.Errorf("ruoyi: insert user: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("ruoyi: commit user: %w", err)
+		uid, err := res.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("ruoyi: last insert id: %w", err)
+		}
+		for _, rid := range req.RoleIDs {
+			if _, err := exec.ExecContext(txCtx, `INSERT OR IGNORE INTO sys_user_role (user_id, role_id) VALUES (?, ?)`, uid, rid); err != nil {
+				return fmt.Errorf("ruoyi: link role: %w", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return rc(), nil
 }
@@ -391,31 +398,28 @@ func (s *Store) getUser(ctx context.Context, req *UserGetReq) (*UserGetResp, err
 
 func (s *Store) editUser(ctx context.Context, req *UserBody) (*R, error) {
 	if req.UserID == 1 || (slices.Contains(req.RoleIDs, 1) && !isSuperAdmin(ctx)) {
-		return &R{}, errAdminProtected
+		return nil, errAdminProtected
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("ruoyi: begin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	_, err = tx.ExecContext(ctx,
-		`UPDATE sys_user SET dept_id = ?, nick_name = ?, email = ?, phonenumber = ?, sex = ?, status = ?, update_by = ?, update_time = ?, remark = ?
-		 WHERE user_id = ? AND del_flag = '0'`,
-		req.DeptID, req.NickName, req.Email, req.Phonenumber, req.Sex, req.Status,
-		userName(ctx), nowSeconds(), req.Remark, req.UserID)
-	if err != nil {
-		return nil, fmt.Errorf("ruoyi: update user: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sys_user_role WHERE user_id = ?`, req.UserID); err != nil {
-		return nil, fmt.Errorf("ruoyi: clear roles: %w", err)
-	}
-	for _, rid := range req.RoleIDs {
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO sys_user_role (user_id, role_id) VALUES (?, ?)`, req.UserID, rid); err != nil {
-			return nil, fmt.Errorf("ruoyi: link role: %w", err)
+	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		if _, err := exec.ExecContext(txCtx,
+			`UPDATE sys_user SET dept_id = ?, nick_name = ?, email = ?, phonenumber = ?, sex = ?, status = ?, update_by = ?, update_time = ?, remark = ?
+			 WHERE user_id = ? AND del_flag = '0'`,
+			req.DeptID, req.NickName, req.Email, req.Phonenumber, req.Sex, req.Status,
+			userName(txCtx), nowSeconds(), req.Remark, req.UserID); err != nil {
+			return fmt.Errorf("ruoyi: update user: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("ruoyi: commit user edit: %w", err)
+		if _, err := exec.ExecContext(txCtx, `DELETE FROM sys_user_role WHERE user_id = ?`, req.UserID); err != nil {
+			return fmt.Errorf("ruoyi: clear roles: %w", err)
+		}
+		for _, rid := range req.RoleIDs {
+			if _, err := exec.ExecContext(txCtx, `INSERT OR IGNORE INTO sys_user_role (user_id, role_id) VALUES (?, ?)`, req.UserID, rid); err != nil {
+				return fmt.Errorf("ruoyi: link role: %w", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return rc(), nil
 }
@@ -432,7 +436,7 @@ func (s *Store) delUser(ctx context.Context, req *UserDelReq) (*R, error) {
 	}
 	for _, id := range ids {
 		if id == 1 {
-			return &R{}, errAdminProtected
+			return nil, errAdminProtected
 		}
 	}
 	for _, id := range ids {
@@ -494,37 +498,76 @@ type RoleBody struct {
 	MenuIDs   []int64 `json:"menuIds"`
 }
 
+func (s *Store) checkRoleMenusAllowed(ctx context.Context, menuIDs []int64) error {
+	if isSuperAdmin(ctx) || len(menuIDs) == 0 {
+		return nil
+	}
+	userID, err := strconv.ParseInt(userName(ctx), 10, 64)
+	if err != nil {
+		return fmt.Errorf("ruoyi: parse user id: %w", err)
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT DISTINCT rm.menu_id FROM sys_role_menu rm
+		 JOIN sys_user_role ur ON ur.role_id = rm.role_id
+		 WHERE ur.user_id = ?`, userID)
+	if err != nil {
+		return fmt.Errorf("ruoyi: query caller menus: %w", err)
+	}
+	defer rows.Close()
+	held := map[int64]bool{}
+	for rows.Next() {
+		var mid int64
+		if err := rows.Scan(&mid); err != nil {
+			return fmt.Errorf("ruoyi: scan caller menu: %w", err)
+		}
+		held[mid] = true
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("ruoyi: caller menus rows: %w", err)
+	}
+	for _, mid := range menuIDs {
+		if !held[mid] {
+			return errAdminProtected
+		}
+	}
+	return nil
+}
+
 func (s *Store) addRole(ctx context.Context, req *RoleBody) (*R, error) {
+	if req.RoleKey == "admin" && !isSuperAdmin(ctx) {
+		return nil, errAdminProtected
+	}
+	if err := s.checkRoleMenusAllowed(ctx, req.MenuIDs); err != nil {
+		return nil, err
+	}
 	var exists int64
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM sys_role WHERE role_key = ?`, req.RoleKey).Scan(&exists); err != nil {
 		return nil, fmt.Errorf("ruoyi: check role key: %w", err)
 	}
 	if exists > 0 {
-		return &R{}, contract.NewError(contract.KindConflict, "", "新增角色'"+req.RoleName+"'失败，角色权限已存在")
+		return nil, contract.NewError(contract.KindConflict, "", "新增角色'"+req.RoleName+"'失败，角色权限已存在")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("ruoyi: begin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx,
-		`INSERT INTO sys_role (role_name, role_key, role_sort, data_scope, status, create_by, create_time, remark)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		req.RoleName, req.RoleKey, req.RoleSort, defaultDataScope(req.DataScope), req.Status, userName(ctx), nowSeconds(), req.Remark)
-	if err != nil {
-		return nil, fmt.Errorf("ruoyi: insert role: %w", err)
-	}
-	rid, err := res.LastInsertId()
-	if err != nil {
-		return nil, fmt.Errorf("ruoyi: last insert id: %w", err)
-	}
-	for _, mid := range req.MenuIDs {
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO sys_role_menu (role_id, menu_id) VALUES (?, ?)`, rid, mid); err != nil {
-			return nil, fmt.Errorf("ruoyi: link menu: %w", err)
+	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		res, err := exec.ExecContext(txCtx,
+			`INSERT INTO sys_role (role_name, role_key, role_sort, data_scope, status, create_by, create_time, remark)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			req.RoleName, req.RoleKey, req.RoleSort, defaultDataScope(req.DataScope), req.Status, userName(txCtx), nowSeconds(), req.Remark)
+		if err != nil {
+			return fmt.Errorf("ruoyi: insert role: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("ruoyi: commit role: %w", err)
+		rid, err := res.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("ruoyi: last insert id: %w", err)
+		}
+		for _, mid := range req.MenuIDs {
+			if _, err := exec.ExecContext(txCtx, `INSERT OR IGNORE INTO sys_role_menu (role_id, menu_id) VALUES (?, ?)`, rid, mid); err != nil {
+				return fmt.Errorf("ruoyi: link menu: %w", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return rc(), nil
 }
@@ -549,30 +592,31 @@ func (s *Store) getRole(ctx context.Context, req *RoleGetReq) (*RoleR, error) {
 }
 
 func (s *Store) editRole(ctx context.Context, req *RoleBody) (*R, error) {
-	if req.RoleID == 1 && !isSuperAdmin(ctx) {
-		return &R{}, errAdminProtected
+	if (req.RoleID == 1 || req.RoleKey == "admin") && !isSuperAdmin(ctx) {
+		return nil, errAdminProtected
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("ruoyi: begin tx: %w", err)
+	if err := s.checkRoleMenusAllowed(ctx, req.MenuIDs); err != nil {
+		return nil, err
 	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE sys_role SET role_name = ?, role_key = ?, role_sort = ?, data_scope = ?, status = ?, update_by = ?, update_time = ?, remark = ?
-		 WHERE role_id = ? AND del_flag = '0'`,
-		req.RoleName, req.RoleKey, req.RoleSort, defaultDataScope(req.DataScope), req.Status, userName(ctx), nowSeconds(), req.Remark, req.RoleID); err != nil {
-		return nil, fmt.Errorf("ruoyi: update role: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sys_role_menu WHERE role_id = ?`, req.RoleID); err != nil {
-		return nil, fmt.Errorf("ruoyi: clear menus: %w", err)
-	}
-	for _, mid := range req.MenuIDs {
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO sys_role_menu (role_id, menu_id) VALUES (?, ?)`, req.RoleID, mid); err != nil {
-			return nil, fmt.Errorf("ruoyi: link menu: %w", err)
+	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		if _, err := exec.ExecContext(txCtx,
+			`UPDATE sys_role SET role_name = ?, role_key = ?, role_sort = ?, data_scope = ?, status = ?, update_by = ?, update_time = ?, remark = ?
+			 WHERE role_id = ? AND del_flag = '0'`,
+			req.RoleName, req.RoleKey, req.RoleSort, defaultDataScope(req.DataScope), req.Status, userName(txCtx), nowSeconds(), req.Remark, req.RoleID); err != nil {
+			return fmt.Errorf("ruoyi: update role: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("ruoyi: commit role edit: %w", err)
+		if _, err := exec.ExecContext(txCtx, `DELETE FROM sys_role_menu WHERE role_id = ?`, req.RoleID); err != nil {
+			return fmt.Errorf("ruoyi: clear menus: %w", err)
+		}
+		for _, mid := range req.MenuIDs {
+			if _, err := exec.ExecContext(txCtx, `INSERT OR IGNORE INTO sys_role_menu (role_id, menu_id) VALUES (?, ?)`, req.RoleID, mid); err != nil {
+				return fmt.Errorf("ruoyi: link menu: %w", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return rc(), nil
 }

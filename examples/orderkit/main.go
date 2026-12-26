@@ -100,7 +100,13 @@ type statusCapture struct {
 	status int
 }
 
+func (s *statusCapture) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
 func (s *statusCapture) WriteHeader(code int) {
+	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
+		s.ResponseWriter.WriteHeader(code)
+		return
+	}
 	s.status = code
 	s.ResponseWriter.WriteHeader(code)
 }
@@ -136,7 +142,7 @@ func buildOrderkit(cfg *AppConfig) (*host.Host, *httpx.Server, *obs.AdminServer,
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("limiter: %w", err)
 	}
-	limiterMW, err := resilience.RateLimit(lim, func(r *http.Request) (string, bool) { return r.RemoteAddr, true })
+	limiterMW, err := resilience.RateLimit(lim, func(r *http.Request) (string, bool) { return resilience.ClientIP(r, nil), true })
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("ratelimit: %w", err)
 	}

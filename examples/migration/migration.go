@@ -60,7 +60,8 @@ func (s *OrderStore) Create(owner, sku string, quantity int) *Order {
 		Owner:    owner,
 	}
 	s.orders[o.ID] = o
-	return o
+	cp := *o
+	return &cp
 }
 
 // Get 按编号取订单快照，避免并发 Cancel 与调用方读写同一指针产生数据竞态。
