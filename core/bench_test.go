@@ -21,15 +21,15 @@ type benchPing struct {
 }
 
 type benchOrderReq struct {
-	ID    int64  `bind:"path:id" validate:"required,gt=0"`
-	Page  int    `bind:"query:page" validate:"gte=0"`
 	Trace string `bind:"header:X-Trace-Id"`
 	Note  string `json:"note" validate:"required,max=64"`
+	ID    int64  `bind:"path:id" validate:"required,gt=0"`
+	Page  int    `bind:"query:page" validate:"gte=0"`
 }
 
 type benchOrderResp struct {
-	ID   int64  `json:"id"`
 	Note string `json:"note"`
+	ID   int64  `json:"id"`
 }
 
 // benchVerifier 固定放行并携带 perms，模拟已登录主体。
@@ -98,6 +98,7 @@ func benchServeNoBody(b *testing.B, h http.Handler, target string) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
+		clear(rec.Header())
 		rec.Body.Reset()
 		rec.Code = http.StatusOK
 		rec.Flushed = false
@@ -126,6 +127,7 @@ func benchServeBody(b *testing.B, h http.Handler, target, body string) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
+		clear(rec.Header())
 		rec.Body.Reset()
 		rec.Code = http.StatusOK
 		rec.Flushed = false
@@ -157,7 +159,7 @@ func BenchmarkBindRoute(b *testing.B) {
 // BenchmarkMiddlewareChain 预算：<5µs/op、<=18 allocs/op。
 // 分配预算 18 为 Go 1.27 stdlib 下限（json v2 内核 + ServeMux + header map），
 // 2026-12-14 用户裁决修订（原 <=15），依据 U-P610-1（H026/H028）。
-// 链：Recover + RequestID + MaxBody + AccessLog + Auth Gate。
+// 链：RequestID + AccessLog + Recover + MaxBody + ServeMux + Auth Gate。
 func BenchmarkMiddlewareChain(b *testing.B) {
 	app := benchApp(b)
 	benchServeBody(b, app.Handler(), "/orders/7/review?page=1", `{"note":"bench"}`)

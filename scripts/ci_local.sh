@@ -35,6 +35,17 @@ main() {
   echo; echo "=== vet ==="
   go vet ./...
 
+  echo; echo "=== golangci-lint ==="
+  if command -v golangci-lint >/dev/null 2>&1; then
+    if golangci-lint version 2>/dev/null | grep -qE 'version v?2\.'; then
+      golangci-lint run ./...
+    else
+      echo "INFO: golangci-lint found but is not v2; skipping (install golangci-lint v2 to enable)"
+    fi
+  else
+    echo "INFO: golangci-lint not installed locally; skipping (install golangci-lint v2 to enable)"
+  fi
+
   echo; echo "=== test -race ==="
   go test -race -count=1 ./...
 
