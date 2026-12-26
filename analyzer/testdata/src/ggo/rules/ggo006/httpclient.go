@@ -1,12 +1,22 @@
-// Package clients exercises GGO006 alone: http.Client and http.DefaultClient
-// must carry an explicit Timeout.
 package clients
 
 import (
-	"net/http"
+	nethttp "net/http"
 	"time"
 )
 
-var client = &http.Client{} // want `http.Client created without a Timeout`
-var clientOK = &http.Client{Timeout: 5 * time.Second}
-var defaultClient = http.DefaultClient // want `http.DefaultClient has no Timeout`
+var client = &nethttp.Client{}               // want `http.Client created without a Timeout`
+var clientZero = &nethttp.Client{Timeout: 0} // want `http.Client created without a Timeout`
+var clientOK = &nethttp.Client{Timeout: 5 * time.Second}
+var clientRespHdrOK = &nethttp.Client{Transport: &nethttp.Transport{ResponseHeaderTimeout: 3 * time.Second}}
+var defaultClient = nethttp.DefaultClient // want `http.DefaultClient has no Timeout`
+
+// ggo:allow GGO006 — SSE long-lived connection
+var sseClient = &nethttp.Client{}
+
+func fetch(r *nethttp.Request) {
+	_ = r.Header.Get("Content-Type")                    // method on http.Header, NOT http.Get
+	_, _ = nethttp.Get("https://example.com")           // want `uses http.DefaultClient without a Timeout`
+	_, _ = nethttp.Post("https://example.com", "", nil) // want `uses http.DefaultClient without a Timeout`
+	_, _ = nethttp.Head("https://example.com")          // want `uses http.DefaultClient without a Timeout`
+}

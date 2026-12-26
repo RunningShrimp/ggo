@@ -8,9 +8,6 @@ import (
 	"golang.org/x/tools/go/analysis/analysistest"
 )
 
-// testdataDir resolves the fixture root to an absolute path — recent x/tools
-// analysistest versions feed it to the go tool as GOPATH, which rejects
-// relative entries.
 func testdataDir(t *testing.T) string {
 	t.Helper()
 	abs, err := filepath.Abs("testdata")
@@ -20,41 +17,55 @@ func testdataDir(t *testing.T) string {
 	return abs
 }
 
-// ruleFixtures maps every rule to the fixture package that carries its want
-// comments. Each fixture holds the wants of exactly one rule: analysistest
-// runs a single analyzer per Run call, so shared fixtures would leave the
-// other rules' expectations unmatched.
-var ruleFixtures = map[string]string{
-	"GGO001": "ggo/internal/modules/order",
-	"GGO002": "ggo/rules/ggo002",
-	"GGO003": "ggo/internal/modules/pay",
-	"GGO004": "ggo/rules/ggo004",
-	"GGO005": "ggo/rules/ggo005",
-	"GGO006": "ggo/rules/ggo006",
-	"GGO007": "ggo/rules/ggo007",
-	"GGO008": "ggo/rules/ggo008",
-	"GGO009": "ggo/rules/ggo009",
-}
-
-// TestRules runs every built-in analyzer over its own fixture package. The
-// module fixtures need the framework-local import root, so the flags are
-// pinned to the testdata layout before the run.
 func TestRules(t *testing.T) {
+	ruleFixtures := map[string][]string{
+		"GGO001": {"ggo/internal/modules/order", "ggo/internal/modules/order/domain"},
+		"GGO002": {"ggo/rules/ggo002"},
+		"GGO003": {"ggo/internal/modules/pay"},
+		"GGO004": {"ggo/rules/ggo004"},
+		"GGO005": {"ggo/rules/ggo005"},
+		"GGO006": {"ggo/rules/ggo006"},
+		"GGO007": {"ggo/rules/ggo007"},
+		"GGO008": {"ggo/rules/ggo008"},
+		"GGO009": {"ggo/rules/ggo009"},
+	}
 	cfg := DefaultConfig()
 	cfg.ModulesRoot = "ggo/internal/modules"
 	cfg.AllowedShared = []string{"ggo/internal/platform"}
-	setFlag(t, ggo009, "hot-packages", "ggo/rules/ggo009")
 
 	for _, a := range cfg.analyzers() {
 		a := a
-		pkg, ok := ruleFixtures[a.Name]
+		pkgs, ok := ruleFixtures[a.Name]
 		if !ok {
 			t.Fatalf("no fixture registered for %s", a.Name)
 		}
+		if a.Name == "GGO009" {
+			setFlag(t, a, "hot-packages", "ggo/rules/ggo009")
+		}
 		t.Run(a.Name, func(t *testing.T) {
-			analysistest.Run(t, testdataDir(t), a, pkg)
+			analysistest.Run(t, testdataDir(t), a, pkgs...)
 		})
 	}
+}
+
+func TestNoGlobalAnalyzerFlagPollution(t *testing.T) {
+	a1 := findAnalyzer(t, All(), "GGO009")
+	setFlag(t, a1, "hot-packages", "example.org/custom")
+	a2 := findAnalyzer(t, All(), "GGO009")
+	if got := a2.Flags.Lookup("hot-packages").Value.String(); got != corePkg {
+		t.Fatalf("global flag pollution detected: second GGO009 has hot-packages=%q, want %q", got, corePkg)
+	}
+}
+
+func findAnalyzer(t *testing.T, list []*analysis.Analyzer, name string) *analysis.Analyzer {
+	t.Helper()
+	for _, a := range list {
+		if a.Name == name {
+			return a
+		}
+	}
+	t.Fatalf("analyzer %s not found", name)
+	return nil
 }
 
 func setFlag(t *testing.T, a *analysis.Analyzer, name, value string) {

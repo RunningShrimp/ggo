@@ -3,1061 +3,630 @@ package analyzer
 import (
 	"flag"
 	"go/ast"
+	"go/constant"
 	"go/printer"
 	"go/token"
 	"go/types"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/inspect"
+	"golang.org/x/tools/go/ast/inspector"
 )
 
-// corePkg is the import path of the framework kernel. Rules resolve
-// framework symbols against this path through type information, so import
-// aliases and dot-imports are handled correctly.
-const corePkg = "github.com/RunningShrimp/ggo/core"
+const (
+	corePkg  = "github.com/RunningShrimp/ggo/core"
+	httpxPkg = "github.com/RunningShrimp/ggo/core/httpx"
+)
 
-// ruleFix carries the advisory "报错即 Prompt" suggested_fix per rule. It is
-// applied by the run layer; analysistest fixtures only assert messages.
-var ruleFix = map[string]string{
-	"GGO001": "Route the dependency through internal/modules/<B>/contract (an interface owned by the consumer) or move shared code to an allowed_shared package.",
-	"GGO002": "Apply the Single Handling Rule: either wrap and return the error (%w), or log it once at the boundary — never both in the same branch.",
-	"GGO003": "Remove func init() and the package-level dependency; construct them in the module constructor and hand them over with functional options.",
-	"GGO004": "Add core.RequirePerm(\"<domain:action>\"), core.RequireAuth(), or core.Public() to the endpoint options (or declare //ggo:auth-inherited when the route group already enforces auth).",
-	"GGO005": "Propagate the ctx parameter (or use context.WithoutCancel(ctx) for intentionally detached work).",
-	"GGO006": "Set an explicit Timeout on the http.Client (e.g. &http.Client{Timeout: 5 * time.Second}).",
-	"GGO007": "Use bounded label values (route template, status class); never raw IDs or URL paths.",
-	"GGO008": "Convert the constructor to functional options returning error: NewX(opts ...XOption) (*X, error) (an optional leading context.Context is allowed for constructors performing I/O).",
-	"GGO009": "Move reflection into startup plan compilation (compileBindPlan/deriveSchema/makeValidators) and call only precompiled closures on the request path; register a sanctioned residual with a // ggo:allow GGO009 line comment.",
+var (
+	allowRe   = regexp.MustCompile(`^//\s*ggo:allow\s+(GGO[0-9]{3})(?:$|\s|[:—-])`)
+	errorType = types.Universe.Lookup("error").Type()
+	ruleFixes = [9]string{
+		"Import only <module>/contract (or subpackages) or allowed_shared; keep domain/app free of contrib/.",
+		"Single Handling Rule: wrap (%w) or log once, never both in one branch.",
+		"Remove func init() and package-level stateful deps/maps (or // ggo:allow GGO003).",
+		"Add explicit Public(), RequireAuth(), or non-empty RequirePerm(\"<domain:action>\").",
+		"Propagate ctx (or context.WithoutCancel(ctx), or // ggo:allow GGO005).",
+		"Set a non-zero Timeout on http.Client (or Transport.ResponseHeaderTimeout).",
+		"Use bounded label values (constants/route templates), not dynamic vars or URL paths.",
+		"Use functional options returning error: NewX(opts ...Option) (*T, error).",
+		"Avoid unsafe APIs in core subpackages and uncached type/tag reflection on hot paths.",
+	}
+)
+
+func ruleFixFor(r string) string {
+	if len(r) == 6 && strings.HasPrefix(r, "GGO00") && r[5] >= '1' && r[5] <= '9' {
+		return ruleFixes[r[5]-'1']
+	}
+	return ""
 }
 
-// shared helpers ----------------------------------------------------------
+func All() []*analysis.Analyzer { return DefaultConfig().analyzers() }
 
-// unwrapGenericFun returns the underlying selector expression of a call's
-// Fun, transparently unwrapping generic instantiation index expressions.
-func unwrapGenericFun(fun ast.Expr) *ast.SelectorExpr {
-	switch f := fun.(type) {
-	case *ast.SelectorExpr:
-		return f
-	case *ast.IndexExpr:
-		if sel, ok := f.X.(*ast.SelectorExpr); ok {
-			return sel
+func (cfg Config) analyzers() []*analysis.Analyzer {
+	mk := func(name string, run func(*analysis.Pass) (any, error), flags map[string]string) *analysis.Analyzer {
+		var fs flag.FlagSet
+		for k, v := range flags {
+			fs.String(k, v, "")
 		}
-	case *ast.IndexListExpr:
-		if sel, ok := f.X.(*ast.SelectorExpr); ok {
-			return sel
+		return &analysis.Analyzer{Name: name, Doc: ruleFixFor(name), Requires: []*analysis.Analyzer{inspect.Analyzer}, Flags: fs, Run: run}
+	}
+	return []*analysis.Analyzer{
+		mk("GGO001", runGGO001, map[string]string{"modules-root": cfg.ModulesRoot, "public-contracts": strings.Join(cfg.PublicContracts, ","), "allowed-shared": strings.Join(cfg.AllowedShared, ",")}),
+		mk("GGO002", runGGO002, nil), mk("GGO003", runGGO003, nil), mk("GGO004", runGGO004, nil), mk("GGO005", runGGO005, nil),
+		mk("GGO006", runGGO006, nil), mk("GGO007", runGGO007, nil), mk("GGO008", runGGO008, nil), mk("GGO009", runGGO009, map[string]string{"hot-packages": corePkg}),
+	}
+}
+
+func flagOr(pass *analysis.Pass, name, fallback string) string {
+	if v := pass.Analyzer.Flags.Lookup(name); pass.Analyzer != nil && v != nil {
+		return v.Value.String()
+	}
+	return fallback
+}
+
+func splitList(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+}
+
+func isTestFile(pass *analysis.Pass, f *ast.File) bool {
+	tf := pass.Fset.File(f.Pos())
+	return tf != nil && strings.HasSuffix(tf.Name(), "_test.go")
+}
+
+func allowIndex(pass *analysis.Pass, rule string) map[*ast.File]map[int]bool {
+	idx := make(map[*ast.File]map[int]bool, len(pass.Files))
+	for _, f := range pass.Files {
+		m := map[int]bool{}
+		for _, cg := range f.Comments {
+			for _, c := range cg.List {
+				if sub := allowRe.FindStringSubmatch(c.Text); len(sub) == 2 && sub[1] == rule {
+					m[pass.Fset.Position(c.Pos()).Line] = true
+				}
+			}
 		}
+		idx[f] = m
+	}
+	return idx
+}
+
+func fileOf(pass *analysis.Pass, pos token.Pos) *ast.File {
+	if i := slices.IndexFunc(pass.Files, func(f *ast.File) bool { return pos >= f.Pos() && pos <= f.End() }); i >= 0 {
+		return pass.Files[i]
 	}
 	return nil
 }
 
-// coreFuncOf resolves the function object selected by a call whose Fun is a
-// selector into the framework core package. Returns nil when the callee is
-// not a core.* function.
-func coreFuncOf(pass *analysis.Pass, call *ast.CallExpr) *types.Func {
-	sel := unwrapGenericFun(call.Fun)
-	if sel == nil {
-		return nil
-	}
-	obj, ok := pass.TypesInfo.ObjectOf(sel.Sel).(*types.Func)
-	if !ok || obj == nil || obj.Pkg() == nil || obj.Pkg().Path() != corePkg {
-		return nil
-	}
-	return obj
-}
-
-// newFlagSet builds the analyzer flag set from string defaults.
-func newFlagSet(defaults map[string]string) flag.FlagSet {
-	var fs flag.FlagSet
-	for k, v := range defaults {
-		fs.String(k, v, "")
-	}
-	return fs
-}
-
-func flagOr(pass *analysis.Pass, name, fallback string) string {
-	if pass.Analyzer == nil {
-		return fallback
-	}
-	v := pass.Analyzer.Flags.Lookup(name)
-	if v == nil {
-		return fallback
-	}
-	return v.Value.String()
-}
-
-func splitList(s string) []string {
-	if strings.TrimSpace(s) == "" {
-		return nil
-	}
-	parts := strings.Split(s, ",")
-	out := parts[:0]
-	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
+func visitProd(pass *analysis.Pass, rule string, types []ast.Node, fn func(ast.Node, map[int]bool)) {
+	idx, insp := allowIndex(pass, rule), pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	insp.Preorder(types, func(n ast.Node) {
+		if f := fileOf(pass, n.Pos()); f != nil && !isTestFile(pass, f) && !idx[f][pass.Fset.Position(n.Pos()).Line] && !idx[f][pass.Fset.Position(n.Pos()).Line-1] {
+			fn(n, idx[f])
 		}
-	}
-	return out
+	})
 }
 
-// fileIsTest reports whether the file is a Go test file. Rules skip test
-// files by default (documented false-positive avoidance strategy).
-func fileIsTest(pass *analysis.Pass, f *ast.File) bool {
-	tf := pass.Fset.File(f.Pos())
-	if tf == nil {
-		return false
-	}
-	return strings.HasSuffix(tf.Name(), "_test.go")
-}
-
-// hasDirectiveNear reports whether the directive comment (e.g. //ggo:detach)
-// sits on the same line as node or on the line immediately above it.
-func hasDirectiveNear(pass *analysis.Pass, node ast.Node, directive string) bool {
-	nodeLine := pass.Fset.Position(node.Pos()).Line
-	for _, f := range pass.Files {
-		if !containsPos(f, node.Pos()) {
-			continue
-		}
-		for _, cg := range f.Comments {
-			endLine := pass.Fset.Position(cg.End()).Line
-			startLine := pass.Fset.Position(cg.Pos()).Line
-			if endLine == nodeLine-1 || (startLine <= nodeLine && endLine >= nodeLine) {
-				for _, c := range cg.List {
-					if strings.Contains(c.Text, "//"+directive) {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
-}
-
-// enclosingFuncName returns the name of the (single) function declaration
-// containing pos — the baseline fingerprint granularity. Empty at package
-// level.
 func enclosingFuncName(pass *analysis.Pass, pos token.Pos) string {
 	for _, f := range pass.Files {
-		if !containsPos(f, pos) {
-			continue
-		}
-		for _, decl := range f.Decls {
-			if fd, ok := decl.(*ast.FuncDecl); ok && containsPos(fd, pos) {
-				name := fd.Name.Name
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && pos >= fd.Pos() && pos <= fd.End() {
 				if fd.Recv != nil && len(fd.Recv.List) > 0 {
-					if t := pass.TypesInfo.TypeOf(fd.Recv.List[0].Type); t != nil {
-						name = types.TypeString(t, nil) + "." + name
-					}
+					return types.TypeString(pass.TypesInfo.TypeOf(fd.Recv.List[0].Type), nil) + "." + fd.Name.Name
 				}
-				return name
+				return fd.Name.Name
 			}
 		}
 	}
 	return ""
 }
 
-func containsPos(n ast.Node, pos token.Pos) bool {
-	return pos >= n.Pos() && pos <= n.End()
-}
-
-// Configuration paths are relative to the enclosing go.mod. Drivers without
-// module metadata and callers supplying a full import path keep their prefix.
-func moduleImportPath(pass *analysis.Pass, prefix string) string {
-	prefix = path.Clean(prefix)
-	if pass.Module == nil || prefix == pass.Module.Path || strings.HasPrefix(prefix, pass.Module.Path+"/") {
-		return prefix
-	}
-	return path.Join(pass.Module.Path, prefix)
-}
-
-// moduleOf extracts the module segment (the path element right after
-// modulesRoot) from a package or import path. ok is false when the path is
-// not inside the modules tree.
-func moduleOf(path, modulesRoot string) (module string, rest string, ok bool) {
-	rel, ok := strings.CutPrefix(path, modulesRoot+"/")
-	if !ok || rel == "" {
-		return "", "", false
-	}
-	mod, sub, _ := strings.Cut(rel, "/")
-	return mod, sub, true
-}
-
-// GGO001 — module import boundary ----------------------------------------
-
-func (cfg Config) moduleBoundaryRule() *analysis.Analyzer {
-	return &analysis.Analyzer{
-		Name: "GGO001",
-		Doc:  "reports cross-module implementation imports under internal/modules/<A> that bypass the <B>/contract boundary",
-		Flags: newFlagSet(map[string]string{
-			"modules-root":     cfg.ModulesRoot,
-			"public-contracts": strings.Join(cfg.PublicContracts, ","),
-			"allowed-shared":   strings.Join(cfg.AllowedShared, ","),
-		}),
-		Run: runGGO001,
-	}
-}
-
-func runGGO001(pass *analysis.Pass) (interface{}, error) {
-	root := moduleImportPath(pass, flagOr(pass, "modules-root", DefaultConfig().ModulesRoot))
-	curMod, _, inModules := moduleOf(pass.Pkg.Path(), root)
-	if !inModules {
-		return nil, nil
-	}
-	contracts := splitList(flagOr(pass, "public-contracts", "contract"))
-	shared := splitList(flagOr(pass, "allowed-shared", ""))
-	for i, prefix := range shared {
-		shared[i] = moduleImportPath(pass, prefix)
-	}
-	for _, f := range pass.Files {
-		if fileIsTest(pass, f) {
-			continue
-		}
-		for _, imp := range f.Imports {
-			ipath := strings.Trim(imp.Path.Value, `"`)
-			other, sub, ok := moduleOf(ipath, root)
-			if !ok || other == curMod {
-				continue
-			}
-			if inPackageList(ipath, shared) {
-				continue
-			}
-			if isContractSuffix(sub, contracts) {
-				continue
-			}
-			pass.Reportf(imp.Pos(), "module %s imports implementation package of module %s (%q); only contract subpackages are allowed", curMod, other, ipath)
-		}
-	}
-	return nil, nil
-}
-
-func isContractSuffix(sub string, contracts []string) bool {
-	if sub == "" {
-		return false
-	}
-	for _, c := range contracts {
-		if sub == c || strings.HasSuffix(sub, "/"+c) {
-			return true
-		}
-	}
-	return false
-}
-
-// GGO002 — explicit endpoint auth policy ----------------------------------
-
-var ggo002 = &analysis.Analyzer{
-	Name: "GGO002",
-	Doc:  "reports branches that both log with slog.Error* and return the same error (duplicated handling down the call chain)",
-	Run:  runSlogDoubleHandle,
-}
-
-// runEndpointAuthPolicy implements GGO004 (declared below; the body lives
-// beside the shared endpoint helpers).
-func runEndpointAuthPolicy(pass *analysis.Pass) (interface{}, error) {
-	for _, f := range pass.Files {
-		if fileIsTest(pass, f) {
-			continue
-		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			fn := coreFuncOf(pass, call)
-			if fn == nil || !endpointRegisterName(fn.Name()) {
-				return true
-			}
-			if hasDirectiveNear(pass, call, "ggo:auth-inherited") {
-				return true
-			}
-			if hasAuthOption(pass, call.Args[endpointOptionFrom(call):]) {
-				return true
-			}
-			pattern := endpointPattern(call)
-			pass.Reportf(call.Pos(), "endpoint %s %s has no explicit auth policy option", registerVerb(fn.Name()), pattern)
-			return true
-		})
-	}
-	return nil, nil
-}
-
-func endpointRegisterName(name string) bool {
-	switch name {
-	case "Get", "Post", "Put", "Patch", "Delete", "Raw":
-		return true
-	}
-	return false
-}
-
-// registerVerb maps the registration function to the HTTP verb used in the
-// diagnostic reason.
-func registerVerb(fn string) string {
-	if fn == "Raw" {
-		return "ANY"
-	}
-	return strings.ToUpper(fn)
-}
-
-// endpointPattern extracts the string-literal route pattern for diagnostics.
-func endpointPattern(call *ast.CallExpr) string {
-	if len(call.Args) < 2 {
-		return "?"
-	}
-	if lit, ok := call.Args[1].(*ast.BasicLit); ok {
-		return strings.Trim(lit.Value, "`\"")
-	}
-	return nodeTextInline(call.Args[1])
-}
-
-func nodeTextInline(e ast.Expr) string {
-	var sb strings.Builder
-	if err := printer.Fprint(&sb, token.NewFileSet(), e); err != nil {
-		return "?"
-	}
-	s := sb.String()
-	if len(s) > 60 {
-		s = s[:57] + "..."
-	}
-	return s
-}
-
-// endpointOptionFrom returns the first variadic option index. Framework
-// signature: (router, pattern, handler, opts...). Raw uses the same shape.
-func endpointOptionFrom(call *ast.CallExpr) int {
-	if len(call.Args) <= 3 {
-		return len(call.Args)
-	}
-	return 3
-}
-
-// hasAuthOption scans option expressions for calls to core.Public,
-// core.RequireAuth or core.RequirePerm.
-func hasAuthOption(pass *analysis.Pass, opts []ast.Expr) bool {
-	for _, o := range opts {
-		var call *ast.CallExpr
-		switch v := o.(type) {
-		case *ast.CallExpr:
-			call = v
-		case *ast.CompositeLit: // static []core.EndpointOption{...}
-			for _, el := range v.Elts {
-				if c, ok := el.(*ast.CallExpr); ok && isAuthOptionCall(pass, c) {
-					return true
-				}
-			}
-			continue
-		default:
-			continue
-		}
-		if isAuthOptionCall(pass, call) {
-			return true
-		}
-	}
-	return false
-}
-
-func isAuthOptionCall(pass *analysis.Pass, call *ast.CallExpr) bool {
-	fn := coreFuncOf(pass, call)
-	if fn == nil {
-		return false
-	}
-	switch fn.Name() {
-	case "Public", "RequireAuth", "RequirePerm":
-		return true
-	}
-	return false
-}
-
-// GGO003 — no init() / package-level stateful dependencies ----------------
-
-func (cfg Config) moduleStateRule() *analysis.Analyzer {
-	return &analysis.Analyzer{
-		Name: "GGO003",
-		Doc:  "reports func init() and package-level *sql.DB / *http.Client / redis client declarations in business modules, including their _test.go files (V-3, 2026-12-13); a // ggo:allow comment on the declaration line exempts sanctioned test stubs",
-		Flags: newFlagSet(map[string]string{
-			"modules-root": cfg.ModulesRoot,
-		}),
-		Run: runGGO003,
-	}
-}
-
-// statefulDep matches pointer-to-named types that represent stateful
-// external dependencies at package level.
-func statefulDep(t types.Type) (display string, blocked bool) {
-	ptr, ok := t.(*types.Pointer)
-	if !ok {
-		return "", false
-	}
-	named, ok := ptr.Elem().(*types.Named)
-	if !ok || named.Obj().Pkg() == nil {
-		return "", false
-	}
-	pkgPath := named.Obj().Pkg().Path()
-	name := named.Obj().Name()
-	switch {
-	case name == "DB" && pkgPath == "database/sql":
-		return "*sql.DB", true
-	case name == "Client" && pkgPath == "net/http":
-		return "*http.Client", true
-	case name == "Client" && strings.Contains(pkgPath, "redis"):
-		return "*" + named.Obj().Pkg().Name() + ".Client", true
-	}
-	return "", false
-}
-
-// allowLines records the line numbers of f that carry a ggo:allow exemption
-// comment. It is the sanctioned escape hatch for test-only stubs (e.g.
-// sql.Register drivers in _test.go files); see AGENTS.md V-3.
-func allowLines(pass *analysis.Pass, f *ast.File) map[int]bool {
-	allow := make(map[int]bool)
-	for _, cg := range f.Comments {
-		for _, c := range cg.List {
-			if strings.Contains(c.Text, "ggo:allow") {
-				allow[pass.Fset.Position(c.Pos()).Line] = true
-			}
-		}
-	}
-	return allow
-}
-
-func runGGO003(pass *analysis.Pass) (interface{}, error) {
-	if p := pass.Pkg.Path(); p == "main" || strings.HasSuffix(p, ".test") {
-		// Synthesized test main from a Tests:true load (go list testmain);
-		// not a business module. Real module packages live under modules-root
-		// and are never package main.
-		return nil, nil
-	}
-	root := moduleImportPath(pass, flagOr(pass, "modules-root", DefaultConfig().ModulesRoot))
-	if _, _, inModules := moduleOf(pass.Pkg.Path(), root); !inModules {
-		return nil, nil
-	}
-	for _, f := range pass.Files {
-		// V-3（2026-12-13 裁决）：GGO003 覆盖模块内 _test.go。测试桩的合法
-		// 例外用带 GGO003 的行注释 ggo:allow 留痕（GGO008/GGO009 各自识别本规则号）。
-		allow := allowLines(pass, f)
-		for _, decl := range f.Decls {
-			fd, ok := decl.(*ast.FuncDecl)
-			if ok && fd.Recv == nil && fd.Name.Name == "init" {
-				if allow[pass.Fset.Position(fd.Pos()).Line] || allow[pass.Fset.Position(fd.End()).Line] {
-					continue
-				}
-				pass.Reportf(fd.Pos(), "business modules must not declare func init(): initialization order is implicit and untestable")
-				continue
-			}
-			gd, ok := decl.(*ast.GenDecl)
-			if !ok || gd.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range gd.Specs {
-				vs, ok := spec.(*ast.ValueSpec)
-				if !ok {
-					continue
-				}
-				if allow[pass.Fset.Position(vs.Pos()).Line] || allow[pass.Fset.Position(vs.End()).Line] {
-					continue
-				}
-				for i, name := range vs.Names {
-					var t types.Type
-					if vs.Type != nil {
-						t = pass.TypesInfo.TypeOf(vs.Type)
-					} else if i < len(vs.Values) {
-						t = pass.TypesInfo.TypeOf(vs.Values[i])
-					}
-					if t == nil {
-						continue
-					}
-					if display, blocked := statefulDep(t); blocked {
-						pass.Reportf(name.Pos(), "package-level stateful dependency %s (%s) is not allowed; inject it through the module constructor", name.Name, display)
-					}
-				}
-			}
-		}
-	}
-	return nil, nil
-}
-
-// GGO004 — endpoint auth policy rule ---------------------------------------
-
-var ggo004 = &analysis.Analyzer{
-	Name: "GGO004",
-	Doc:  "reports endpoint registrations without an explicit auth policy option (Public/RequireAuth/RequirePerm)",
-	Run:  runEndpointAuthPolicy,
-}
-
-func runSlogDoubleHandle(pass *analysis.Pass) (interface{}, error) {
-	for _, f := range pass.Files {
-		if fileIsTest(pass, f) || pass.Pkg.Path() == corePkg {
-			continue
-		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			ifStmt, ok := n.(*ast.IfStmt)
-			if !ok {
-				return true
-			}
-			errObj := errGuardObject(pass, ifStmt)
-			if errObj == nil {
-				return true
-			}
-			logged := false
-			returned := false
-			ast.Inspect(ifStmt.Body, func(b ast.Node) bool {
-				switch v := b.(type) {
-				case *ast.CallExpr:
-					if isSlogErrorCall(pass, v) {
-						logged = true
-					}
-				case *ast.ReturnStmt:
-					for _, res := range v.Results {
-						if id, ok := res.(*ast.Ident); ok && pass.TypesInfo.ObjectOf(id) == errObj {
-							returned = true
-						}
-					}
-				}
-				return true
-			})
-			if logged && returned {
-				pass.Reportf(ifStmt.Pos(), "error is logged and returned in the same branch (Single Handling Rule violation): it will be logged once per wrapping layer")
-			}
-			return true
-		})
-	}
-	return nil, nil
-}
-
-// errGuardObject resolves the error identifier guarded by `if err != nil`.
-func errGuardObject(pass *analysis.Pass, ifStmt *ast.IfStmt) types.Object {
-	bin, ok := ifStmt.Cond.(*ast.BinaryExpr)
-	if !ok || bin.Op != token.NEQ || !isNilIdent(bin.Y) {
-		return nil
-	}
-	id, ok := bin.X.(*ast.Ident)
-	if !ok || !strings.HasPrefix(id.Name, "err") {
-		return nil
-	}
-	return pass.TypesInfo.ObjectOf(id)
-}
-
-func isNilIdent(e ast.Expr) bool {
-	id, ok := e.(*ast.Ident)
-	return ok && id.Name == "nil"
-}
-
-func isSlogErrorCall(pass *analysis.Pass, call *ast.CallExpr) bool {
-	sel := unwrapGenericFun(call.Fun)
-	if sel == nil {
-		return false
-	}
-	fn, ok := pass.TypesInfo.ObjectOf(sel.Sel).(*types.Func)
-	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != "log/slog" {
-		return false
-	}
-	switch fn.Name() {
-	case "Error", "ErrorContext":
-		return true
-	}
-	return false
-}
-
-// GGO005 — context chain ----------------------------------------------------
-
-var ggo005 = &analysis.Analyzer{
-	Name: "GGO005",
-	Doc:  "reports context.Background()/context.TODO() calls inside functions that already take a ctx context.Context parameter",
-	Run:  runGGO005,
-}
-
-func runGGO005(pass *analysis.Pass) (interface{}, error) {
-	for _, f := range pass.Files {
-		if fileIsTest(pass, f) {
-			continue
-		}
-		for _, decl := range f.Decls {
-			fd, ok := decl.(*ast.FuncDecl)
-			if !ok || !takesContext(fd) {
-				continue
-			}
-			if excludedFromContextRule(fd) {
-				continue
-			}
-			if hasDirectiveNear(pass, fd, "ggo:detach") {
-				continue
-			}
-			ast.Inspect(fd.Body, func(b ast.Node) bool {
-				call, ok := b.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				sel := unwrapGenericFun(call.Fun)
-				if sel == nil {
-					return true
-				}
-				fn, ok := pass.TypesInfo.ObjectOf(sel.Sel).(*types.Func)
-				if !ok || fn.Pkg() == nil || fn.Pkg().Path() != "context" {
-					return true
-				}
-				if fn.Name() == "Background" || fn.Name() == "TODO" {
-					pass.Reportf(call.Pos(), "context.%s breaks the context chain inside %s: use the ctx parameter (or context.WithoutCancel(ctx) for deliberate detachment)", fn.Name(), fd.Name.Name)
-				}
-				return true
-			})
-		}
-	}
-	return nil, nil
-}
-
-func takesContext(fd *ast.FuncDecl) bool {
-	if fd.Type.Params == nil {
-		return false
-	}
-	for _, field := range fd.Type.Params.List {
-		if isContextType(field.Type) {
-			return true
-		}
-	}
-	return false
-}
-
-// isContextType reports whether expr denotes context.Context. Without type
-// info (plain AST in fixtures without import), fall back to syntactic
-// matching of the selector.
-func isContextType(expr ast.Expr) bool {
-	if sel, ok := expr.(*ast.SelectorExpr); ok {
-		if id, ok := sel.X.(*ast.Ident); ok && id.Name == "context" && sel.Sel.Name == "Context" {
-			return true
-		}
-	}
-	if id, ok := expr.(*ast.Ident); ok && id.Name == "Context" {
-		return true
-	}
-	return false
-}
-
-func excludedFromContextRule(fd *ast.FuncDecl) bool {
-	switch {
-	case fd.Name.Name == "main":
-		return true
-	case strings.HasPrefix(fd.Name.Name, "Test"),
-		strings.HasPrefix(fd.Name.Name, "Benchmark"),
-		strings.HasPrefix(fd.Name.Name, "Fuzz"):
-		return true
-	}
-	return false
-}
-
-// GGO006 — http.Client timeout ----------------------------------------------
-
-var ggo006 = &analysis.Analyzer{
-	Name: "GGO006",
-	Doc:  "reports &http.Client{} literals without Timeout and http.DefaultClient usage",
-	Run:  runGGO006,
-}
-
-func runGGO006(pass *analysis.Pass) (interface{}, error) {
-	for _, f := range pass.Files {
-		if fileIsTest(pass, f) {
-			continue
-		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			switch v := n.(type) {
-			case *ast.CompositeLit:
-				if isHTTPClientType(pass, v.Type) {
-					if !hasTimeoutField(v) {
-						pass.Reportf(v.Pos(), "http.Client created without a Timeout: a slow downstream will exhaust goroutines and connections")
-					}
-				}
-			case *ast.SelectorExpr:
-				if id, ok := v.X.(*ast.Ident); ok && id.Name == "http" && v.Sel.Name == "DefaultClient" {
-					obj := pass.TypesInfo.ObjectOf(v.Sel)
-					if obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "net/http" {
-						pass.Reportf(v.Pos(), "http.DefaultClient has no Timeout: construct a client with an explicit Timeout instead")
-					}
-				}
-			}
-			return true
-		})
-	}
-	return nil, nil
-}
-
-func isHTTPClientType(pass *analysis.Pass, expr ast.Expr) bool {
-	t := pass.TypesInfo.TypeOf(expr)
-	if t == nil {
-		return false
-	}
-	named := func(ty types.Type) *types.Named {
-		if n, ok := ty.(*types.Named); ok {
-			return n
-		}
-		if ptr, ok := ty.(*types.Pointer); ok {
-			n, _ := ptr.Elem().(*types.Named)
-			return n
-		}
-		return nil
-	}(t)
-	// Both shapes appear in practice: &http.Client{} types the literal as the
-	// value type, *http.Client{} as the pointer type.
-	return named != nil && named.Obj().Name() == "Client" &&
-		named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "net/http"
-}
-
-func hasTimeoutField(lit *ast.CompositeLit) bool {
-	for _, elt := range lit.Elts {
-		kv, ok := elt.(*ast.KeyValueExpr)
-		if !ok {
-			continue
-		}
-		if id, ok := kv.Key.(*ast.Ident); ok && id.Name == "Timeout" {
-			return true
-		}
-	}
-	return false
-}
-
-// GGO007 — high-cardinality metric labels -----------------------------------
-
-var ggo007 = &analysis.Analyzer{
-	Name: "GGO007",
-	Doc:  "reports dynamic identifiers (r.URL.Path, *_id variables) passed into metric label positions",
-	Run:  runGGO007,
-}
-
-var highCardinalityName = regexp.MustCompile(`(?i)^(user|order|trace|request|session)[_]?id$`)
-
-func runGGO007(pass *analysis.Pass) (interface{}, error) {
-	for _, f := range pass.Files {
-		if fileIsTest(pass, f) {
-			continue
-		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			labelArgs, ok := metricLabelArgs(pass, call)
-			if !ok {
-				return true
-			}
-			for _, arg := range labelArgs {
-				if reason, bad := highCardinalityArg(pass, arg); bad {
-					pass.Reportf(arg.Pos(), "high-cardinality metric label (%s): unbounded values will explode metric cardinality", reason)
-				}
-			}
-			return true
-		})
-	}
-	return nil, nil
-}
-
-// metricLabelArgs decides whether call writes metric labels and returns the
-// argument positions carrying label values.
-func metricLabelArgs(pass *analysis.Pass, call *ast.CallExpr) ([]ast.Expr, bool) {
-	sel := unwrapGenericFun(call.Fun)
-	if sel == nil {
-		return nil, false
-	}
-	fn, ok := pass.TypesInfo.ObjectOf(sel.Sel).(*types.Func)
-	if !ok || fn.Pkg() == nil {
-		return nil, false
-	}
-	path := fn.Pkg().Path()
-	switch {
-	case fn.Name() == "WithLabelValues" && strings.HasSuffix(path, "client_golang/prometheus"):
-		return call.Args, true
-	case strings.HasSuffix(path, "otel/attribute"):
-		switch fn.Name() {
-		case "String", "Stringer", "Int", "Int64", "Float", "Float64", "Bool":
-			// attribute.String(key, value): the value position is index 1.
-			if len(call.Args) >= 2 {
-				return call.Args[1:], true
-			}
-		}
-	}
-	return nil, false
-}
-
-func highCardinalityArg(pass *analysis.Pass, arg ast.Expr) (string, bool) {
-	if sel, ok := arg.(*ast.SelectorExpr); ok {
-		// Root the selector chain: r.URL.Path → root = r.URL, leaf = Path.
-		root := sel
-		for {
-			next, ok := root.X.(*ast.SelectorExpr)
-			if !ok {
-				break
-			}
-			root = next
-		}
-		if id, ok := root.X.(*ast.Ident); ok && id.Name == "r" {
-			leaf := sel.Sel.Name
-			switch {
-			case leaf == "RequestURI":
-				return "r.RequestURI", true
-			case leaf == "Path" && isURLSelector(pass, root):
-				return "r.URL.Path", true
-			}
-		}
-	}
-	if id, ok := arg.(*ast.Ident); ok && highCardinalityName.MatchString(id.Name) {
-		return id.Name, true
-	}
-	return "", false
-}
-
-// isURLSelector verifies the chain segment before .Path is http.Request.URL
-// (via type info), not an unrelated struct field.
-func isURLSelector(pass *analysis.Pass, seg *ast.SelectorExpr) bool {
-	if seg.Sel.Name != "URL" {
-		return false
-	}
-	obj := pass.TypesInfo.ObjectOf(seg.Sel)
-	if obj == nil {
-		// No type info (e.g. name shadowing): fall back to the identifier.
-		id, ok := seg.X.(*ast.Ident)
-		return ok && id.Name == "r"
-	}
-	if v, ok := obj.(*types.Var); ok && v.Type() != nil {
-		// The URL selector is the field itself: its type is *url.URL, not the
-		// surrounding *http.Request.
-		s := types.TypeString(v.Type(), nil)
-		return s == "*net/url.URL" || s == "net/url.URL"
-	}
-	return false
-}
-
-// GGO008 — constructors with validation use functional options -----------
-
-var ggo008 = &analysis.Analyzer{
-	Name: "GGO008",
-	Doc:  "reports exported constructors that return error without functional options (optional leading context.Context then opts ...Option) (V-1, 2026-12-15)",
-	Run:  runGGO008,
-}
-
-func runGGO008(pass *analysis.Pass) (interface{}, error) {
-	for _, f := range pass.Files {
-		if fileIsTest(pass, f) {
-			continue
-		}
-		for _, decl := range f.Decls {
-			fd, ok := decl.(*ast.FuncDecl)
-			if !ok || fd.Recv != nil || !isConstructorName(fd.Name.Name) {
-				continue
-			}
-			obj, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func)
-			if !ok {
-				continue
-			}
-			sig, ok := obj.Type().(*types.Signature)
-			if !ok || !hasErrorResult(sig) {
-				continue // constructors without validation/error reporting are out of scope
-			}
-			if functionalOptionsShape(sig) {
-				continue
-			}
-			if hasDirectiveNear(pass, fd, "ggo:allow GGO008") {
-				continue
-			}
-			pass.Reportf(fd.Pos(), "constructor %s returns error without functional options; use NewX(opts ...XOption) (*X, error) so validation failures surface as errors", fd.Name.Name)
-		}
-	}
-	return nil, nil
-}
-
-func isConstructorName(name string) bool {
-	return ast.IsExported(name) && strings.HasPrefix(name, "New") && len(name) > len("New")
-}
-
-func hasErrorResult(sig *types.Signature) bool {
-	errT := types.Universe.Lookup("error").Type()
-	res := sig.Results()
-	for i := 0; i < res.Len(); i++ {
-		if types.Identical(res.At(i).Type(), errT) {
-			return true
-		}
-	}
-	return false
-}
-
-// functionalOptionsShape accepts NewX(opts ...Option) or
-// NewX(ctx context.Context, opts ...Option), and requires error as the last
-// result. Option must be a function-typed element (functional option).
-func functionalOptionsShape(sig *types.Signature) bool {
-	params := sig.Params()
-	n := params.Len()
-	if n == 0 {
-		return false
-	}
-	if !sig.Variadic() {
-		return false
-	}
-	opts := params.At(n - 1)
-	elem, ok := opts.Type().(*types.Slice)
-	if !ok {
-		return false
-	}
-	if _, ok := elem.Elem().Underlying().(*types.Signature); !ok {
-		return false
-	}
-	if n-1 > 1 {
-		return false
-	}
-	for i := 0; i < n-1; i++ {
-		if !isContextContextType(params.At(i).Type()) {
-			return false
-		}
-	}
-	res := sig.Results()
-	if res.Len() == 0 {
-		return false
-	}
-	return types.Identical(res.At(res.Len()-1).Type(), types.Universe.Lookup("error").Type())
-}
-
-func isContextContextType(t types.Type) bool {
-	named, ok := t.(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "context" && named.Obj().Name() == "Context"
-}
-
-// GGO009 — hot-path reflection ---------------------------------------------
-
-var ggo009 = &analysis.Analyzer{
-	Name: "GGO009",
-	Doc:  "reports reflection API calls on the core request hot path (inside function literals or request-path functions); startup plan compilation is allowed; // ggo:allow GGO009 on the line exempts registered residuals (V-2, 2026-12-15)",
-	Flags: newFlagSet(map[string]string{
-		"hot-packages": corePkg,
-	}),
-	Run: runGGO009,
-}
-
-func runGGO009(pass *analysis.Pass) (interface{}, error) {
-	hotPkgs := splitList(flagOr(pass, "hot-packages", corePkg))
-	if !inPackageList(pass.Pkg.Path(), hotPkgs) {
-		return nil, nil
-	}
-	for _, f := range pass.Files {
-		if fileIsTest(pass, f) {
-			continue
-		}
-		allow := allowRuleLines(pass, f, "GGO009")
-		reported := make(map[int]bool)
-		report := func(call *ast.CallExpr) {
-			line := pass.Fset.Position(call.Pos()).Line
-			if reported[line] || allow[line] {
-				return
-			}
-			reported[line] = true
-			pass.Reportf(call.Pos(), "reflection API used on request hot path; compile binding/validation plans at startup instead")
-		}
-		// Runtime callbacks: any reflect call inside a function literal.
-		ast.Inspect(f, func(n ast.Node) bool {
-			lit, ok := n.(*ast.FuncLit)
-			if !ok {
-				return true
-			}
-			ast.Inspect(lit.Body, func(m ast.Node) bool {
-				if call, ok := m.(*ast.CallExpr); ok && isReflectCall(pass, call) {
-					report(call)
-				}
-				return true
-			})
-			return true
-		})
-		// Request-path functions: hot names or explicit HTTP serving types.
-		for _, decl := range f.Decls {
-			fd, ok := decl.(*ast.FuncDecl)
-			if !ok || fd.Body == nil || !isHotPathFunc(pass, fd) {
-				continue
-			}
-			ast.Inspect(fd.Body, func(m ast.Node) bool {
-				if call, ok := m.(*ast.CallExpr); ok && isReflectCall(pass, call) {
-					report(call)
-				}
-				return true
-			})
-		}
-	}
-	return nil, nil
-}
-
-func inPackageList(path string, pkgs []string) bool {
-	for _, p := range pkgs {
-		if path == p || strings.HasPrefix(path, p+"/") {
-			return true
-		}
-	}
-	return false
-}
-
-func allowRuleLines(pass *analysis.Pass, f *ast.File, rule string) map[int]bool {
-	allow := make(map[int]bool)
-	for _, cg := range f.Comments {
-		for _, c := range cg.List {
-			if strings.Contains(c.Text, "ggo:allow") && strings.Contains(c.Text, rule) {
-				allow[pass.Fset.Position(c.Pos()).Line] = true
-			}
-		}
-	}
-	return allow
-}
-
-func isReflectCall(pass *analysis.Pass, call *ast.CallExpr) bool {
-	fun := call.Fun
+func funcObj(pass *analysis.Pass, c *ast.CallExpr) (*types.Func, *ast.SelectorExpr) {
+	fun := c.Fun
 	for {
 		switch f := fun.(type) {
 		case *ast.ParenExpr:
 			fun = f.X
-			continue
 		case *ast.IndexExpr:
 			fun = f.X
-			continue
 		case *ast.IndexListExpr:
 			fun = f.X
-			continue
+		case *ast.SelectorExpr:
+			fn, _ := pass.TypesInfo.ObjectOf(f.Sel).(*types.Func)
+			return fn, f
+		default:
+			return nil, nil
 		}
-		break
 	}
-	sel, ok := fun.(*ast.SelectorExpr)
-	if !ok {
-		return false
-	}
-	obj := pass.TypesInfo.ObjectOf(sel.Sel)
-	return obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "reflect"
 }
 
-func isHotPathFunc(pass *analysis.Pass, fd *ast.FuncDecl) bool {
-	switch fd.Name.Name {
-	case "ServeHTTP", "dispatch", "dispatchTemplate", "bind", "validate", "validateWithContext",
-		"decodeJSON", "writeSuccess", "writeError", "writeJSONOK", "writeHealth", "handleReadyz", "Handler":
-		return true
-	}
-	obj, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func)
-	if !ok {
+func isAllowed(pass *analysis.Pass, m map[int]bool, n ast.Node) bool {
+	return m[pass.Fset.Position(n.Pos()).Line] || m[pass.Fset.Position(n.Pos()).Line-1]
+}
+
+func isPkg(fn *types.Func, pkg string, top bool) bool {
+	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != pkg {
 		return false
 	}
-	sig, ok := obj.Type().(*types.Signature)
-	if !ok {
+	sig, _ := fn.Type().(*types.Signature)
+	return !top || sig == nil || sig.Recv() == nil
+}
+
+func modPrefix(pass *analysis.Pass, p string) string {
+	if p = path.Clean(p); pass.Module != nil && p != pass.Module.Path && !strings.HasPrefix(p, pass.Module.Path+"/") {
+		return path.Join(pass.Module.Path, p)
+	}
+	return p
+}
+
+func moduleOf(p, root string) (string, string, bool) {
+	rel, ok := strings.CutPrefix(p, root+"/")
+	m, s, _ := strings.Cut(rel, "/")
+	return m, s, ok && rel != ""
+}
+
+func isNamed(t types.Type, pkg, name string) bool {
+	if t == nil {
 		return false
 	}
-	params := sig.Params()
-	for i := 0; i < params.Len(); i++ {
-		if isHTTPHotParam(params.At(i).Type()) {
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := types.Unalias(t).(*types.Named)
+	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == pkg && n.Obj().Name() == name
+}
+
+func exprText(e ast.Expr) string {
+	var sb strings.Builder
+	_ = printer.Fprint(&sb, token.NewFileSet(), e)
+	return sb.String()
+}
+
+func mentionsObj(pass *analysis.Pass, n ast.Node, obj types.Object) (found bool) {
+	ast.Inspect(n, func(c ast.Node) bool {
+		if id, ok := c.(*ast.Ident); ok && pass.TypesInfo.ObjectOf(id) == obj {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// GGO001: module boundaries & contrib isolation
+func runGGO001(pass *analysis.Pass) (any, error) {
+	root := modPrefix(pass, flagOr(pass, "modules-root", DefaultConfig().ModulesRoot))
+	curMod, curSub, ok := moduleOf(pass.Pkg.Path(), root)
+	if !ok {
+		return nil, nil
+	}
+	contracts, shared := splitList(flagOr(pass, "public-contracts", "contract")), splitList(flagOr(pass, "allowed-shared", ""))
+	for i, s := range shared {
+		shared[i] = modPrefix(pass, s)
+	}
+	inBiz := curSub == "domain" || strings.HasPrefix(curSub, "domain/") || curSub == "app" || strings.HasPrefix(curSub, "app/")
+	visitProd(pass, "GGO001", []ast.Node{(*ast.ImportSpec)(nil)}, func(n ast.Node, _ map[int]bool) {
+		ip := strings.Trim(n.(*ast.ImportSpec).Path.Value, `"`)
+		if inBiz && (strings.HasPrefix(ip, "contrib/") || strings.Contains(ip, "/contrib/") || strings.HasSuffix(ip, "/contrib")) {
+			pass.Reportf(n.Pos(), "business domain/app must not import contrib package %q", ip)
+			return
+		}
+		other, sub, ok := moduleOf(ip, root)
+		if ok && other != curMod && !slices.ContainsFunc(shared, func(p string) bool { return ip == p || strings.HasPrefix(ip, p+"/") }) &&
+			!slices.ContainsFunc(contracts, func(c string) bool { return sub == c || strings.HasPrefix(sub, c+"/") }) {
+			pass.Reportf(n.Pos(), "module %s imports implementation package of module %s (%q); only contract subpackages are allowed", curMod, other, ip)
+		}
+	})
+	return nil, nil
+}
+
+// GGO002: single error handling (checks core/ too)
+func runGGO002(pass *analysis.Pass) (any, error) {
+	alIdx := allowIndex(pass, "GGO002")
+	isNil := func(e ast.Expr) bool { id, ok := e.(*ast.Ident); return ok && id.Name == "nil" }
+	insp := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	insp.WithStack([]ast.Node{(*ast.IfStmt)(nil)}, func(n ast.Node, push bool, stack []ast.Node) bool {
+		ifS, f := n.(*ast.IfStmt), fileOf(pass, n.Pos())
+		bin, ok := ifS.Cond.(*ast.BinaryExpr)
+		if !push || f == nil || isTestFile(pass, f) || isAllowed(pass, alIdx[f], ifS) || !ok || bin.Op != token.NEQ {
 			return true
 		}
+		id, _ := bin.X.(*ast.Ident)
+		if id == nil || !isNil(bin.Y) {
+			if y, ok := bin.Y.(*ast.Ident); ok && isNil(bin.X) {
+				id = y
+			} else {
+				return true
+			}
+		}
+		errObj := pass.TypesInfo.ObjectOf(id)
+		if errObj == nil || !types.Identical(errObj.Type(), errorType) {
+			return true
+		}
+		var ft *ast.FuncType
+		for _, s := range slices.Backward(stack) {
+			if fd, ok := s.(*ast.FuncDecl); ok {
+				ft = fd.Type
+				break
+			}
+			if fl, ok := s.(*ast.FuncLit); ok {
+				ft = fl.Type
+				break
+			}
+		}
+		named := map[types.Object]bool{}
+		if ft != nil && ft.Results != nil {
+			for _, rf := range ft.Results.List {
+				for _, rid := range rf.Names {
+					if o := pass.TypesInfo.Defs[rid]; o != nil && types.Identical(o.Type(), errorType) {
+						named[o] = true
+					}
+				}
+			}
+		}
+		if l, r := scanErrBranch(pass, ifS.Body.List, errObj, named); l && r {
+			pass.Reportf(ifS.Pos(), "error is logged and returned in the same branch (Single Handling Rule violation)")
+		}
+		return true
+	})
+	return nil, nil
+}
+
+func scanErrBranch(pass *analysis.Pass, stmts []ast.Stmt, errObj types.Object, named map[types.Object]bool) (logged, returned bool) {
+	scanSub := func(b ast.Stmt) {
+		if blk, ok := b.(*ast.BlockStmt); ok && len(blk.List) > 0 {
+			if _, isRet := blk.List[len(blk.List)-1].(*ast.ReturnStmt); !isRet {
+				l, r := scanErrBranch(pass, blk.List, errObj, named)
+				logged, returned = logged || l, returned || r
+			}
+		}
 	}
-	return false
-}
-
-func isHTTPHotParam(t types.Type) bool {
-	if ptr, ok := t.(*types.Pointer); ok {
-		named, ok := ptr.Elem().(*types.Named)
-		return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "net/http" && named.Obj().Name() == "Request"
+	for _, s := range stmts {
+		switch v := s.(type) {
+		case *ast.IfStmt:
+			scanSub(v.Body)
+			scanSub(v.Else)
+		case *ast.ReturnStmt:
+			returned = returned || (len(v.Results) == 0 && named[errObj])
+			for _, res := range v.Results {
+				if id, ok := res.(*ast.Ident); ok && pass.TypesInfo.ObjectOf(id) == errObj {
+					returned = true
+				} else if c, ok := res.(*ast.CallExpr); ok && mentionsObj(pass, c, errObj) {
+					fn, _ := funcObj(pass, c)
+					if (isPkg(fn, "errors", true) && fn.Name() == "Join") || (isPkg(fn, "fmt", true) && fn.Name() == "Errorf" && len(c.Args) > 0 && strings.Contains(exprText(c.Args[0]), "%w")) {
+						returned = true
+					}
+				}
+			}
+		default:
+			ast.Inspect(s, func(cur ast.Node) bool {
+				if _, ok := cur.(*ast.FuncLit); ok {
+					return false
+				}
+				c, ok := cur.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				if fn, _ := funcObj(pass, c); isPkg(fn, "log/slog", false) && (fn.Name() == "Error" || fn.Name() == "ErrorContext" || ((fn.Name() == "Log" || fn.Name() == "LogAttrs") && len(c.Args) >= 2 && exprText(c.Args[1]) == "slog.LevelError")) {
+					rb := slices.ContainsFunc(c.Args, func(a ast.Expr) bool {
+						lit, ok := a.(*ast.BasicLit)
+						return ok && strings.Contains(strings.ToLower(lit.Value), "rollback")
+					})
+					logged = logged || !rb || mentionsObj(pass, c, errObj)
+				}
+				return true
+			})
+		}
 	}
-	named, ok := t.(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "net/http" && named.Obj().Name() == "ResponseWriter"
+	return logged, returned
 }
 
-// All returns the built-in analyzers in stable rule order.
-func All() []*analysis.Analyzer {
-	return DefaultConfig().analyzers()
+// GGO003: repo-wide init() and mutable package-level deps/maps
+func runGGO003(pass *analysis.Pass) (any, error) {
+	if p := pass.Pkg.Path(); p == "main" || strings.HasSuffix(p, ".test") {
+		return nil, nil
+	}
+	alIdx := allowIndex(pass, "GGO003")
+	for _, f := range pass.Files {
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name.Name == "init" && !isAllowed(pass, alIdx[f], fd) {
+				pass.Reportf(fd.Pos(), "must not declare func init()")
+			} else if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.VAR {
+				for _, sp := range gd.Specs {
+					vs, ok := sp.(*ast.ValueSpec)
+					if !ok || isAllowed(pass, alIdx[f], vs) {
+						continue
+					}
+					for i, nm := range vs.Names {
+						expr := vs.Type
+						if expr == nil && i < len(vs.Values) {
+							expr = vs.Values[i]
+						}
+						if expr == nil {
+							continue
+						}
+						u := types.Unalias(pass.TypesInfo.TypeOf(expr))
+						if _, isMap := u.Underlying().(*types.Map); isMap {
+							pass.Reportf(nm.Pos(), "package-level mutable map %s is not allowed", nm.Name)
+						} else if ptr, ok := u.(*types.Pointer); ok {
+							if n, ok := types.Unalias(ptr.Elem()).(*types.Named); ok && n.Obj().Pkg() != nil && isStatefulType(n.Obj().Pkg().Path(), n.Obj().Name()) {
+								pass.Reportf(nm.Pos(), "package-level stateful dependency %s (*%s.%s) is not allowed", nm.Name, n.Obj().Pkg().Name(), n.Obj().Name())
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil, nil
 }
 
-func (cfg Config) analyzers() []*analysis.Analyzer {
-	return []*analysis.Analyzer{cfg.moduleBoundaryRule(), ggo002, cfg.moduleStateRule(), ggo004, ggo005, ggo006, ggo007, ggo008, ggo009}
+func isStatefulType(pp, tn string) bool {
+	return (pp == "database/sql" && tn == "DB") || (pp == "net/http" && tn == "Client") ||
+		(strings.HasSuffix(pp, "/pgxpool") && tn == "Pool") || (strings.HasSuffix(pp, "/grpc") && tn == "ClientConn") ||
+		(strings.Contains(pp, "gorm.io/gorm") && tn == "DB") || (strings.Contains(pp, "jmoiron/sqlx") && tn == "DB") ||
+		(strings.Contains(pp, "redis") && (tn == "Client" || tn == "ClusterClient" || tn == "UniversalClient"))
+}
+
+// GGO004: explicit endpoint auth policy
+func runGGO004(pass *analysis.Pass) (any, error) {
+	visitProd(pass, "GGO004", []ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node, _ map[int]bool) {
+		c := n.(*ast.CallExpr)
+		fn, _ := funcObj(pass, c)
+		if !isPkg(fn, corePkg, false) && !isPkg(fn, httpxPkg, false) || !slices.Contains([]string{"Get", "Post", "Put", "Patch", "Delete", "Raw"}, fn.Name()) {
+			return
+		}
+		patIdx, optFrom, verb := 1, 3, strings.ToUpper(fn.Name())
+		if sig, _ := fn.Type().(*types.Signature); fn.Name() == "Raw" && (sig == nil || sig.Recv() == nil) {
+			patIdx, optFrom, verb = 2, 4, "ANY"
+		} else if fn.Name() == "Raw" {
+			verb = "ANY"
+		}
+		pat := "?"
+		if patIdx < len(c.Args) {
+			pat = strings.Trim(exprText(c.Args[patIdx]), "`\"")
+		}
+		hasAuth, emptyPerm := false, false
+		chk := func(oc *ast.CallExpr) {
+			ofn, _ := funcObj(pass, oc)
+			if !isPkg(ofn, corePkg, false) && !isPkg(ofn, httpxPkg, false) {
+				return
+			}
+			if ofn.Name() == "Public" || ofn.Name() == "RequireAuth" {
+				hasAuth = true
+			} else if ofn.Name() == "RequirePerm" {
+				nonEmpty := slices.ContainsFunc(oc.Args, func(a ast.Expr) bool {
+					lit, ok := a.(*ast.BasicLit)
+					return !ok || strings.TrimSpace(strings.Trim(lit.Value, "`\"")) != ""
+				})
+				hasAuth, emptyPerm = hasAuth || nonEmpty, emptyPerm || !nonEmpty
+			}
+		}
+		for i := optFrom; i < len(c.Args); i++ {
+			if a, ok := c.Args[i].(*ast.CallExpr); ok {
+				chk(a)
+			} else if cl, ok := c.Args[i].(*ast.CompositeLit); ok {
+				for _, el := range cl.Elts {
+					if oc, ok := el.(*ast.CallExpr); ok {
+						chk(oc)
+					}
+				}
+			}
+		}
+		if emptyPerm {
+			pass.Reportf(c.Pos(), "endpoint %s %s has empty RequirePerm()", verb, pat)
+		} else if !hasAuth {
+			pass.Reportf(c.Pos(), "endpoint %s %s has no explicit auth policy option", verb, pat)
+		}
+	})
+	return nil, nil
+}
+
+// GGO005: context propagation chain
+func runGGO005(pass *analysis.Pass) (any, error) {
+	takesCtx := func(ft *ast.FuncType) bool {
+		return ft != nil && ft.Params != nil && slices.ContainsFunc(ft.Params.List, func(pf *ast.Field) bool {
+			t := pass.TypesInfo.TypeOf(pf.Type)
+			return isNamed(t, "context", "Context") || isNamed(t, "net/http", "Request") || isNamed(t, corePkg, "Context") || isNamed(t, httpxPkg, "Context")
+		})
+	}
+	visitProd(pass, "GGO005", []ast.Node{(*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)}, func(n ast.Node, al map[int]bool) {
+		var ft *ast.FuncType
+		var body *ast.BlockStmt
+		name := "closure"
+		if v, ok := n.(*ast.FuncDecl); ok && v.Body != nil && v.Name.Name != "main" && !strings.HasPrefix(v.Name.Name, "Test") && !strings.HasPrefix(v.Name.Name, "Benchmark") && !strings.HasPrefix(v.Name.Name, "Fuzz") {
+			ft, body, name = v.Type, v.Body, v.Name.Name
+		} else if v, ok := n.(*ast.FuncLit); ok {
+			ft, body = v.Type, v.Body
+		}
+		if body == nil || !takesCtx(ft) {
+			return
+		}
+		ast.Inspect(body, func(b ast.Node) bool {
+			if fl, ok := b.(*ast.FuncLit); ok && takesCtx(fl.Type) {
+				return false
+			}
+			if c, ok := b.(*ast.CallExpr); ok && !isAllowed(pass, al, c) {
+				if fn, _ := funcObj(pass, c); isPkg(fn, "context", true) && (fn.Name() == "Background" || fn.Name() == "TODO") {
+					pass.Reportf(c.Pos(), "context.%s breaks the context chain inside %s", fn.Name(), name)
+				}
+			}
+			return true
+		})
+	})
+	return nil, nil
+}
+
+// GGO006: explicit http.Client timeout
+func runGGO006(pass *analysis.Pass) (any, error) {
+	nonZero := func(e ast.Expr) bool {
+		tv, ok := pass.TypesInfo.Types[e]
+		return !ok || tv.Value == nil || (tv.Value.Kind() != constant.Int && tv.Value.Kind() != constant.Float) || constant.Sign(tv.Value) != 0
+	}
+	visitProd(pass, "GGO006", []ast.Node{(*ast.CompositeLit)(nil), (*ast.SelectorExpr)(nil), (*ast.CallExpr)(nil)}, func(n ast.Node, _ map[int]bool) {
+		switch v := n.(type) {
+		case *ast.CompositeLit:
+			if !isNamed(pass.TypesInfo.TypeOf(v.Type), "net/http", "Client") {
+				return
+			}
+			okT := slices.ContainsFunc(v.Elts, func(el ast.Expr) bool {
+				kv, ok := el.(*ast.KeyValueExpr)
+				if !ok {
+					return false
+				}
+				if exprText(kv.Key) == "Timeout" {
+					return nonZero(kv.Value)
+				}
+				e := kv.Value
+				if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.AND {
+					e = u.X
+				}
+				tc, ok := e.(*ast.CompositeLit)
+				return exprText(kv.Key) == "Transport" && ok && slices.ContainsFunc(tc.Elts, func(te ast.Expr) bool {
+					tkv, ok := te.(*ast.KeyValueExpr)
+					return ok && exprText(tkv.Key) == "ResponseHeaderTimeout" && nonZero(tkv.Value)
+				})
+			})
+			if !okT {
+				pass.Reportf(v.Pos(), "http.Client created without a Timeout (or Transport.ResponseHeaderTimeout)")
+			}
+		case *ast.SelectorExpr:
+			if o := pass.TypesInfo.ObjectOf(v.Sel); o != nil && o.Pkg() != nil && o.Pkg().Path() == "net/http" && o.Name() == "DefaultClient" {
+				pass.Reportf(v.Pos(), "http.DefaultClient has no Timeout")
+			}
+		case *ast.CallExpr:
+			if fn, _ := funcObj(pass, v); isPkg(fn, "net/http", true) && slices.Contains([]string{"Get", "Post", "PostForm", "Head"}, fn.Name()) {
+				pass.Reportf(v.Pos(), "http.%s uses http.DefaultClient without a Timeout", fn.Name())
+			}
+		}
+	})
+	return nil, nil
+}
+
+// GGO007: high-cardinality metric labels (excludes OTel span attributes)
+func runGGO007(pass *analysis.Pass) (any, error) {
+	visitProd(pass, "GGO007", []ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node, _ map[int]bool) {
+		c := n.(*ast.CallExpr)
+		fn, _ := funcObj(pass, c)
+		if fn == nil || fn.Pkg() == nil || (!strings.HasSuffix(fn.Pkg().Path(), "client_golang/prometheus") && !strings.Contains(fn.Pkg().Path(), "contrib/obs/prom")) ||
+			!slices.Contains([]string{"WithLabelValues", "GetMetricWithLabelValues", "MustCurryWith", "CurryWith", "GetMetricWith"}, fn.Name()) {
+			return
+		}
+		chk := func(e ast.Expr) {
+			switch v := e.(type) {
+			case *ast.CallExpr:
+				if cf, _ := funcObj(pass, v); isPkg(cf, "net/http", false) && cf.Name() == "PathValue" {
+					pass.Reportf(e.Pos(), "high-cardinality metric label (%s)", exprText(v.Fun))
+				}
+			case *ast.SelectorExpr:
+				u, isURL := v.X.(*ast.SelectorExpr)
+				if (v.Sel.Name == "Path" && isURL && u.Sel.Name == "URL" && isNamed(pass.TypesInfo.TypeOf(u), "net/url", "URL")) ||
+					((v.Sel.Name == "RequestURI" || v.Sel.Name == "Method") && isNamed(pass.TypesInfo.TypeOf(v.X), "net/http", "Request")) {
+					pass.Reportf(e.Pos(), "high-cardinality metric label (%s)", exprText(v))
+				}
+			case *ast.Ident:
+				if _, isVar := pass.TypesInfo.ObjectOf(v).(*types.Var); isVar {
+					pass.Reportf(e.Pos(), "high-cardinality metric label (%s)", v.Name)
+				}
+			}
+		}
+		for _, a := range c.Args {
+			if cl, ok := a.(*ast.CompositeLit); ok {
+				for _, el := range cl.Elts {
+					if kv, ok := el.(*ast.KeyValueExpr); ok {
+						chk(kv.Value)
+					}
+				}
+			} else {
+				chk(a)
+			}
+		}
+	})
+	return nil, nil
+}
+
+// GGO008: validating constructors use functional options
+func runGGO008(pass *analysis.Pass) (any, error) {
+	visitProd(pass, "GGO008", []ast.Node{(*ast.FuncDecl)(nil)}, func(n ast.Node, _ map[int]bool) {
+		fd := n.(*ast.FuncDecl)
+		if fd.Recv != nil || !ast.IsExported(fd.Name.Name) || !slices.ContainsFunc([]string{"New", "Open", "Build"}, func(pref string) bool {
+			r, ok := strings.CutPrefix(fd.Name.Name, pref)
+			return ok && (r == "" || (r[0] >= 'A' && r[0] <= 'Z'))
+		}) {
+			return
+		}
+		obj, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func)
+		if !ok {
+			return
+		}
+		sig := obj.Type().(*types.Signature)
+		p, r, hasErr := sig.Params(), sig.Results(), false
+		for i := range r.Len() {
+			hasErr = hasErr || types.Identical(r.At(i).Type(), errorType)
+		}
+		if !hasErr {
+			return
+		}
+		if p.Len() > 0 && sig.Variadic() && p.Len() <= 2 && types.Identical(r.At(r.Len()-1).Type(), errorType) {
+			if sl, ok := p.At(p.Len() - 1).Type().(*types.Slice); ok {
+				if _, isFn := types.Unalias(sl.Elem()).Underlying().(*types.Signature); isFn && (p.Len() == 1 || isNamed(p.At(0).Type(), "context", "Context")) {
+					return
+				}
+			}
+		}
+		pass.Reportf(fd.Pos(), "constructor %s returns error without functional options", fd.Name.Name)
+	})
+	return nil, nil
+}
+
+// GGO009: core hot-path safety & reflection (Ruling S1-8)
+func runGGO009(pass *analysis.Pass) (any, error) {
+	if !slices.ContainsFunc(splitList(flagOr(pass, "hot-packages", corePkg)), func(p string) bool { return pass.Pkg.Path() == p || strings.HasPrefix(pass.Pkg.Path(), p+"/") }) {
+		return nil, nil
+	}
+	// TODO(T1.7): remove legacy root core exemption when legacy core/*.go are deleted.
+	checkUnsafe, reported := pass.Pkg.Path() != corePkg, map[token.Pos]bool{}
+	hotNames := []string{"ServeHTTP", "serve", "dispatch", "dispatchTemplate", "bind", "validate", "validateWithContext", "decodeJSON", "writeSuccess", "writeError", "writeJSONOK", "writeHealth", "handleReadyz", "Handler"}
+	visitProd(pass, "GGO009", []ast.Node{(*ast.SelectorExpr)(nil), (*ast.FuncLit)(nil), (*ast.FuncDecl)(nil)}, func(n ast.Node, al map[int]bool) {
+		switch v := n.(type) {
+		case *ast.SelectorExpr:
+			if o := pass.TypesInfo.ObjectOf(v.Sel); checkUnsafe && o != nil && o.Pkg() != nil && o.Pkg().Path() == "unsafe" && slices.Contains([]string{"Pointer", "Slice", "Add", "String", "SliceData"}, o.Name()) {
+				pass.Reportf(v.Pos(), "unsafe API is not allowed in core subpackages (unsafe.%s)", o.Name())
+			}
+		case *ast.FuncLit, *ast.FuncDecl:
+			var body *ast.BlockStmt
+			if fl, ok := v.(*ast.FuncLit); ok {
+				body = fl.Body
+			} else if fd := v.(*ast.FuncDecl); fd.Body != nil {
+				hot := slices.Contains(hotNames, fd.Name.Name)
+				if obj, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func); !hot && ok {
+					sig := obj.Type().(*types.Signature)
+					for i := 0; i < sig.Params().Len() && !hot; i++ {
+						hot = isNamed(sig.Params().At(i).Type(), "net/http", "Request") || isNamed(sig.Params().At(i).Type(), "net/http", "ResponseWriter")
+					}
+				}
+				if hot {
+					body = fd.Body
+				}
+			}
+			if body == nil {
+				return
+			}
+			ast.Inspect(body, func(cur ast.Node) bool {
+				c, ok := cur.(*ast.CallExpr)
+				if !ok || reported[c.Pos()] || isAllowed(pass, al, c) {
+					return true
+				}
+				if fn, sel := funcObj(pass, c); isPkg(fn, "reflect", false) && (slices.Contains([]string{"TypeOf", "TypeFor", "NumField", "Field", "FieldByName", "MethodByName", "Implements"}, fn.Name()) ||
+					((fn.Name() == "Get" || fn.Name() == "Lookup") && isNamed(pass.TypesInfo.TypeOf(sel.X), "reflect", "StructTag"))) {
+					reported[c.Pos()] = true
+					pass.Reportf(c.Pos(), "reflection API used on request hot path; compile binding/validation plans at startup")
+				}
+				return true
+			})
+		}
+	})
+	return nil, nil
 }

@@ -1,5 +1,3 @@
-// Package constructors exercises GGO008 alone: exported constructors that
-// return error must use functional options.
 package constructors
 
 import "context"
@@ -8,6 +6,8 @@ type widget struct{}
 
 type WidgetOption func(*widget)
 
+func New(opts ...WidgetOption) (*widget, error) { return &widget{}, nil }
+
 func NewGood(opts ...WidgetOption) (*widget, error) { return &widget{}, nil }
 
 func NewGoodCtx(ctx context.Context, opts ...WidgetOption) (*widget, error) {
@@ -15,6 +15,10 @@ func NewGoodCtx(ctx context.Context, opts ...WidgetOption) (*widget, error) {
 }
 
 func NewBad(db string, n int) (*widget, error) { // want `constructor NewBad returns error without functional options`
+	return &widget{}, nil
+}
+
+func OpenBad(dsn string) (*widget, error) { // want `constructor OpenBad returns error without functional options`
 	return &widget{}, nil
 }
 
@@ -36,5 +40,10 @@ func NewNoOpts() (*widget, error) { // want `constructor NewNoOpts returns error
 
 func NewLite(x int) *widget { return &widget{} }
 
-//ggo:allow GGO008 — sanctioned fixture
+// ggo:allow GGO008 — sanctioned fixture
 func NewExempt(db string) (*widget, error) { return &widget{}, nil }
+
+// ggo:allow GGO009 — wrong rule id must not exempt GGO008
+func NewWrongRule(db string) (*widget, error) { // want `constructor NewWrongRule returns error without functional options`
+	return &widget{}, nil
+}

@@ -62,20 +62,28 @@ import (
 		}
 	}
 	t.Run("default", func(t *testing.T) {
+		// GGO003 is repo-wide: covers prod and test packages even outside modules-root.
 		check(t,
 			"GGO001 internal/modules/order/handler/order.go:4",
 			"GGO003 internal/modules/order/handler/order.go:6",
-			"GGO003 internal/modules/order/handler/order_test.go:2")
+			"GGO003 internal/modules/order/handler/order_test.go:2",
+			"GGO003 other/internal/modules/order/order.go:2",
+			"GGO003 services/a/a_test.go:2")
 	})
 	t.Run("configured", func(t *testing.T) {
-		write(t, "ggo.yaml", `modules:
-  root: services
-  public_contracts:
-    - "api"
-  allowed_shared:
-    - "services/b/shared"
-`)
-		check(t, "GGO001 services/a/a.go:5", "GGO003 services/a/a_test.go:2")
+		write(t, "ggo.json", `{
+  "modules": {
+    "root": "services",
+    "public_contracts": ["api"],
+    "allowed_shared": ["services/b/shared"]
+  }
+}`)
+		check(t,
+			"GGO003 internal/modules/order/handler/order.go:6",
+			"GGO003 internal/modules/order/handler/order_test.go:2",
+			"GGO003 other/internal/modules/order/order.go:2",
+			"GGO001 services/a/a.go:5",
+			"GGO003 services/a/a_test.go:2")
 	})
 }
 
@@ -86,13 +94,13 @@ func TestRunTruncationPreservesVerdict(t *testing.T) {
 		"go.mod":   "module example.org/shop\n\ngo 1.24\n",
 		"a.go":     "package shop\nfunc NewA(x int) error {return nil}\n",
 		"b.go":     "package shop\nfunc run() { _ = undefinedName }\n",
-		"ggo.yaml": "rules:\n  GGO008: warn\n",
+		"ggo.json": `{"rules":{"GGO008":"warn"}}`,
 	} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	rep, err := Run(Options{Root: root, Mode: ModeAudit, ConfigPath: filepath.Join(root, "ggo.yaml"), MaxItems: 1})
+	rep, err := Run(Options{Root: root, Mode: ModeAudit, ConfigPath: filepath.Join(root, "ggo.json"), MaxItems: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +109,81 @@ func TestRunTruncationPreservesVerdict(t *testing.T) {
 	}
 }
 
-func TestChangedFilesRejectsGitOption(t *testing.T) {
+func TestRunGGO002ChecksCorePackage(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	root := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module github.com/RunningShrimp/ggo/core\n\ngo 1.24\n")
+	write("err.go", `package core
+import (
+	"context"
+	"log/slog"
+)
+func f(ctx context.Context, err error) error {
+	if err != nil {
+		slog.ErrorContext(ctx, "boom", "err", err)
+		return err
+	}
+	return nil
+}
+`)
+	rep, err := Run(Options{Root: root, Mode: ModeAudit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Passed || len(rep.Violations) == 0 || rep.Violations[0].Rule != "GGO002" {
+		t.Fatalf("GGO002 must NOT exempt core/: got %+v", rep)
+	}
+}
+
+func TestRunBaselineResolvesRelativeToConfigDir(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	parent := t.TempDir()
+	sub := filepath.Join(parent, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parent, "ggo.json"), []byte(`{"baseline":".ggo-baseline.json"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "go.mod"), []byte("module example.org/sub\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(sub, "legacy.go")
+	if err := os.WriteFile(legacy, []byte("package sub\nfunc init() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	entry := BaselineEntry{
+		Rule:        "GGO003",
+		File:        "legacy.go",
+		Owner:       "owner",
+		Reason:      "legacy init",
+		ExpiresAt:   time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339),
+		Fingerprint: violationFingerprint("GGO003", "legacy.go", "init", lineSnippet(legacy, 2)),
+	}
+	// Baseline sits next to ggo.json in parent, NOT inside --root (sub).
+	if err := os.WriteFile(filepath.Join(parent, ".ggo-baseline.json"), BaselineJSON([]BaselineEntry{entry}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Run(Options{Root: sub, Mode: ModeAudit, Now: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.Passed || rep.Total != 0 {
+		t.Fatalf("baseline next to ggo.json must be loaded relative to config dir: %+v", rep)
+	}
+}
+
+func TestChangedFilesRejectsGitOptionAndHandlesUnicodePaths(t *testing.T) {
 	root := t.TempDir()
 	runGit := func(args ...string) {
 		t.Helper()
@@ -127,6 +209,18 @@ func TestChangedFilesRejectsGitOption(t *testing.T) {
 		if _, err := os.Stat(pwn); !os.IsNotExist(err) {
 			t.Fatalf("git option injection created %s (err=%v)", pwn, err)
 		}
+	}
+
+	unicodeFile := "中文 文件.go"
+	if err := os.WriteFile(filepath.Join(root, unicodeFile), []byte("package a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := ChangedFiles(root, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed[unicodeFile] {
+		t.Fatalf("expected unicode+space path %q in %+v", unicodeFile, changed)
 	}
 }
 
@@ -156,8 +250,6 @@ func TestDiffModeNeverDropsCompileErrors(t *testing.T) {
 	write("clean.go", "package shop\nfunc clean() int { return 1 }\n")
 	write("internal/modules/order/legacy.go", "package order\nfunc init() {}\n")
 
-	// Add a valid baseline entry for the unchanged legacy file so diff mode
-	// must NOT emit a false PruneHint when filtering to changed files.
 	legacySnippet := lineSnippet(filepath.Join(root, "internal/modules/order/legacy.go"), 2)
 	entry := BaselineEntry{
 		Rule:        "GGO003",
@@ -177,7 +269,6 @@ func TestDiffModeNeverDropsCompileErrors(t *testing.T) {
 	runGit("add", ".")
 	runGit("commit", "-m", "init")
 
-	// Modify only clean.go; broken.go and legacy.go remain untouched.
 	write("clean.go", "package shop\nfunc clean() int { return 2 }\n")
 
 	rep, err := Run(Options{Root: root, Mode: ModeDiff, DiffBase: "HEAD", Now: time.Now()})

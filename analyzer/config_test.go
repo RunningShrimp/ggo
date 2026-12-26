@@ -16,7 +16,7 @@ func writeTemp(t *testing.T, name, body string) string {
 }
 
 func TestLoadConfigMissingReturnsDefaults(t *testing.T) {
-	cfg, err := LoadConfig(filepath.Join(t.TempDir(), "ggo.yaml"))
+	cfg, err := LoadConfig(filepath.Join(t.TempDir(), "ggo.json"))
 	if err != nil {
 		t.Fatalf("missing file must fall back to defaults: %v", err)
 	}
@@ -31,26 +31,22 @@ func TestLoadConfigMissingReturnsDefaults(t *testing.T) {
 }
 
 func TestLoadConfigFullDocument(t *testing.T) {
-	path := writeTemp(t, "ggo.yaml", `# ggo gate configuration
-version: 1
-
-modules:
-  root: svc/modules
-  public_contracts:
-    - contract
-    - api
-  allowed_shared:
-    - svc/internal/platform
-
-rules:
-  GGO001: error
-  GGO006_endpoint_client_timeout: off
-  GGO007: warn
-  GGO008: error
-  GGO009_api: off
-
-baseline: .ggo-baseline.json
-`)
+	path := writeTemp(t, "ggo.json", `{
+  "version": 1,
+  "modules": {
+    "root": "svc/modules",
+    "public_contracts": ["contract", "api"],
+    "allowed_shared": ["svc/internal/platform"]
+  },
+  "rules": {
+    "GGO001": "error",
+    "GGO006_endpoint_client_timeout": "off",
+    "GGO007": "warn",
+    "GGO008": "error",
+    "GGO009_api": "off"
+  },
+  "baseline": ".ggo-baseline.json"
+}`)
 	cfg, err := LoadConfig(path)
 	if err != nil {
 		t.Fatal(err)
@@ -77,33 +73,21 @@ baseline: .ggo-baseline.json
 
 func TestLoadConfigRejections(t *testing.T) {
 	cases := map[string]string{
-		"unknown key": `nonsense: true`,
-		"unknown rule": `rules:
-  GGO999: warn`,
-		"bad severity": `rules:
-  GGO002: fatal`,
-		"bad version": `version: v1`,
-		"tabs":        "modules:\n\troot: x\n",
-		"flow":        `modules: {root: x}`,
-		"bare key":    `justakey`,
-		"empty root": `modules:
-  root:`,
+		"unknown key":      `{"nonsense": true}`,
+		"unknown subkey":   `{"modules": {"bogus": 1}}`,
+		"unknown rule":     `{"rules": {"GGO999": "warn"}}`,
+		"bad severity":     `{"rules": {"GGO002": "fatal"}}`,
+		"wrong version":    `{"version": "1"}`,
+		"wrong contracts":  `{"modules": {"public_contracts": "api"}}`,
+		"empty root":       `{"modules": {"root": ""}}`,
+		"trailing garbage": `{"version": 1} {}`,
+		"invalid json":     `{version: 1}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := LoadConfig(writeTemp(t, "ggo.yaml", body)); err == nil {
+			if _, err := LoadConfig(writeTemp(t, "ggo.json", body)); err == nil {
 				t.Fatalf("%s must be rejected", name)
 			}
 		})
-	}
-}
-
-func TestParseYAMLSubsetComments(t *testing.T) {
-	doc, err := parseYAMLSubset("version: 1 # inline comment\nbaseline: .ggo-baseline.json\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if doc["version"].scalar != "1" || doc["baseline"].scalar != ".ggo-baseline.json" {
-		t.Fatalf("comment stripping broke scalars: %+v", doc)
 	}
 }

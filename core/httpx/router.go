@@ -452,7 +452,6 @@ func (s *Server) build() error {
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
-		s.logger.Error("httpx build failed", "err", err)
 		return err
 	}
 	s.handler = s.basePipeline(http.HandlerFunc(s.dispatch))

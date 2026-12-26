@@ -1,9 +1,9 @@
-// Package core is the analysistest stub of the framework kernel. It mirrors
-// the public signatures the rules match against so fixtures type-check
-// without the real core package.
 package core
 
 import "net/http"
+
+// Context is a minimal context stub.
+type Context struct{}
 
 // Request is a minimal request envelope for the stub.
 type Request struct{ ID string }
@@ -31,5 +31,5 @@ func Patch[Req, Resp any](r *Router, pattern string, h Handler[Req, Resp], opts 
 }
 func Delete[Req, Resp any](r *Router, pattern string, h Handler[Req, Resp], opts ...EndpointOption) {
 }
-func Raw[Req, Resp any](r *Router, pattern string, h Handler[Req, Resp], opts ...EndpointOption) {
+func Raw(r *Router, method, pattern string, h http.Handler, opts ...EndpointOption) {
 }
