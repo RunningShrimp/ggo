@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
-	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -68,11 +66,21 @@ func operLogMiddleware(q *operLogQueue) core.Middleware {
 			}
 			sw := &statusWriter{ResponseWriter: w, code: http.StatusOK}
 			next.ServeHTTP(sw, r)
-			q.EnqueueOperLog(r.Context(), OperLogR{
+			operName := ""
+			if p, ok := core.PrincipalFromContext(r.Context()); ok {
+				if uname, ok := p.Claims["uname"].(string); ok && uname != "" {
+					operName = uname
+				} else {
+					operName = p.Subject
+				}
+			}
+			// 队列任务活得比请求久：解绑 request 取消信号（保留 trace 等值），否则响应返回后 ctx
+			// 已取消、Enqueue 会静默丢任务。
+			q.EnqueueOperLog(context.WithoutCancel(r.Context()), OperLogR{
 				Title:         "ruoyi-system",
 				BusinessType:  bt,
 				RequestMethod: r.Method,
-				OperName:      subjectFromAuth(r.Header.Get("Authorization")),
+				OperName:      operName,
 				OperURL:       r.URL.Path,
 				OperIP:        remoteIP(r),
 				Status:        statusFromCode(sw.code),
@@ -106,27 +114,4 @@ func remoteIP(r *http.Request) string {
 		host = host[:i]
 	}
 	return host
-}
-
-// subjectFromAuth 从 Bearer JWT 解出登录名（仅用于日志展示，不做签名校验）。
-func subjectFromAuth(header string) string {
-	token, ok := strings.CutPrefix(header, "Bearer ")
-	if !ok {
-		return ""
-	}
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return ""
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return ""
-	}
-	var claims struct {
-		Uname string `json:"uname"`
-	}
-	if json.Unmarshal(raw, &claims) != nil {
-		return ""
-	}
-	return claims.Uname
 }

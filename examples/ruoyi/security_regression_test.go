@@ -1,0 +1,209 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/testkit"
+)
+
+// newRuoYiAppWithOperLog 组装带 operLogMiddleware 与 DB 访问句柄的测试应用。
+func newRuoYiAppWithOperLog(t *testing.T) (*testkit.TestApp, *sql.DB, *operLogQueue) {
+	t.Helper()
+	bundle, err := openDB(filepath.Join(t.TempDir(), "ruoyi-sec.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = bundle.Stop.OnStop(context.Background()) })
+	queue, err := newOperLogQueue(bundle.DB)
+	if err != nil {
+		t.Fatalf("operlog queue: %v", err)
+	}
+	loginLogQ, err := newLoginLogQueue(bundle.DB)
+	if err != nil {
+		t.Fatalf("loginlog queue: %v", err)
+	}
+	store, err := NewStore(WithDB(bundle.DB), WithLogs(queue))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	authSvc, err := NewAuthService(
+		WithAuthDB(bundle.DB),
+		WithSecret([]byte("ruoyi-test-secret-32-bytes!!")),
+		WithIssuer("ruoyi-ggo"),
+		WithAudience("ruoyi-web"),
+		WithTTL(30*time.Minute),
+		WithLoginLog(loginLogQ),
+	)
+	if err != nil {
+		t.Fatalf("auth: %v", err)
+	}
+	verifier, err := authSvc.newJWTVerifier()
+	if err != nil {
+		t.Fatalf("verifier: %v", err)
+	}
+	ta := testkit.NewAppWithOptions(t,
+		core.WithResponseEnvelope(false),
+		core.WithAuthVerifier(verifier),
+		core.WithStrictAuth(true),
+		core.WithErrorMapper(errorMapper),
+		core.WithModules(
+			store.module(authSvc),
+			dbHealthModule{name: "sqlite", hc: bundle.Health, stop: bundle.Stop},
+			queue.worker,
+			loginLogQ.worker,
+		),
+		core.WithMiddleware(operLogMiddleware(queue)),
+	)
+	return ta, bundle.DB, queue
+}
+
+// TestAuthRoleRequiresPermissionAndProtectsAdmin 验证权限收口与超级管理员保护。
+func TestAuthRoleRequiresPermissionAndProtectsAdmin(t *testing.T) {
+	ta := newRuoYiApp(t)
+	adminToken := login(t, ta, "admin", "admin123")
+	ryToken := login(t, ta, "ry", "admin123")
+
+	// 1. 低权限用户（ry / role 2）越权写操作全部 403。
+	ta.Put("/system/user/authRole?userId=2&roleIds=1").
+		Header("Authorization", "Bearer "+ryToken).Do().AssertStatus(403)
+	ta.Put("/system/menu/updateSort").
+		Header("Authorization", "Bearer "+ryToken).
+		JSON(map[string]string{"menuIds": "100,101", "orderNums": "9,8"}).
+		Do().AssertStatus(403)
+	ta.Put("/system/dept/updateSort").
+		Header("Authorization", "Bearer "+ryToken).
+		JSON(map[string]string{"deptIds": "101,102", "orderNums": "3,4"}).
+		Do().AssertStatus(403)
+	ta.Post("/system/notice").
+		Header("Authorization", "Bearer "+ryToken).
+		JSON(map[string]string{"noticeTitle": "hack", "noticeType": "1", "noticeContent": "x"}).
+		Do().AssertStatus(403)
+	ta.Put("/system/notice").
+		Header("Authorization", "Bearer "+ryToken).
+		JSON(map[string]any{"noticeId": 1, "noticeTitle": "hack", "noticeType": "1", "noticeContent": "x"}).
+		Do().AssertStatus(403)
+	ta.Delete("/system/notice/1").
+		Header("Authorization", "Bearer "+ryToken).Do().AssertStatus(403)
+
+	// 2. 创建零权限用户，确认 authRole/deptTree/roleMenuTreeselect/notice 读接口也要求显式权限。
+	ta.Post("/system/role").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"roleName": "无权角色", "roleKey": "noperm", "roleSort": 9, "status": "0", "menuIds": []int64{},
+	}).Do().AssertStatus(200)
+	ta.Post("/system/user").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"userName": "noperm", "nickName": "无权用户", "password": "Test@123456",
+		"deptId": 100, "roleIds": []int64{3}, "status": "0",
+	}).Do().AssertStatus(200)
+	noPermToken := login(t, ta, "noperm", "Test@123456")
+	for _, path := range []string{
+		"/system/user/authRole/2",
+		"/system/role/deptTree/2",
+		"/system/menu/roleMenuTreeselect/2",
+		"/system/notice/list?pageNum=1&pageSize=10",
+		"/system/notice/1",
+	} {
+		ta.Get(path).Header("Authorization", "Bearer "+noPermToken).Do().AssertStatus(403)
+	}
+
+	// 3. 创建拥有 system:user:query/add/edit 但非 admin 的普通管理员角色（role 4 / user 4）。
+	ta.Post("/system/role").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"roleName": "普通管理员", "roleKey": "subadmin", "roleSort": 10, "status": "0",
+		"menuIds": []int64{100, 1001, 1002, 1003},
+	}).Do().AssertStatus(200)
+	ta.Post("/system/user").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"userName": "subadmin", "nickName": "普通管理员", "password": "Test@123456",
+		"deptId": 100, "roleIds": []int64{4}, "status": "0",
+	}).Do().AssertStatus(200)
+	subAdminToken := login(t, ta, "subadmin", "Test@123456")
+
+	// 普通管理员不可授予 role_id=1，也不可篡改 user_id=1。
+	ta.Put("/system/user/authRole?userId=2&roleIds=1").
+		Header("Authorization", "Bearer "+subAdminToken).Do().AssertStatus(403)
+	ta.Put("/system/user/authRole?userId=1&roleIds=2").
+		Header("Authorization", "Bearer "+subAdminToken).Do().AssertStatus(403)
+	ta.Post("/system/user").Header("Authorization", "Bearer "+subAdminToken).JSON(map[string]any{
+		"userName": "escuser", "nickName": "提权用户", "password": "Test@123456",
+		"deptId": 100, "roleIds": []int64{1}, "status": "0",
+	}).Do().AssertStatus(403)
+	ta.Put("/system/user").Header("Authorization", "Bearer "+subAdminToken).JSON(map[string]any{
+		"userId": 2, "nickName": "ry", "roleIds": []int64{1}, "status": "0",
+	}).Do().AssertStatus(403)
+
+	// 普通管理员可正常给普通用户授予非超管角色。
+	ta.Put("/system/user/authRole?userId=2&roleIds=2").
+		Header("Authorization", "Bearer "+subAdminToken).Do().AssertStatus(200)
+
+	// 即使超管本人也不能通过 authRole 篡改 user_id=1。
+	ta.Put("/system/user/authRole?userId=1&roleIds=2").
+		Header("Authorization", "Bearer "+adminToken).Do().AssertStatus(403)
+}
+
+// TestOperLogRejectsForgedUnsignedJWT 验证伪造未验签 JWT 不得写入 oper_name="admin"。
+func TestOperLogRejectsForgedUnsignedJWT(t *testing.T) {
+	ta, db, _ := newRuoYiAppWithOperLog(t)
+	adminToken := login(t, ta, "admin", "admin123")
+
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"1","uname":"admin","roles":["admin"]}`))
+	forged := header + "." + payload + ".forgedsig"
+
+	// 匿名请求携带伪造未验签 JWT 调用受保护写接口与公开写接口。
+	ta.Post("/system/post").
+		Header("Authorization", "Bearer "+forged).
+		JSON(map[string]any{"postCode": "x", "postName": "x", "postSort": 1}).
+		Do().AssertStatus(401)
+	ta.Post("/login").
+		Header("Authorization", "Bearer "+forged).
+		JSON(map[string]string{"username": "admin", "password": "wrong-pass"}).
+		Do().AssertStatus(401)
+
+	// 等待异步队列落库（轮询最多 2s，至少写入 2 条）。
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		var total int
+		if err := db.QueryRow(`SELECT COUNT(1) FROM sys_oper_log`).Scan(&total); err != nil {
+			t.Fatalf("count operlog: %v", err)
+		}
+		if total >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("operlog queue did not flush forged requests: total=%d", total)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	var forgedAdminCount int
+	if err := db.QueryRow(`SELECT COUNT(1) FROM sys_oper_log WHERE oper_name = 'admin'`).Scan(&forgedAdminCount); err != nil {
+		t.Fatalf("query forged operlog: %v", err)
+	}
+	if forgedAdminCount != 0 {
+		t.Fatalf("forged unsigned JWT recorded oper_name='admin' %d time(s)", forgedAdminCount)
+	}
+
+	// 对照：合法 admin JWT 的写请求必须正确记录 oper_name="admin"。
+	ta.Post("/system/post").
+		Header("Authorization", "Bearer "+adminToken).
+		JSON(map[string]any{"postCode": "legit", "postName": "合法岗", "postSort": 5, "status": "0"}).
+		Do().AssertStatus(200)
+
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(1) FROM sys_oper_log WHERE oper_name = 'admin' AND oper_url = '/system/post'`).Scan(&n); err != nil {
+			t.Fatalf("query legit operlog: %v", err)
+		}
+		if n >= 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected authenticated admin operlog row for POST /system/post")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

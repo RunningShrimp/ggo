@@ -61,12 +61,16 @@ func (s *OrderStore) Create(owner, sku string, quantity int) *Order {
 	return o
 }
 
-// Get 按编号取订单。
+// Get 按编号取订单快照，避免并发 Cancel 与调用方读写同一指针产生数据竞态。
 func (s *OrderStore) Get(id string) (*Order, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o, ok := s.orders[id]
-	return o, ok
+	if !ok {
+		return nil, false
+	}
+	cp := *o
+	return &cp, true
 }
 
 // Cancel 仅允许 pending → cancelled；返回是否生效。
@@ -171,5 +175,5 @@ func (m *Module) cancel(c *core.Context, req *ActionReq) (*ActionResp, error) {
 	if !m.store.Cancel(req.ID) {
 		return nil, core.NewError(core.KindConflict, CodeInvalidState, "only pending orders can be cancelled")
 	}
-	return &ActionResp{ID: o.ID, Status: o.Status}, nil
+	return &ActionResp{ID: o.ID, Status: StatusCancelled}, nil
 }

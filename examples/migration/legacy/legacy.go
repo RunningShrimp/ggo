@@ -49,12 +49,16 @@ func (s *Store) Create(owner, sku string, quantity int) *Order {
 	return o
 }
 
-// Get 按编号取订单。
+// Get 按编号取订单快照，避免并发 Cancel 与调用方读写同一指针产生数据竞态。
 func (s *Store) Get(id string) (*Order, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o, ok := s.orders[id]
-	return o, ok
+	if !ok {
+		return nil, false
+	}
+	cp := *o
+	return &cp, true
 }
 
 // Cancel 仅允许 pending → cancelled；返回是否生效。
@@ -166,7 +170,7 @@ func Handler(store *Store) http.Handler {
 			writeError(w, http.StatusConflict, codeInvalidState, "only pending orders can be cancelled")
 			return
 		}
-		writeOK(w, http.StatusOK, map[string]any{"id": o.ID, "status": o.Status})
+		writeOK(w, http.StatusOK, map[string]any{"id": o.ID, "status": "cancelled"})
 	})
 	return mux
 }

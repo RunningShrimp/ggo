@@ -48,9 +48,9 @@ func newRuoYiApp(t *testing.T) *testkit.TestApp {
 	return testkit.NewAppWithOptions(t,
 		core.WithResponseEnvelope(false),
 		core.WithAuthVerifier(verifier),
-		core.WithStrictAuth(false),
+		core.WithStrictAuth(true),
 		core.WithErrorMapper(errorMapper),
-		core.WithModules(store.module(authSvc), dbHealthModule{name: "sqlite", hc: bundle.Health}, queue.worker, loginLogQ.worker),
+		core.WithModules(store.module(authSvc), dbHealthModule{name: "sqlite", hc: bundle.Health, stop: bundle.Stop}, queue.worker, loginLogQ.worker),
 	)
 }
 

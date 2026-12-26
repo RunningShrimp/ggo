@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/RunningShrimp/ggo/examples/migration"
@@ -164,4 +165,47 @@ func captureField(body []byte, field string) string {
 	}
 	v, _ := data[field].(string)
 	return v
+}
+
+// TestMigrationOrderStoreNoDataRace 验证 OrderStore/legacy.Store 并发 Get + Cancel 零竞态。
+func TestMigrationOrderStoreNoDataRace(t *testing.T) {
+	t.Run("ggo", func(t *testing.T) {
+		st := migration.NewOrderStore()
+		for range 100 {
+			o := st.Create("alice", "sku-1", 1)
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				if got, ok := st.Get(o.ID); ok {
+					_ = got.Status
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				st.Cancel(o.ID)
+			}()
+			wg.Wait()
+		}
+	})
+
+	t.Run("legacy", func(t *testing.T) {
+		st := legacy.NewStore()
+		for range 100 {
+			o := st.Create("alice", "sku-1", 1)
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				if got, ok := st.Get(o.ID); ok {
+					_ = got.Status
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				st.Cancel(o.ID)
+			}()
+			wg.Wait()
+		}
+	})
 }

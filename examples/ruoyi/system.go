@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -277,6 +278,9 @@ type UserAddReq struct {
 }
 
 func (s *Store) addUser(c *core.Context, req *UserAddReq) (*R, error) {
+	if slices.Contains(req.RoleIDs, 1) && !isSuperAdmin(c) {
+		return nil, errAdminProtected
+	}
 	var exists int64
 	if err := s.db.QueryRowContext(c.Context(),
 		`SELECT COUNT(1) FROM sys_user WHERE user_name = ?`, req.UserName).Scan(&exists); err != nil {
@@ -373,7 +377,7 @@ func (s *Store) getUser(c *core.Context, req *UserGetReq) (*UserGetResp, error) 
 }
 
 func (s *Store) editUser(c *core.Context, req *UserBody) (*R, error) {
-	if req.UserID == 1 {
+	if req.UserID == 1 || (slices.Contains(req.RoleIDs, 1) && !isSuperAdmin(c)) {
 		return &R{}, errAdminProtected
 	}
 	tx, err := s.db.BeginTx(c.Context(), nil)
@@ -532,6 +536,9 @@ func (s *Store) getRole(c *core.Context, req *RoleGetReq) (*RoleR, error) {
 }
 
 func (s *Store) editRole(c *core.Context, req *RoleBody) (*R, error) {
+	if req.RoleID == 1 && !isSuperAdmin(c) {
+		return &R{}, errAdminProtected
+	}
 	tx, err := s.db.BeginTx(c.Context(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: begin tx: %w", err)
@@ -1206,8 +1213,8 @@ func (s *Store) module(auth *AuthService) core.Module {
 		core.Get(r, "/system/user/deptTree", s.deptTreeSelect, core.RequireAuth())
 		core.Put(r, "/system/user/changeStatus", s.changeUserStatus, core.RequirePerm("system:user:edit"))
 		core.Put(r, "/system/user/resetPwd", s.resetUserPwd, core.RequirePerm("system:user:resetPwd"))
-		core.Get(r, "/system/user/authRole/{userId}", s.userAuthRole, core.RequireAuth())
-		core.Put(r, "/system/user/authRole", s.insertUserAuthRole, core.RequireAuth())
+		core.Get(r, "/system/user/authRole/{userId}", s.userAuthRole, core.RequirePerm("system:user:query"))
+		core.Put(r, "/system/user/authRole", s.insertUserAuthRole, core.RequirePerm("system:user:edit"))
 		core.Get(r, "/system/user/profile", s.getProfile, core.RequireAuth())
 		core.Put(r, "/system/user/profile", s.editProfile, core.RequireAuth())
 		core.Put(r, "/system/user/profile/updatePwd", s.updateProfilePwd, core.RequireAuth())
@@ -1218,13 +1225,13 @@ func (s *Store) module(auth *AuthService) core.Module {
 		core.Put(r, "/system/role/authUser/selectAll", s.selectAllAuthUser, core.RequirePerm("system:role:edit"))
 		core.Put(r, "/system/role/changeStatus", s.changeRoleStatus, core.RequirePerm("system:role:edit"))
 		core.Put(r, "/system/role/dataScope", s.roleDataScope, core.RequirePerm("system:role:edit"))
-		core.Get(r, "/system/role/deptTree/{roleId}", s.roleDeptTree, core.RequireAuth())
+		core.Get(r, "/system/role/deptTree/{roleId}", s.roleDeptTree, core.RequirePerm("system:role:query"))
 		core.Get(r, "/system/menu/treeselect", s.menuTreeSelect, core.RequireAuth())
-		core.Get(r, "/system/menu/roleMenuTreeselect/{roleId}", s.roleMenuTreeSelect, core.RequireAuth())
-		core.Put(r, "/system/menu/updateSort", s.updateMenuSort, core.RequireAuth())
+		core.Get(r, "/system/menu/roleMenuTreeselect/{roleId}", s.roleMenuTreeSelect, core.RequirePerm("system:role:query"))
+		core.Put(r, "/system/menu/updateSort", s.updateMenuSort, core.RequirePerm("system:menu:edit"))
 		core.Get(r, "/system/dept/treeselect", s.deptTreeSelect, core.RequireAuth())
 		core.Get(r, "/system/dept/list/exclude/{deptId}", s.listDeptsExclude, core.RequirePerm("system:dept:list"))
-		core.Put(r, "/system/dept/updateSort", s.updateDeptSort, core.RequireAuth())
+		core.Put(r, "/system/dept/updateSort", s.updateDeptSort, core.RequirePerm("system:dept:edit"))
 		core.Get(r, "/system/dict/type/optionselect", s.dictTypeOptionSelect, core.RequireAuth())
 		core.Delete(r, "/system/dict/type/refreshCache", s.refreshDictCache, core.RequirePerm("system:dict:remove"))
 		core.Get(r, "/system/dict/data/list", s.listDictDataPaged, core.RequirePerm("system:dict:list"))
@@ -1238,10 +1245,10 @@ func (s *Store) module(auth *AuthService) core.Module {
 		core.Post(r, "/system/post", s.addPost, core.RequirePerm("system:post:add"))
 		core.Put(r, "/system/post", s.editPost, core.RequirePerm("system:post:edit"))
 		core.Delete(r, "/system/post/{postId}", s.delPost, core.RequirePerm("system:post:remove"))
-		core.Get(r, "/system/notice/list", s.listNotices, core.RequireAuth())
-		core.Get(r, "/system/notice/{noticeId}", s.getNotice, core.RequireAuth())
-		core.Post(r, "/system/notice", s.addNotice, core.RequireAuth())
-		core.Put(r, "/system/notice", s.editNotice, core.RequireAuth())
-		core.Delete(r, "/system/notice/{noticeId}", s.delNotice, core.RequireAuth())
+		core.Get(r, "/system/notice/list", s.listNotices, core.RequirePerm("system:notice:list"))
+		core.Get(r, "/system/notice/{noticeId}", s.getNotice, core.RequirePerm("system:notice:query"))
+		core.Post(r, "/system/notice", s.addNotice, core.RequirePerm("system:notice:add"))
+		core.Put(r, "/system/notice", s.editNotice, core.RequirePerm("system:notice:edit"))
+		core.Delete(r, "/system/notice/{noticeId}", s.delNotice, core.RequirePerm("system:notice:remove"))
 	}}
 }

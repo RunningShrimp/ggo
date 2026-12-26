@@ -19,15 +19,22 @@ type moduleFunc struct {
 func (m moduleFunc) Name() string          { return m.name }
 func (m moduleFunc) Routes(r *core.Router) { m.routes(r) }
 
-// dbHealthModule 把 data.DBBundle 的健康探针挂为模块（readyz 自动发现 HealthChecker）。
+// dbHealthModule 把 data.DBBundle 的健康探针与关闭钩子挂为模块（readyz 自动发现 HealthChecker，停机逆序 OnStop）。
 type dbHealthModule struct {
 	name string
 	hc   core.HealthChecker
+	stop core.Stopper
 }
 
 func (m dbHealthModule) Name() string                     { return m.name }
 func (m dbHealthModule) Routes(_ *core.Router)            {}
 func (m dbHealthModule) Health(ctx context.Context) error { return m.hc.Health(ctx) }
+func (m dbHealthModule) OnStop(ctx context.Context) error {
+	if m.stop == nil {
+		return nil
+	}
+	return m.stop.OnStop(ctx)
+}
 
 func main() {
 	var (
@@ -88,11 +95,11 @@ func main() {
 		core.WithResponseEnvelope(false),
 		core.WithAuthVerifier(verifier),
 		core.WithSecuritySchemes(core.SecurityScheme{Name: "ruoyi-jwt", Type: "http", Scheme: "bearer", BearerFormat: "JWT", Description: "登录 /login 获取 token 后调用：请求头 Authorization: Bearer <token>"}),
-		core.WithStrictAuth(false),
+		core.WithStrictAuth(true),
 		core.WithErrorMapper(errorMapper),
 		core.WithModules(
 			store.module(authSvc),
-			dbHealthModule{name: "sqlite", hc: bundle.Health},
+			dbHealthModule{name: "sqlite", hc: bundle.Health, stop: bundle.Stop},
 			queue.worker,
 			loginLogQ.worker,
 		),

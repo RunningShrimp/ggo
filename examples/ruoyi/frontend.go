@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -624,10 +625,25 @@ type InsertAuthRoleReq struct {
 	RoleIDs string `bind:"query:roleIds" validate:"required,min=1"`
 }
 
+// isSuperAdmin 判断当前已认证主体是否为内置超级管理员（user_id==1 或持有 admin 角色）。
+func isSuperAdmin(c *core.Context) bool {
+	p, ok := c.Principal()
+	if !ok {
+		return false
+	}
+	return p.Subject == "1" || p.HasRole("admin")
+}
+
 func (s *Store) insertUserAuthRole(c *core.Context, req *InsertAuthRoleReq) (*R, error) {
+	if req.UserID == 1 {
+		return nil, errAdminProtected
+	}
 	ids, err := splitInt64s(req.RoleIDs)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: parse roleIds: %w", err)
+	}
+	if slices.Contains(ids, 1) && !isSuperAdmin(c) {
+		return nil, errAdminProtected
 	}
 	tx, err := s.db.BeginTx(c.Context(), nil)
 	if err != nil {
@@ -841,6 +857,9 @@ type CancelAuthUserReq struct {
 }
 
 func (s *Store) cancelAuthUser(c *core.Context, req *CancelAuthUserReq) (*R, error) {
+	if req.UserID == 1 || (req.RoleID == 1 && !isSuperAdmin(c)) {
+		return nil, errAdminProtected
+	}
 	if _, err := s.db.ExecContext(c.Context(),
 		`DELETE FROM sys_user_role WHERE user_id = ? AND role_id = ?`, req.UserID, req.RoleID); err != nil {
 		return nil, fmt.Errorf("ruoyi: cancel auth user: %w", err)
@@ -859,6 +878,9 @@ func (s *Store) cancelAuthUserAll(c *core.Context, req *BatchAuthUserReq) (*R, e
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: parse userIds: %w", err)
 	}
+	if slices.Contains(ids, 1) || (req.RoleID == 1 && !isSuperAdmin(c)) {
+		return nil, errAdminProtected
+	}
 	for _, id := range ids {
 		if _, err := s.db.ExecContext(c.Context(),
 			`DELETE FROM sys_user_role WHERE user_id = ? AND role_id = ?`, id, req.RoleID); err != nil {
@@ -872,6 +894,9 @@ func (s *Store) selectAllAuthUser(c *core.Context, req *BatchAuthUserReq) (*R, e
 	ids, err := splitInt64s(req.UserIDs)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: parse userIds: %w", err)
+	}
+	if slices.Contains(ids, 1) || (req.RoleID == 1 && !isSuperAdmin(c)) {
+		return nil, errAdminProtected
 	}
 	for _, id := range ids {
 		if _, err := s.db.ExecContext(c.Context(),
@@ -908,6 +933,9 @@ type RoleDataScopeReq struct {
 }
 
 func (s *Store) roleDataScope(c *core.Context, req *RoleDataScopeReq) (*R, error) {
+	if req.RoleID == 1 && !isSuperAdmin(c) {
+		return nil, errAdminProtected
+	}
 	tx, err := s.db.BeginTx(c.Context(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: begin tx: %w", err)
