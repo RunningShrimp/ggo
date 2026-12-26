@@ -1,5 +1,4 @@
-// Package jobs 提供内存有界任务队列与工作池模块（docs/design/02 §6）：
-// 队列满时返回 ErrQueueFull，停机时停止接收并排空已入队的任务。
+// Package jobs provides a bounded in-process Pool implementing host.Transport (RoleWorker).
 package jobs
 
 import (
@@ -8,267 +7,253 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"time"
 
-	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/httpx"
+	"github.com/RunningShrimp/ggo/core/spi"
 )
 
-// DetachContext 让任务不受请求取消影响、只受自身超时约束。
-func DetachContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
-}
+var (
+	ErrQueueFull   = errors.New("jobs: queue full")
+	ErrQueueClosed = errors.New("jobs: queue closed")
+)
 
-// ErrQueueFull 队列已满（背压信号，调用方应拒绝或降级）。
-var ErrQueueFull = errors.New("jobs: queue full")
-
-// ErrQueueClosed 队列已关闭（停机后 Enqueue 必失败）。
-var ErrQueueClosed = errors.New("jobs: queue closed")
-
-// Job 是一个待执行任务。
 type Job struct {
-	// Type 处理器路由键（Register 时声明的名字）。
-	Type string
-	// Payload 任意负载（内存队列不序列化；持久化实现需自行编码）。
-	Payload any
-	// IdempotencyKey 透传给处理器，内存队列不做去重。
-	IdempotencyKey string
-	// Timeout 单次执行超时（缺省 30s）。
-	Timeout time.Duration
-	// MaxRetries 最大重试次数（不含首跑；缺省 0）。
-	MaxRetries int
-	// attempt 当前执行次数（内部）。
-	attempt int
+	Type, TraceID, RequestID string
+	Payload                  []byte
+	Timeout                  time.Duration
+	MaxRetries, attempt      int
 }
+type Handler func(context.Context, Job) error
+type PoolOption func(*Pool) error
 
-// Handler 处理一类任务。
-type Handler func(ctx context.Context, job Job) error
-
-// Enqueuer 是队列的写入侧。
-type Enqueuer interface {
-	Enqueue(ctx context.Context, job Job) error
-}
-
-// WorkerConfig 是 NewWorker 的构造配置。
-type WorkerConfig struct {
-	// Concurrency 并发工作协程数（>0）。
-	Concurrency int
-	// QueueSize 有界队列长度（>0）。
-	QueueSize int
-	// DrainTimeout 停机排空在途任务的最长等待（缺省 10s）。
-	DrainTimeout time.Duration
-}
-
-// Worker 是有界内存队列 + 工作池，实现 core.Module、core.Starter、
-// core.Stopper 与 Enqueuer。注册进 App 后随应用启停。
-type Worker struct {
-	NameValue string
-
-	cfg       WorkerConfig
-	ch        chan Job
-	h         map[string]Handler
-	mu        sync.RWMutex
-	closed    bool
-	canceled  <-chan struct{}
-	stopWatch func() bool
-	active    int
-	done      chan struct{}
-}
-
-// WorkerOption 定制 WorkerConfig（V-1 functional options，映射见 docs/api-migration.md）。
-type WorkerOption func(*WorkerConfig)
-
-// WithConcurrency 设置并发工作协程数（>0）。
-func WithConcurrency(n int) WorkerOption { return func(c *WorkerConfig) { c.Concurrency = n } }
-
-// WithQueueSize 设置有界队列长度（>0）。
-func WithQueueSize(n int) WorkerOption { return func(c *WorkerConfig) { c.QueueSize = n } }
-
-// WithDrainTimeout 设置停机排空在途任务的最长等待（缺省 10s）。
-func WithDrainTimeout(d time.Duration) WorkerOption {
-	return func(c *WorkerConfig) { c.DrainTimeout = d }
-}
-
-// NewWorker 以 functional options 构造并校验并发与队列长度。
-func NewWorker(opts ...WorkerOption) (*Worker, error) {
-	var cfg WorkerConfig
-	for _, opt := range opts {
-		opt(&cfg)
+func popt(ok bool, msg string, fn func(*Pool)) PoolOption {
+	return func(p *Pool) error {
+		if !ok {
+			return errors.New(msg)
+		}
+		fn(p)
+		return nil
 	}
-	if cfg.Concurrency <= 0 {
-		return nil, fmt.Errorf("jobs: Concurrency must be > 0")
-	}
-	if cfg.QueueSize <= 0 {
-		return nil, fmt.Errorf("jobs: QueueSize must be > 0")
-	}
-	if cfg.DrainTimeout <= 0 {
-		cfg.DrainTimeout = 10 * time.Second
-	}
-	return &Worker{
-		NameValue: "jobs.worker",
-		cfg:       cfg,
-		ch:        make(chan Job, cfg.QueueSize),
-		h:         make(map[string]Handler),
-		done:      make(chan struct{}),
-	}, nil
+}
+func WithName(v string) PoolOption {
+	return popt(v != "", "jobs: empty name", func(p *Pool) { p.name = v })
+}
+func WithConcurrency(n int) PoolOption {
+	return popt(n > 0, "jobs: concurrency <= 0", func(p *Pool) { p.concurrency = n })
+}
+func WithQueueSize(n int) PoolOption {
+	return popt(n > 0, "jobs: queueSize <= 0", func(p *Pool) { p.queueSize = n })
+}
+func WithDrainTimeout(d time.Duration) PoolOption {
+	return popt(d > 0, "jobs: drainTimeout <= 0", func(p *Pool) { p.drainTimeout = d })
+}
+func WithRetryBaseDelay(d time.Duration) PoolOption {
+	return popt(d >= 0, "jobs: retryBaseDelay < 0", func(p *Pool) { p.retryBase = d })
+}
+func WithOnError(fn func(Job, error, bool)) PoolOption {
+	return popt(true, "", func(p *Pool) { p.onError = fn })
+}
+func WithTraceExtractor(fn spi.TraceExtractor) PoolOption {
+	return popt(true, "", func(p *Pool) { p.extractor = fn })
 }
 
-// Name 实现 core.Module。
-func (w *Worker) Name() string { return w.NameValue }
+type Pool struct {
+	name                   string
+	concurrency, queueSize int
+	drainTimeout           time.Duration
+	retryBase              time.Duration
+	onError                func(Job, error, bool)
+	extractor              spi.TraceExtractor
+	ch                     chan Job
+	handlers               map[string]Handler
+	mu                     sync.RWMutex
+	closed                 bool
+	canceled               <-chan struct{}
+	stopWatch              func() bool
+	active                 int
+	done                   chan struct{}
+}
 
-// Routes 实现 core.Module（无 HTTP 面）。
-func (w *Worker) Routes(r *core.Router) {}
+var _ host.Transport = (*Pool)(nil)
 
-// Register 绑定或替换指定类型的处理器，队列关闭后拒绝注册。
-func (w *Worker) Register(jobType string, h Handler) error {
+func NewPool(opts ...PoolOption) (*Pool, error) {
+	p := &Pool{name: "jobs.pool", drainTimeout: 10 * time.Second, retryBase: 50 * time.Millisecond, handlers: map[string]Handler{}, done: make(chan struct{})}
+	for _, o := range opts {
+		if o == nil {
+			return nil, errors.New("jobs: nil option")
+		}
+		if err := o(p); err != nil {
+			return nil, err
+		}
+	}
+	if p.concurrency <= 0 || p.queueSize <= 0 {
+		return nil, errors.New("jobs: concurrency and queueSize required")
+	}
+	p.ch = make(chan Job, p.queueSize)
+	return p, nil
+}
+func (p *Pool) Name() string             { return p.name }
+func (p *Pool) Role() host.TransportRole { return host.RoleWorker }
+func (p *Pool) Bind(context.Context) (host.EndpointAddr, error) {
+	return host.EndpointAddr{Protocol: "inproc", Addr: p.name}, nil
+}
+func (p *Pool) Register(jobType string, h Handler) error {
 	if jobType == "" || h == nil {
-		return fmt.Errorf("jobs: type and handler are required")
+		return errors.New("jobs: type and handler required")
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closing() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
 		return ErrQueueClosed
 	}
-	w.h[jobType] = h
+	p.handlers[jobType] = h
 	return nil
 }
-
-// Enqueue 入队；满则 ErrQueueFull（背压），关则 ErrQueueClosed。
-// 发送在读锁内完成：与 OnStop 的 close（写锁）互斥，杜绝 send-on-closed。
-func (w *Worker) Enqueue(ctx context.Context, job Job) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
+func (p *Pool) Enqueue(ctx context.Context, job Job) error {
+	if ctx == nil {
+		return errors.New("jobs: nil context")
 	}
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-	if w.closing() {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if job.TraceID == "" {
+		if p.extractor != nil {
+			job.TraceID, _ = p.extractor(ctx)
+		} else {
+			job.TraceID = httpx.TraceIDFromContext(ctx)
+		}
+	}
+	if job.RequestID == "" {
+		job.RequestID = httpx.RequestIDFromContext(ctx)
+	}
+	job.Payload = slices.Clone(job.Payload)
+	return p.push(job)
+}
+func (p *Pool) push(job Job) error {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	select {
+	case <-p.canceled:
+		return ErrQueueClosed
+	default:
+	}
+	if p.closed {
 		return ErrQueueClosed
 	}
-	if _, ok := w.h[job.Type]; !ok {
-		return fmt.Errorf("jobs: no handler for type %q", job.Type)
+	if _, ok := p.handlers[job.Type]; !ok {
+		return fmt.Errorf("jobs: no handler for %q", job.Type)
 	}
 	select {
-	case w.ch <- job:
+	case p.ch <- job:
 		return nil
 	default:
 		return ErrQueueFull
 	}
 }
-
-// closing 在持锁时调用。取消信号可先于 AfterFunc 回调到达。
-func (w *Worker) closing() bool {
-	select {
-	case <-w.canceled:
-		return true
-	default:
-		return w.closed
-	}
-}
-
-// OnStart 启动工作协程。取消 ctx 和 OnStop 均触发排空。
-func (w *Worker) OnStart(ctx context.Context) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closing() {
+func (p *Pool) Serve(ctx context.Context) error {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
 		return ErrQueueClosed
 	}
-	if w.active != 0 {
-		return nil
+	if p.active == 0 {
+		p.canceled, p.stopWatch, p.active = ctx.Done(), context.AfterFunc(ctx, p.closeQueue), p.concurrency
+		for range p.concurrency {
+			go p.loop(ctx)
+		}
 	}
-	w.canceled = ctx.Done()
-	w.stopWatch = context.AfterFunc(ctx, w.closeQueue)
-	w.active = w.cfg.Concurrency
-	for range w.cfg.Concurrency {
-		go w.loop(ctx)
-	}
+	p.mu.Unlock()
+	<-p.done
 	return nil
 }
-
-func (w *Worker) loop(ctx context.Context) {
+func (p *Pool) loop(ctx context.Context) {
 	defer func() {
-		w.mu.Lock()
-		w.active--
-		if w.active == 0 {
-			close(w.done)
+		p.mu.Lock()
+		if p.active--; p.active == 0 {
+			close(p.done)
 		}
-		w.mu.Unlock()
+		p.mu.Unlock()
 	}()
 	defer func() {
 		if r := recover(); r != nil {
-			if ctx != nil {
-				slog.ErrorContext(context.WithoutCancel(ctx), "jobs: worker loop panicked",
-					slog.Any("panic", r),
-					slog.String("stack", string(debug.Stack())),
-				)
-				return
-			}
-			slog.Error("jobs: worker loop panicked",
-				slog.Any("panic", r),
-				slog.String("stack", string(debug.Stack())),
-			)
+			slog.Error("jobs: worker panic", "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
-	// 关闭只阻止新任务入队，range 会继续消费缓冲中已接收的任务。
-	for job := range w.ch {
-		w.run(ctx, job)
+	for job := range p.ch {
+		p.run(ctx, job)
 	}
 }
-
-func (w *Worker) run(ctx context.Context, job Job) {
-	w.mu.RLock()
-	h := w.h[job.Type]
-	w.mu.RUnlock()
+func (p *Pool) run(ctx context.Context, job Job) {
+	p.mu.RLock()
+	h := p.handlers[job.Type]
+	p.mu.RUnlock()
 	if h == nil {
 		return
 	}
-	timeout := job.Timeout
-	if timeout <= 0 {
-		timeout = 30 * time.Second
+	to := job.Timeout
+	if to <= 0 {
+		to = 30 * time.Second
 	}
-	jctx, cancel := DetachContext(ctx, timeout)
+	jctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), to)
 	defer cancel()
-	defer func() {
-		if r := recover(); r != nil {
-			slog.ErrorContext(jctx, "jobs: handler panicked",
-				slog.String("type", job.Type),
-				slog.Any("panic", r),
-				slog.String("stack", string(debug.Stack())),
-			)
-		}
+	err := func() (e error) {
+		defer func() {
+			if r := recover(); r != nil {
+				e = fmt.Errorf("jobs: %q panicked: %v", job.Type, r)
+			}
+		}()
+		return h(jctx, job)
 	}()
-	if err := h(jctx, job); err != nil && job.attempt < job.MaxRetries {
-		// 重试仍受队列容量和停机约束，无法入队时放弃。
-		job.attempt++
-		_ = w.Enqueue(ctx, job)
-	}
-}
-
-func (w *Worker) closeQueue() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed {
+	if err == nil {
 		return
 	}
-	w.closed = true
-	close(w.ch)
-	if w.stopWatch != nil {
-		w.stopWatch()
-		w.stopWatch = nil
+	dead := job.attempt >= job.MaxRetries
+	if !dead {
+		if d := min(2*time.Second, p.retryBase<<min(job.attempt, 10)); d > 0 {
+			t := time.NewTimer(d)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+			case <-t.C:
+			}
+		}
+		job.attempt++
+		dead = p.push(job) != nil
 	}
-	if w.active == 0 {
-		close(w.done)
+	if p.onError != nil {
+		p.onError(job, err, dead)
 	}
 }
-
-// OnStop 停止接收并等待排空。超时后可再次调用，所有调用等待同一批工作协程。
-func (w *Worker) OnStop(ctx context.Context) error {
-	w.closeQueue()
+func (p *Pool) closeQueue() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return
+	}
+	p.closed = true
+	close(p.ch)
+	if p.stopWatch != nil {
+		p.stopWatch()
+		p.stopWatch = nil
+	}
+	if p.active == 0 {
+		close(p.done)
+	}
+}
+func (p *Pool) Drain(ctx context.Context) error {
+	p.closeQueue()
+	t := time.NewTimer(p.drainTimeout)
+	defer t.Stop()
 	select {
-	case <-w.done:
+	case <-p.done:
 		return nil
 	case <-ctx.Done():
 		return fmt.Errorf("jobs: drain interrupted: %w", ctx.Err())
-	case <-time.After(w.cfg.DrainTimeout):
-		return fmt.Errorf("jobs: drain exceeded %s", w.cfg.DrainTimeout)
+	case <-t.C:
+		return fmt.Errorf("jobs: drain exceeded %s", p.drainTimeout)
 	}
 }

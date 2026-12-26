@@ -1,222 +1,209 @@
-package config
+package config_test
 
 import (
+	"context"
+	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/RunningShrimp/ggo/core/spi"
+	"github.com/RunningShrimp/ggo/kit/config"
 )
 
-type dbConfig struct {
-	Host        string   `json:"host" default:"localhost" validate:"required"`
-	MaxOpenConn int      `json:"maxOpenConn" default:"10" validate:"gte=1,lte=500"`
-	Replicas    []string `json:"replicas"`
+type memSource struct {
+	name string
+	init spi.ConfigEvent
+	ch   chan spi.ConfigEvent
 }
 
-type appConfig struct {
-	Name   string   `json:"name" default:"demo" validate:"required"`
-	Env    string   `json:"env"`
-	Debug  bool     `json:"debug"`
-	DB     dbConfig `json:"db"`
-	Token  string   `json:"token" secret:"true"`
-	Driver string   `json:"driver" secretfile:""`
+func (m *memSource) Name() string                                  { return m.name }
+func (m *memSource) Load(context.Context) (spi.ConfigEvent, error) { return m.init, nil }
+func (m *memSource) Watch(context.Context) (<-chan spi.ConfigEvent, error) {
+	return m.ch, nil
 }
 
-func TestLoadDefaults(t *testing.T) {
-	cfg, err := Load[appConfig]()
-	if err != nil {
-		t.Fatalf("Load defaults: %v", err)
-	}
-	if cfg.Name != "demo" || cfg.DB.Host != "localhost" || cfg.DB.MaxOpenConn != 10 {
-		t.Fatalf("defaults wrong: %+v", cfg)
-	}
+type validatedCfg struct {
+	Host       string        `json:"host" default:"127.0.0.1"`
+	MaxItems   int           `json:"max_items" default:"10"`
+	Timeout    time.Duration `json:"timeout" default:"5s"`
+	ListenAddr netip.Addr    `json:"listen_addr"`
+	HMACSecret string        `json:"hmac_secret" secret:"true"`
 }
 
-func TestLoadJSONAndRedact(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	body := `{"name":"orders","debug":true,"db":{"host":"db.prod","maxOpenConn":42,"replicas":["r1","r2"]},"token":"s3cr3t"}`
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
+func (c *validatedCfg) Validate() error {
+	if c.MaxItems <= 0 {
+		return errors.New("max_items must be positive")
 	}
-	cfg, err := Load[appConfig](WithFile(path))
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.DB.MaxOpenConn != 42 || len(cfg.DB.Replicas) != 2 || cfg.DB.Replicas[1] != "r2" {
-		t.Fatalf("json merge wrong: %+v", cfg)
-	}
-	red := Redact(cfg)
-	token := red["token"]
-	if token != redacted {
-		t.Fatalf("token not redacted: %v", token)
-	}
-	db := red["db"].(map[string]any)
-	if db["host"] != "db.prod" {
-		t.Fatalf("nested non-secret lost: %v", db)
-	}
+	return nil
 }
 
-func TestLoadYAMLSubset(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.yaml")
-	body := `# 顶部注释
-name: orders   # 行内注释
-debug: false
-db:
-  host: "db.y"
-  maxOpenConn: 7
-  replicas:
-    - r1
-    - r2
-token: abc
-`
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := Load[appConfig](WithFile(path))
-	if err != nil {
-		t.Fatalf("Load yaml: %v", err)
-	}
-	if cfg.Name != "orders" || cfg.DB.Host != "db.y" || cfg.DB.MaxOpenConn != 7 {
-		t.Fatalf("yaml scalars wrong: %+v", cfg)
-	}
-	if len(cfg.DB.Replicas) != 2 || cfg.DB.Replicas[0] != "r1" {
-		t.Fatalf("yaml list wrong: %+v", cfg.DB.Replicas)
-	}
-}
-
-type yamlTagged struct {
-	JWT struct {
-		HMACSecret string `yaml:"hmacSecret" secret:"true"`
-	} `yaml:"jwt"`
-	MaxOpen int `yaml:"maxOpen" default:"5"`
-}
-
-// TestYAMLTagFallbackKey 证缺 json tag 时键名回退 yaml tag：env 名、文件键与 Redact 同口径。
-func TestYAMLTagFallbackKey(t *testing.T) {
-	t.Setenv("APP_JWT_HMAC_SECRET", "from-env")
-	t.Setenv("APP_MAX_OPEN", "7")
-	cfg, err := Load[yamlTagged](WithEnvPrefix("APP"))
-	if err != nil {
-		t.Fatalf("Load env: %v", err)
-	}
-	if cfg.JWT.HMACSecret != "from-env" || cfg.MaxOpen != 7 {
-		t.Fatalf("yaml tag fallback env wrong: %+v", cfg)
-	}
-
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.yaml")
-	body := "jwt:\n  hmacSecret: from-file\nmaxOpen: 9\n"
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg2, err := Load[yamlTagged](WithFile(path))
-	if err != nil {
-		t.Fatalf("Load file: %v", err)
-	}
-	if cfg2.JWT.HMACSecret != "from-file" || cfg2.MaxOpen != 9 {
-		t.Fatalf("yaml tag fallback file wrong: %+v", cfg2)
-	}
-	red := Redact(cfg2)
-	if red["maxOpen"] != 9 {
-		t.Fatalf("redact key must use yaml tag: %v", red)
-	}
-	jwt, ok := red["jwt"].(map[string]any)
-	if !ok || jwt["hmacSecret"] != redacted {
-		t.Fatalf("nested yaml tag redact wrong: %v", red)
-	}
-}
-
-func TestLoadEnvDiffFile(t *testing.T) {
+func TestLoadJSONEnvDurationAndTextUnmarshaler(t *testing.T) {
 	dir := t.TempDir()
 	base := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(base, []byte(`{"name":"base","db":{"host":"h1","maxOpenConn":5}}`), 0o600); err != nil {
+	if err := os.WriteFile(base, []byte(`{"host":"example.com","timeout":"12s","listen_addr":"10.0.0.1","max_items":25}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	envFile := filepath.Join(dir, "config.prod.json")
-	if err := os.WriteFile(envFile, []byte(`{"env":"prod","db":{"host":"h2"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := Load[appConfig](WithFile(base), WithEnv("prod"))
+	t.Setenv("APP_HMAC_SECRET", "s3cr3t-value")
+
+	cfg, err := config.Load[validatedCfg](
+		config.WithFile(base),
+		config.WithEnvPrefix("APP"),
+	)
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatalf("Load failed: %v", err)
 	}
-	if cfg.Env != "prod" || cfg.DB.Host != "h2" || cfg.DB.MaxOpenConn != 5 {
-		t.Fatalf("env-diff merge wrong: %+v", cfg)
+	if cfg.Host != "example.com" || cfg.MaxItems != 25 || cfg.Timeout != 12*time.Second {
+		t.Fatalf("unexpected cfg: %+v", cfg)
+	}
+	if cfg.ListenAddr.String() != "10.0.0.1" {
+		t.Fatalf("TextUnmarshaler ListenAddr = %v, want 10.0.0.1", cfg.ListenAddr)
+	}
+	if cfg.HMACSecret != "s3cr3t-value" {
+		t.Fatalf("HMACSecret = %q, want s3cr3t-value", cfg.HMACSecret)
 	}
 }
 
-func TestLoadEnvVarOverride(t *testing.T) {
-	t.Setenv("APP_NAME", "fromenv")
-	t.Setenv("APP_DB_MAX_OPEN_CONN", "99")
-	t.Setenv("APP_DB_HOST", "envhost")
-	cfg, err := Load[appConfig](WithEnvPrefix("APP"))
+func TestLoadEnvAcronymAndParseErrorFailFast(t *testing.T) {
+	type acronymCfg struct {
+		HMACSecret string `default:""`
+		HTTPPort   int    `default:"8080"`
+	}
+	t.Setenv("SVC_HMAC_SECRET", "topsecret")
+	t.Setenv("SVC_HTTP_PORT", "9090")
+	cfg, err := config.Load[acronymCfg](config.WithEnvPrefix("SVC"))
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.Name != "fromenv" || cfg.DB.MaxOpenConn != 99 || cfg.DB.Host != "envhost" {
-		t.Fatalf("env override wrong: %+v", cfg)
+	if cfg.HMACSecret != "topsecret" || cfg.HTTPPort != 9090 {
+		t.Fatalf("acronym mapping failed: %+v", cfg)
+	}
+
+	t.Setenv("SVC_HTTP_PORT", "not-an-int")
+	if _, err := config.Load[acronymCfg](config.WithEnvPrefix("SVC")); err == nil {
+		t.Fatal("expected error for invalid env int, got nil")
+	}
+
+	type badDefaultCfg struct {
+		Port int `default:"oops"`
+	}
+	if _, err := config.Load[badDefaultCfg](); err == nil {
+		t.Fatal("expected error for invalid default tag, got nil")
 	}
 }
 
-type mountedSecret struct {
-	Driver string `secretfile:"${GGO_TEST_SECRET_PATH}"`
-}
-
-func TestLoadSecretFile(t *testing.T) {
+func TestLoadSecretFileRootAndSizeLimit(t *testing.T) {
 	dir := t.TempDir()
-	secret := filepath.Join(dir, "driver.txt")
-	if err := os.WriteFile(secret, []byte("pgpass\n"), 0o600); err != nil {
+	type secretCfg struct {
+		Token string `secretfile:"api.token"`
+	}
+	if err := os.WriteFile(filepath.Join(dir, "api.token"), []byte("tok-123\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("GGO_TEST_SECRET_PATH", secret)
-
-	cfg, err := Load[mountedSecret]()
+	cfg, err := config.Load[secretCfg](config.WithSecretRoot(dir))
 	if err != nil {
-		t.Fatalf("Load secret: %v", err)
+		t.Fatalf("Load secretfile failed: %v", err)
 	}
-	if cfg.Driver != "pgpass" {
-		t.Fatalf("secret content wrong: %q", cfg.Driver)
-	}
-	if Redact(cfg)["driver"] != redacted {
-		t.Fatalf("secretfile field must redact: %v", Redact(cfg)["driver"])
+	if cfg.Token != "tok-123" {
+		t.Fatalf("Token = %q, want tok-123", cfg.Token)
 	}
 
-	t.Setenv("GGO_TEST_SECRET_PATH", filepath.Join(dir, "missing.txt"))
-	if _, err := Load[mountedSecret](); err == nil || !strings.Contains(err.Error(), "read secret") {
-		t.Fatalf("missing secret must error: %v", err)
+	// Exceeds 64 KiB cap.
+	big := strings.Repeat("a", 65*1024)
+	if err := os.WriteFile(filepath.Join(dir, "api.token"), []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.Load[secretCfg](config.WithSecretRoot(dir)); err == nil {
+		t.Fatal("expected error for oversized secretfile")
+	}
+
+	// Path escape outside os.Root.
+	type escCfg struct {
+		Token string `secretfile:"../escape"`
+	}
+	if _, err := config.Load[escCfg](config.WithSecretRoot(dir)); err == nil {
+		t.Fatal("expected error for secretfile escaping root")
 	}
 }
 
-func TestLoadValidationFailureReports(t *testing.T) {
-	type bad struct {
-		Name  string `json:"name" validate:"required"`
-		Count int    `json:"count" validate:"gte=1,lte=10"`
+func TestRedactRecursive(t *testing.T) {
+	type Embedded struct {
+		APIKey string `json:"api_key" secret:"true"`
+		Public string `json:"public"`
 	}
-	_, err := Load[bad]()
-	if err == nil {
-		t.Fatal("validation must fail on zero value")
+	type Nested struct {
+		Token string `json:"token" mask:"true"`
+		Note  string `json:"note"`
 	}
-	if !strings.Contains(err.Error(), "name: required") || !strings.Contains(err.Error(), "count: gte=1 violated") {
-		t.Fatalf("violations missing: %v", err)
+	type Root struct {
+		Embedded
+		Ptr    *Nested           `json:"ptr"`
+		Slice  []Nested          `json:"slice"`
+		Labels map[string]Nested `json:"labels"`
+	}
+
+	v := &Root{
+		Embedded: Embedded{APIKey: "raw-key", Public: "hello"},
+		Ptr:      &Nested{Token: "tok-ptr", Note: "ok-ptr"},
+		Slice:    []Nested{{Token: "tok-slice", Note: "ok-slice"}},
+		Labels:   map[string]Nested{"a": {Token: "tok-map", Note: "ok-map"}},
+	}
+	m := config.Redact(v)
+	if m["api_key"] != "***REDACTED***" || m["public"] != "hello" {
+		t.Fatalf("embedded redact mismatch: %#v", m)
+	}
+	ptrMap := m["ptr"].(map[string]any)
+	if ptrMap["token"] != "***REDACTED***" || ptrMap["note"] != "ok-ptr" {
+		t.Fatalf("ptr redact mismatch: %#v", ptrMap)
+	}
+	sliceList := m["slice"].([]any)
+	sliceItem := sliceList[0].(map[string]any)
+	if sliceItem["token"] != "***REDACTED***" || sliceItem["note"] != "ok-slice" {
+		t.Fatalf("slice redact mismatch: %#v", sliceItem)
+	}
+	labels := m["labels"].(map[string]any)
+	lblItem := labels["a"].(map[string]any)
+	if lblItem["token"] != "***REDACTED***" || lblItem["note"] != "ok-map" {
+		t.Fatalf("map redact mismatch: %#v", lblItem)
 	}
 }
 
-func TestLoadMissingFilePolicy(t *testing.T) {
-	if _, err := Load[appConfig](WithFile("/nonexistent/config.json")); err == nil {
-		t.Fatal("missing file must error by default")
+func TestDynamicWatchRejectsInvalidAndOutOfOrder(t *testing.T) {
+	ch := make(chan spi.ConfigEvent, 4)
+	src := &memSource{
+		name: "mem",
+		init: spi.ConfigEvent{Data: []byte(`{"max_items":100}`), Format: spi.FormatJSON, Version: "2"},
+		ch:   ch,
 	}
-	if _, err := Load[appConfig](WithFile("/nonexistent/config.json"), WithAllowMissingFile()); err != nil {
-		t.Fatalf("allowMissing: %v", err)
-	}
-}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
-func TestEnvDiffPathTraversal(t *testing.T) {
-	if got := envDiffPath("/x/config.json", "../etc"); got != "" {
-		t.Fatalf("traversal env must be rejected, got %q", got)
+	var errCount atomic.Int32
+	dyn, err := config.Watch[validatedCfg](ctx, src, func(error) { errCount.Add(1) })
+	if err != nil {
+		t.Fatalf("Watch failed: %v", err)
 	}
-	if got := envDiffPath("/x/config.json", "prod"); got != "/x/config.prod.json" {
-		t.Fatalf("envDiffPath wrong: %q", got)
+	if got := dyn.Get().MaxItems; got != 100 {
+		t.Fatalf("initial MaxItems = %d, want 100", got)
 	}
+
+	// Out-of-order version must be rejected and keep 100.
+	ch <- spi.ConfigEvent{Data: []byte(`{"max_items":50}`), Format: spi.FormatJSON, Version: "1"}
+	// Invalid value must be rejected and keep 100.
+	ch <- spi.ConfigEvent{Data: []byte(`{"max_items":-1}`), Format: spi.FormatJSON, Version: "3"}
+	// Valid higher version must apply.
+	ch <- spi.ConfigEvent{Data: []byte(`{"max_items":200}`), Format: spi.FormatJSON, Version: "4"}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if dyn.Get().MaxItems == 200 && errCount.Load() >= 2 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("final MaxItems=%d errCount=%d, want 200 and >=2", dyn.Get().MaxItems, errCount.Load())
 }

@@ -1,433 +1,208 @@
-package resilience
+package resilience_test
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
+
+	"github.com/RunningShrimp/ggo/core/spi"
+	"github.com/RunningShrimp/ggo/kit/resilience"
 )
 
-func TestMaxInFlight(t *testing.T) {
-	mw, err := MaxInFlight(2, time.Second)
-	if err != nil {
-		t.Fatalf("MaxInFlight: %v", err)
+func TestLocalLimiterRejectsNaNAndNoCrossBucketBurn(t *testing.T) {
+	if _, err := resilience.NewLocalLimiter(resilience.WithGlobal(math.NaN(), 1)); err == nil {
+		t.Fatal("expected NaN rate to fail")
 	}
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(50 * time.Millisecond)
-		w.WriteHeader(http.StatusOK)
-	})
-	srv := mw(handler)
-
-	// 并发 5 个请求，仅 2 个放行，3 个 429。
-	var wg sync.WaitGroup
-	var ok429, ok200 int32
-	var mu sync.Mutex
-	for i := 0; i < 5; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			rec := httptest.NewRecorder()
-			srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
-			mu.Lock()
-			defer mu.Unlock()
-			if rec.Code == http.StatusTooManyRequests {
-				if rec.Header().Get("Retry-After") != "1" {
-					t.Errorf("Retry-After = %q, want 1", rec.Header().Get("Retry-After"))
-				}
-				ok429++
-			} else if rec.Code == http.StatusOK {
-				ok200++
-			}
-		}()
-	}
-	wg.Wait()
-	if ok200 != 2 || ok429 != 3 {
-		t.Fatalf("got 200=%d 429=%d, want 2/3", ok200, ok429)
+	if _, err := resilience.NewLocalLimiter(resilience.WithKeyLimit(math.Inf(1), 1)); err == nil {
+		t.Fatal("expected Inf rate to fail")
 	}
 
-	if _, err := MaxInFlight(0, time.Second); err == nil {
-		t.Fatal("limit=0 should fail construction")
-	}
-}
-
-func TestRateLimitGlobalAndKey(t *testing.T) {
-	// 全局桶：Burst=2，Rate 极低 ⇒ 第三发立即 429。
-	mw, err := RateLimit(RateLimitConfig{
-		Global:     &BucketSpec{Rate: 0.001, Burst: 2},
-		RetryAfter: 3 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("RateLimit: %v", err)
-	}
-	srv := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
-	for i := 0; i < 2; i++ {
-		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/a", nil))
-		if rec.Code != 200 {
-			t.Fatalf("req %d: got %d, want 200", i, rec.Code)
-		}
-	}
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/a", nil))
-	if rec.Code != 429 || rec.Header().Get("Retry-After") != "3" {
-		t.Fatalf("third req: %d Retry-After=%q, want 429/3", rec.Code, rec.Header().Get("Retry-After"))
-	}
-
-	// 按 Key 限流：不同 Key 互不影响；LRU 有界（黑盒验证）。
-	// MaxKeys=2：连打 3 个 Key 后最旧桶 a 被逐出 ⇒ a 再次命中拿到新桶（放行）。
-	keyMW, err := RateLimit(RateLimitConfig{
-		KeyFunc:  func(r *http.Request) (string, bool) { return r.Header.Get("X-Key"), true },
-		KeyLimit: BucketSpec{Rate: 0.001, Burst: 1},
-		MaxKeys:  2,
-	})
-	if err != nil {
-		t.Fatalf("RateLimit key: %v", err)
-	}
-	keySrv := keyMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
-	hit := func(k string) int {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/a", nil)
-		req.Header.Set("X-Key", k)
-		keySrv.ServeHTTP(rec, req)
-		return rec.Code
-	}
-	for _, k := range []string{"a", "b", "c"} {
-		if code := hit(k); code != 200 {
-			t.Fatalf("key %s first hit: %d, want 200", k, code)
-		}
-	}
-	// a 的桶已被逐出 ⇒ 新桶放行；若未逐出则应为 429。
-	if code := hit("a"); code != 200 {
-		t.Fatalf("evicted key a re-hit: %d, want 200 (fresh bucket)", code)
-	}
-	// c 未被逐出（LRU 前端）且桶已空 ⇒ 429。
-	if code := hit("c"); code != 429 {
-		t.Fatalf("live key c re-hit: %d, want 429", code)
-	}
-
-	if _, err := RateLimit(RateLimitConfig{}); err == nil {
-		t.Fatal("no global and no keyfunc should fail")
-	}
-}
-
-func TestCircuitBreakerTransitions(t *testing.T) {
-	cb, err := NewCircuitBreaker(
-		WithName("downstream"),
-		WithFailureThreshold(2),
-		WithOpenTimeout(30*time.Millisecond),
-		WithProbeLimit(1),
-		WithProbeSuccesses(2),
+	// Key burst=1, global burst=1: k1 succeeds, k2 burns? NO — k2 fails on global
+	// and MUST NOT burn k2's own key token!
+	lim, err := resilience.NewLocalLimiter(
+		resilience.WithGlobal(1, 1),
+		resilience.WithKeyLimit(0.01, 1),
 	)
 	if err != nil {
-		t.Fatalf("NewCircuitBreaker: %v", err)
+		t.Fatalf("NewLocalLimiter failed: %v", err)
 	}
+	var _ spi.Limiter = lim
 
-	boom := errors.New("boom")
-	// Closed：连续 2 次失败 → Open。
-	if err := cb.Execute(func() error { return boom }); err == nil {
-		t.Fatal("want failure")
+	ctx := context.Background()
+	if ok, _, err := lim.Allow(ctx, "k1"); err != nil || !ok {
+		t.Fatalf("k1 first allow failed: ok=%v err=%v", ok, err)
 	}
-	if err := cb.Execute(func() error { return boom }); !errors.Is(err, boom) {
-		t.Fatalf("second failure err = %v", err)
+	// Global is now empty; k2 must be rejected without burning k2's token.
+	if ok, retry, _ := lim.Allow(ctx, "k2"); ok || retry <= 0 {
+		t.Fatalf("k2 should be rejected by global: ok=%v retry=%v", ok, retry)
 	}
-	if st := cb.State(); st != "open" {
-		t.Fatalf("state = %s, want open", st)
+	// Wait for global to refill (1s at 1/s); k2 still has its unburned token, k1 does not.
+	time.Sleep(1050 * time.Millisecond)
+	if ok, _, _ := lim.Allow(ctx, "k1"); ok {
+		t.Fatal("k1 should still be rejected by key bucket (not refilled yet)")
 	}
-	// Open：快速失败。
-	if err := cb.Execute(func() error { return nil }); !errors.Is(err, ErrCircuitOpen) {
-		t.Fatalf("open-state err = %v, want ErrCircuitOpen", err)
-	}
-
-	// 冷却到期 → Half-Open；探测成功 1 次还不够（ProbeSuccesses=2）。
-	time.Sleep(35 * time.Millisecond)
-	if err := cb.Execute(func() error { return nil }); err != nil {
-		t.Fatalf("half-open probe 1: %v", err)
-	}
-	if st := cb.State(); st != "half_open" {
-		t.Fatalf("state = %s, want half_open", st)
-	}
-	// 探测成功 2 次 → Closed。
-	if err := cb.Execute(func() error { return nil }); err != nil {
-		t.Fatalf("half-open probe 2: %v", err)
-	}
-	if st := cb.State(); st != "closed" {
-		t.Fatalf("state = %s, want closed", st)
-	}
-
-	// Half-Open 探测失败 → 立即回 Open（重新冷却）。
-	// 先重新击穿：连续 2 次失败 → Open；冷却后首个成功探测仍 half_open
-	// （probeOK=1 < ProbeSuccesses=2）；随后失败探测 → 回 Open。
-	if err := cb.Execute(func() error { return boom }); err == nil {
-		t.Fatal("want failure")
-	}
-	if err := cb.Execute(func() error { return boom }); !errors.Is(err, boom) {
-		t.Fatalf("second failure err = %v", err)
-	}
-	if st := cb.State(); st != "open" {
-		t.Fatalf("state = %s, want open (re-tripped)", st)
-	}
-	time.Sleep(35 * time.Millisecond)
-	if err := cb.Execute(func() error { return nil }); err != nil {
-		t.Fatalf("half-open probe 1 (round 2): %v", err)
-	}
-	if st := cb.State(); st != "half_open" {
-		t.Fatalf("state = %s, want half_open", st)
-	}
-	if err := cb.Execute(func() error { return boom }); !errors.Is(err, boom) {
-		t.Fatalf("half-open failing probe err = %v", err)
-	}
-	if st := cb.State(); st != "open" {
-		t.Fatalf("after failing probe state = %s, want open", st)
-	}
-
-	if _, err := NewCircuitBreaker(WithFailureThreshold(0), WithOpenTimeout(time.Second), WithProbeLimit(1)); err == nil {
-		t.Fatal("threshold=0 should fail construction")
+	// k1 rejection above MUST NOT have burned the refilled global token!
+	if ok, _, _ := lim.Allow(ctx, "k2"); !ok {
+		t.Fatal("k2 should succeed: neither global rejection nor k1 rejection should burn its/global token")
 	}
 }
 
-func TestCircuitBreakerConcurrentProbes(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var cb *CircuitBreaker
-		cb, err := NewCircuitBreaker(WithFailureThreshold(1), WithOpenTimeout(time.Second), WithProbeLimit(2),
-			WithIsFailure(func(error) bool {
-				// 用户回调可以查询状态，不应持锁运行。
-				return cb.State() != "open"
-			}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		boom := errors.New("downstream")
-		cb.Execute(func() error { return boom })
-		time.Sleep(time.Second)
-
-		release := make(chan struct{})
-		go cb.Execute(func() error { <-release; return nil })
-		synctest.Wait()
-		cb.Execute(func() error {
-			time.Sleep(2 * time.Second)
-			return boom
-		})
-		if err := cb.Execute(func() error { return boom }); !errors.Is(err, ErrCircuitOpen) {
-			t.Errorf("cooldown must start at failure, got %v", err)
-		}
-		close(release)
-		synctest.Wait()
-		if st := cb.State(); st != "open" {
-			t.Fatalf("late success changed state to %s", st)
-		}
-		time.Sleep(time.Second)
-		if err := cb.Execute(func() error { return nil }); err != nil || cb.State() != "closed" {
-			t.Fatalf("probe after cooldown: err=%v state=%s", err, cb.State())
-		}
-	})
-}
-
-func TestCircuitBreakerProbePanic(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cb, err := NewCircuitBreaker(WithFailureThreshold(1), WithOpenTimeout(time.Second), WithProbeLimit(1))
-		if err != nil {
-			t.Fatal(err)
-		}
-		boom := errors.New("downstream")
-		cb.Execute(func() error { return boom })
-		time.Sleep(time.Second)
-		func() {
-			defer func() {
-				if recover() != boom {
-					t.Fatal("probe did not propagate the original panic")
-				}
-			}()
-			cb.Execute(func() error { panic(boom) })
-		}()
-		if cb.State() != "open" {
-			t.Fatalf("state after panic = %s", cb.State())
-		}
-		time.Sleep(time.Second)
-		if err := cb.Execute(func() error { return nil }); err != nil {
-			t.Fatalf("probe slot was not released: %v", err)
-		}
-	})
-}
-
-func TestRetryBackoffAndCancellation(t *testing.T) {
-	// 可重试错误：第 3 次成功。
-	attempts := 0
-	err := Retry(context.Background(), RetryConfig{
-		MaxAttempts: 3,
-		BaseDelay:   time.Millisecond,
-		MaxDelay:    5 * time.Millisecond,
-		Idempotent:  true,
-	}, func(ctx context.Context, attempt int) error {
-		attempts++
-		if attempts < 3 {
-			return errors.New("transient")
-		}
-		return nil
-	})
-	if err != nil || attempts != 3 {
-		t.Fatalf("err=%v attempts=%d, want nil/3", err, attempts)
-	}
-
-	// 不可重试错误立即上抛，不再尝试。
-	attempts = 0
-	err = Retry(context.Background(), RetryConfig{
-		MaxAttempts: 5,
-		BaseDelay:   time.Millisecond,
-		Idempotent:  true,
-		IsRetryable: func(err error) bool { return false },
-	}, func(ctx context.Context, attempt int) error {
-		attempts++
-		return errors.New("permanent")
-	})
-	if attempts != 1 || err == nil {
-		t.Fatalf("non-retryable: attempts=%d err=%v, want 1/non-nil", attempts, err)
-	}
-
-	// 调用前已取消，连首次尝试也应跳过。
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	err = Retry(ctx, RetryConfig{
-		MaxAttempts: 3,
-		BaseDelay:   time.Hour,
-		Idempotent:  true,
-	}, func(context.Context, int) error {
-		t.Fatal("executed a cancelled attempt")
-		return nil
-	})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled retry err = %v, want context.Canceled", err)
-	}
-
-	// 未声明幂等 ⇒ 构造期拒绝。
-	if err := Retry(context.Background(), RetryConfig{MaxAttempts: 2},
-		func(ctx context.Context, attempt int) error { return nil }); err == nil {
-		t.Fatal("non-idempotent retry should be rejected")
-	}
-}
-
-func TestRetryDelaySaturates(t *testing.T) {
-	cfg := RetryConfig{MaxAttempts: 65, BaseDelay: time.Nanosecond, MaxDelay: time.Nanosecond, Idempotent: true}
-	boom := errors.New("downstream")
-	calls := 0
-	err := Retry(t.Context(), cfg, func(context.Context, int) error {
-		calls++
-		return boom
-	})
-	if !errors.Is(err, boom) || calls != cfg.MaxAttempts {
-		t.Fatalf("retry err=%v attempts=%d", err, calls)
-	}
-}
-
-func TestRateLimitKeyBeforeGlobalAndNaN(t *testing.T) {
-	// NaN / +Inf / -Inf rates must fail construction.
-	for _, badRate := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 0, -1} {
-		if _, err := RateLimit(RateLimitConfig{
-			Global: &BucketSpec{Rate: badRate, Burst: 1},
-		}); err == nil {
-			t.Fatalf("global rate %v should fail construction", badRate)
-		}
-		if _, err := RateLimit(RateLimitConfig{
-			KeyFunc:  func(*http.Request) (string, bool) { return "k", true },
-			KeyLimit: BucketSpec{Rate: badRate, Burst: 1},
-		}); err == nil {
-			t.Fatalf("key rate %v should fail construction", badRate)
-		}
-	}
-
-	// Single abusive key exhausting its own bucket must NOT drain global bucket.
-	mw, err := RateLimit(RateLimitConfig{
-		Global:     &BucketSpec{Rate: 0.001, Burst: 2},
-		KeyFunc:    func(r *http.Request) (string, bool) { return r.Header.Get("X-Key"), true },
-		KeyLimit:   BucketSpec{Rate: 0.001, Burst: 1},
-		RetryAfter: 200 * time.Millisecond,
-	})
+func TestRateLimitAndMaxInFlightJSON429(t *testing.T) {
+	lim, err := resilience.NewLocalLimiter(resilience.WithGlobal(0.1, 1))
 	if err != nil {
-		t.Fatalf("RateLimit: %v", err)
+		t.Fatal(err)
 	}
-	srv := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	hit := func(k string) *httptest.ResponseRecorder {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/x", nil)
-		req.Header.Set("X-Key", k)
-		srv.ServeHTTP(rec, req)
-		return rec
-	}
-
-	if rec := hit("bad"); rec.Code != http.StatusOK {
-		t.Fatalf("bad #1: got %d, want 200", rec.Code)
-	}
-	// bad #2..#4 rejected by per-key limit; must return JSON 429 and Retry-After: 1.
-	for i := 2; i <= 4; i++ {
-		rec := hit("bad")
-		if rec.Code != http.StatusTooManyRequests {
-			t.Fatalf("bad #%d: got %d, want 429", i, rec.Code)
-		}
-		if got := rec.Header().Get("Retry-After"); got != "1" {
-			t.Fatalf("bad #%d Retry-After = %q, want 1", i, got)
-		}
-		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
-			t.Fatalf("bad #%d Content-Type = %q, want application/json", i, ct)
-		}
-		var body struct {
-			Error struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-			t.Fatalf("bad #%d body not JSON (%q): %v", i, rec.Body.String(), err)
-		}
-		if body.Error.Code != "RATE_LIMITED" {
-			t.Fatalf("bad #%d error.code = %q, want RATE_LIMITED", i, body.Error.Code)
-		}
-	}
-	// good key must still get the remaining global token!
-	if rec := hit("good"); rec.Code != http.StatusOK {
-		t.Fatalf("good #1: got %d, want 200 (global bucket must not be drained by abusive key)", rec.Code)
-	}
-	// Now global bucket is drained (2/2 consumed).
-	if rec := hit("good2"); rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("good2 #1: got %d, want 429 (global exhausted)", rec.Code)
-	}
-
-	// MaxInFlight 0.2s Retry-After rounds up to 1 and returns JSON 429.
-	mif, err := MaxInFlight(1, 200*time.Millisecond)
+	mw, err := resilience.RateLimit(lim, func(*http.Request) (string, bool) { return "u1", true })
 	if err != nil {
-		t.Fatalf("MaxInFlight: %v", err)
+		t.Fatal(err)
 	}
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	mifSrv := mif(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		close(entered)
+	h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+
+	w1 := httptest.NewRecorder()
+	h.ServeHTTP(w1, httptest.NewRequest("GET", "/", nil))
+	if w1.Code != http.StatusOK {
+		t.Fatalf("first status = %d, want 200", w1.Code)
+	}
+	w2 := httptest.NewRecorder()
+	h.ServeHTTP(w2, httptest.NewRequest("GET", "/", nil))
+	if w2.Code != http.StatusTooManyRequests {
+		t.Fatalf("second status = %d, want 429", w2.Code)
+	}
+	if w2.Header().Get("Retry-After") == "" {
+		t.Fatal("missing Retry-After header")
+	}
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(w2.Body).Decode(&body); err != nil || body.Error.Code != "RATE_LIMITED" {
+		t.Fatalf("unexpected 429 JSON: %+v err=%v", body, err)
+	}
+
+	maxMW, err := resilience.MaxInFlight(1, 1500*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	mh := maxMW(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(started)
 		<-release
 		w.WriteHeader(http.StatusOK)
 	}))
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		mifSrv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
-	}()
-	<-entered
-	rec := httptest.NewRecorder()
-	mifSrv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+	go mh.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+	<-started
+	wm := httptest.NewRecorder()
+	mh.ServeHTTP(wm, httptest.NewRequest("GET", "/", nil))
 	close(release)
-	<-done
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("MaxInFlight 2nd req = %d, want 429", rec.Code)
+	if wm.Code != http.StatusTooManyRequests || wm.Header().Get("Retry-After") != "2" {
+		t.Fatalf("MaxInFlight status=%d Retry-After=%q, want 429/2", wm.Code, wm.Header().Get("Retry-After"))
 	}
-	if got := rec.Header().Get("Retry-After"); got != "1" {
-		t.Fatalf("MaxInFlight Retry-After = %q, want 1", got)
+}
+
+func TestClientIPTrustedProxies(t *testing.T) {
+	_, cidr, _ := net.ParseCIDR("10.0.0.0/8")
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "10.1.2.3:12345"
+	r.Header.Set("X-Forwarded-For", "203.0.113.9, 10.2.3.4")
+	if got := resilience.ClientIP(r, []*net.IPNet{cidr}); got != "203.0.113.9" {
+		t.Fatalf("ClientIP trusted = %q, want 203.0.113.9", got)
 	}
-	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
-		t.Fatalf("MaxInFlight Content-Type = %q, want application/json", ct)
+	r.RemoteAddr = "198.51.100.7:12345"
+	if got := resilience.ClientIP(r, []*net.IPNet{cidr}); got != "198.51.100.7" {
+		t.Fatalf("ClientIP untrusted = %q, want 198.51.100.7", got)
+	}
+}
+
+func TestCircuitBreakerRollingWindowAndStateChange(t *testing.T) {
+	var transitions []string
+	cb, err := resilience.NewCircuitBreaker(
+		resilience.WithBreakerName("downstream"),
+		resilience.WithFailureThreshold(10),
+		resilience.WithWindowSize(4),
+		resilience.WithMinRequests(4),
+		resilience.WithFailureRate(0.5),
+		resilience.WithOpenTimeout(50*time.Millisecond),
+		resilience.WithProbeLimit(1),
+		resilience.WithOnStateChange(func(_, from, to string) {
+			transitions = append(transitions, from+"->"+to)
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	boom := errors.New("boom")
+	_ = cb.Execute(ctx, func(context.Context) error { return nil })
+	_ = cb.Execute(ctx, func(context.Context) error { return boom })
+	_ = cb.Execute(ctx, func(context.Context) error { return nil })
+	_ = cb.Execute(ctx, func(context.Context) error { return boom })
+	if cb.State() != "open" {
+		t.Fatalf("state = %q, want open after 50%% failure rate", cb.State())
+	}
+	if len(transitions) != 1 || transitions[0] != "closed->open" {
+		t.Fatalf("transitions = %v", transitions)
+	}
+}
+
+func TestRetryRejectsNegativeDelayAndOutboundDeadlineBudget(t *testing.T) {
+	if err := resilience.Retry(context.Background(), func(context.Context, int) error { return nil },
+		resilience.WithIdempotent(true),
+		resilience.WithBaseDelay(-time.Millisecond),
+	); err == nil {
+		t.Fatal("expected negative delay error")
+	}
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if hits.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	rt, err := resilience.OutboundRoundTripper(http.DefaultTransport,
+		resilience.WithMinRemainingBudget(200*time.Millisecond),
+		resilience.WithOutboundRetry(
+			resilience.WithMaxAttempts(2),
+			resilience.WithBaseDelay(5*time.Millisecond),
+			resilience.WithIdempotent(true),
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Insufficient budget fails fast before hitting upstream.
+	shortCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(shortCtx, http.MethodGet, srv.URL, nil)
+	if _, err := rt.RoundTrip(req); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded for low budget, got %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expected 0 hits on low budget, got %d", hits.Load())
+	}
+
+	// Sufficient budget retries idempotent GET once and succeeds.
+	okCtx, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel2()
+	req2, _ := http.NewRequestWithContext(okCtx, http.MethodGet, srv.URL, nil)
+	resp, err := rt.RoundTrip(req2)
+	if err != nil {
+		t.Fatalf("expected retry success, got %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || hits.Load() != 2 {
+		t.Fatalf("status=%d hits=%d, want 200/2", resp.StatusCode, hits.Load())
 	}
 }

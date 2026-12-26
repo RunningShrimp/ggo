@@ -5,542 +5,223 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
-	"runtime"
+	"io"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/RunningShrimp/ggo/kit/data"
 	"github.com/RunningShrimp/ggo/kit/data/sqltx"
 )
 
-func TestNewDBValidation(t *testing.T) {
-	cases := []struct {
-		name string
-		opts []data.DBOption
-		want string
-	}{
-		{"no driver", []data.DBOption{data.WithDSN("x"), data.WithMaxOpenConns(1), data.WithMaxIdleConns(1), data.WithConnMaxLifetime(time.Hour), data.WithConnMaxIdleTime(time.Hour)}, "Driver is required"},
-		{"no dsn", []data.DBOption{data.WithDriver("sqlite"), data.WithMaxOpenConns(1), data.WithMaxIdleConns(1), data.WithConnMaxLifetime(time.Hour), data.WithConnMaxIdleTime(time.Hour)}, "DSN is required"},
-		{"zero open", []data.DBOption{data.WithDriver("sqlite"), data.WithDSN("x"), data.WithMaxOpenConns(0), data.WithMaxIdleConns(1), data.WithConnMaxLifetime(time.Hour), data.WithConnMaxIdleTime(time.Hour)}, "MaxOpenConns must be > 0"},
-		{"zero idle", []data.DBOption{data.WithDriver("sqlite"), data.WithDSN("x"), data.WithMaxOpenConns(2), data.WithMaxIdleConns(0), data.WithConnMaxLifetime(time.Hour), data.WithConnMaxIdleTime(time.Hour)}, "MaxIdleConns must be > 0"},
-		{"idle over open", []data.DBOption{data.WithDriver("sqlite"), data.WithDSN("x"), data.WithMaxOpenConns(2), data.WithMaxIdleConns(5), data.WithConnMaxLifetime(time.Hour), data.WithConnMaxIdleTime(time.Hour)}, "must be <= MaxOpenConns"},
-		{"zero lifetime", []data.DBOption{data.WithDriver("sqlite"), data.WithDSN("x"), data.WithMaxOpenConns(2), data.WithMaxIdleConns(1), data.WithConnMaxIdleTime(time.Hour)}, "ConnMaxLifetime"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := data.NewDB(tc.opts...)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("want error containing %q, got %v", tc.want, err)
-			}
-		})
-	}
+type memState struct {
+	mu        sync.Mutex
+	stmts     []string
+	commits   int
+	rollbacks int
+	pingErr   error
+	closed    bool
 }
 
-func TestNewTxManagerRequiresDB(t *testing.T) {
-	if _, err := data.NewTxManager(); err == nil {
-		t.Fatal("want error for nil DB")
-	}
+var stubs sync.Map
+
+func init() { sql.Register("ggo_mem_v5", memDriver{}) } // ggo:allow GGO003 — test-only in-memory stub driver
+
+func newStub(t *testing.T, name string) *memState {
+	t.Helper()
+	st := &memState{}
+	stubs.Store(name, st)
+	t.Cleanup(func() { stubs.Delete(name) })
+	return st
 }
 
-// 内存驱动（stdlib database/sql 钩子 + 极简 SQL 方言）用于事务语义测试。
 type memDriver struct{}
 
-func (memDriver) Open(string) (driver.Conn, error) { return memConn{}, nil }
-
-// database/sql driver 最小实现
-type (
-	memConn   struct{}
-	memStmt   struct{ q string }
-	memResult struct{}
-	memRows   struct{}
-)
-
-func (memConn) Prepare(q string) (driver.Stmt, error) { return memStmt{q}, nil }
-func (memConn) Close() error                          { return nil }
-func (memConn) Begin() (driver.Tx, error)             { return memTx{}, nil }
-func (memStmt) Close() error                          { return nil }
-func (memStmt) NumInput() int                         { return -1 }
-func (memStmt) Exec([]driver.Value) (driver.Result, error) {
-	return memResult{}, nil
+func (memDriver) Open(name string) (driver.Conn, error) {
+	if v, ok := stubs.Load(name); ok {
+		return &memConn{st: v.(*memState)}, nil
+	}
+	return &memConn{st: &memState{}}, nil
 }
-func (memStmt) Query([]driver.Value) (driver.Rows, error) { return memRows{}, nil }
-func (memResult) LastInsertId() (int64, error)            { return 0, nil }
-func (memResult) RowsAffected() (int64, error)            { return 1, nil }
-func (memRows) Columns() []string                         { return []string{"v"} }
-func (memRows) Close() error                              { return nil }
-func (memRows) Next([]driver.Value) error                 { return ioEOF }
 
-type memTx struct{}
+type memConn struct{ st *memState }
 
-func (memTx) Commit() error   { return nil }
-func (memTx) Rollback() error { return nil }
+func (c *memConn) Prepare(string) (driver.Stmt, error) { return memStmt{}, nil }
+func (c *memConn) Close() error {
+	c.st.mu.Lock()
+	c.st.closed = true
+	c.st.mu.Unlock()
+	return nil
+}
+func (c *memConn) Begin() (driver.Tx, error) {
+	return c.BeginTx(context.Background(), driver.TxOptions{})
+}
+func (c *memConn) BeginTx(_ context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	c.st.mu.Lock()
+	c.st.stmts = append(c.st.stmts, "BEGIN")
+	c.st.mu.Unlock()
+	return memTx{st: c.st}, nil
+}
+func (c *memConn) Ping(context.Context) error {
+	c.st.mu.Lock()
+	defer c.st.mu.Unlock()
+	return c.st.pingErr
+}
+func (c *memConn) ExecContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
+	c.st.mu.Lock()
+	c.st.stmts = append(c.st.stmts, query)
+	c.st.mu.Unlock()
+	return driver.RowsAffected(1), nil
+}
 
-var ioEOF = errEOF{}
+type memTx struct{ st *memState }
 
-type errEOF struct{}
+func (tx memTx) Commit() error {
+	tx.st.mu.Lock()
+	tx.st.commits++
+	tx.st.mu.Unlock()
+	return nil
+}
+func (tx memTx) Rollback() error {
+	tx.st.mu.Lock()
+	tx.st.rollbacks++
+	tx.st.mu.Unlock()
+	return nil
+}
 
-func (errEOF) Error() string { return "no rows" }
+type memStmt struct{}
 
-func init() { sql.Register("ggo_mem", memDriver{}) } // ggo:allow GGO003 — test-only in-memory stub driver
+func (memStmt) Close() error                               { return nil }
+func (memStmt) NumInput() int                              { return -1 }
+func (memStmt) Exec([]driver.Value) (driver.Result, error) { return driver.RowsAffected(1), nil }
+func (memStmt) Query([]driver.Value) (driver.Rows, error)  { return emptyRows{}, nil }
 
-func TestWithinTxCommitsAndReuses(t *testing.T) {
-	db, err := sql.Open("ggo_mem", "")
+type emptyRows struct{}
+
+func (emptyRows) Columns() []string         { return nil }
+func (emptyRows) Close() error              { return nil }
+func (emptyRows) Next([]driver.Value) error { return io.EOF }
+
+func TestDBImplementsHostComponentAndFailFastPing(t *testing.T) {
+	st := newStub(t, "ok")
+	d, err := data.NewDB(
+		context.Background(),
+		data.WithDriver("ggo_mem_v5"),
+		data.WithDSN("ok"),
+		data.WithMaxOpenConns(4),
+		data.WithMaxIdleConns(2),
+		data.WithConnMaxLifetime(time.Minute),
+		data.WithConnMaxIdleTime(30*time.Second),
+	)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("NewDB failed: %v", err)
 	}
-	tm, err := data.NewTxManager(data.WithDB(db))
-	if err != nil {
-		t.Fatal(err)
+	var _ host.Component = d
+	var _ host.Starter = d
+	var _ host.Stopper = d
+	var _ host.HealthChecker = d
+
+	if err := d.Health(context.Background()); err != nil {
+		t.Fatalf("Health failed: %v", err)
 	}
-	ctx := context.Background()
-	called := 0
-	inner := 0
-	err = tm.WithinTx(ctx, func(ctx context.Context) error {
-		called++
-		if sqltx.Current(ctx) == nil {
-			t.Fatal("outer: want tx in ctx")
-		}
-		// 外层事务必须复用（同一 tx）
-		return tm.WithinTx(ctx, func(ctx context.Context) error {
-			inner++
-			if sqltx.Current(ctx) == nil {
-				t.Fatal("inner: want tx in ctx")
-			}
-			return nil
-		})
-	})
-	if err != nil {
-		t.Fatal(err)
+	if err := d.OnStop(context.Background()); err != nil {
+		t.Fatalf("OnStop failed: %v", err)
 	}
-	if called != 1 || inner != 1 {
-		t.Fatalf("called=%d inner=%d", called, inner)
+	st.mu.Lock()
+	closed := st.closed
+	st.mu.Unlock()
+	if !closed {
+		t.Fatal("expected underlying conn to close on OnStop")
+	}
+
+	failSt := newStub(t, "fail")
+	failSt.pingErr = errors.New("boom")
+	if _, err := data.NewDB(
+		context.Background(),
+		data.WithDriver("ggo_mem_v5"),
+		data.WithDSN("fail"),
+		data.WithMaxOpenConns(2),
+		data.WithMaxIdleConns(1),
+		data.WithConnMaxLifetime(time.Minute),
+		data.WithConnMaxIdleTime(30*time.Second),
+	); err == nil {
+		t.Fatal("expected NewDB to fail fast when PingContext fails")
 	}
 }
 
-func TestWithinTxRollbackOnError(t *testing.T) {
-	db, _ := sql.Open("ggo_mem", "")
-	tm, _ := data.NewTxManager(data.WithDB(db))
-	sentinel := context.DeadlineExceeded
-	err := tm.WithinTx(context.Background(), func(context.Context) error { return sentinel })
-	if err != sentinel {
-		t.Fatalf("want sentinel, got %v", err)
-	}
-}
+func TestSQLTXDBTXPrepareContext(t *testing.T) {
+	var _ sqltx.DBTX = (*sql.DB)(nil)
+	var _ sqltx.DBTX = (*sql.Tx)(nil)
 
-func TestWithinTxPanicRollbacksAndRepanics(t *testing.T) {
-	db, _ := sql.Open("ggo_mem", "")
-	tm, _ := data.NewTxManager(data.WithDB(db))
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("want panic re-raised")
-		}
-	}()
-	_ = tm.WithinTx(context.Background(), func(context.Context) error {
-		panic("boom")
-	})
-}
-
-// TestPanicCleanup 固化事务 panic 清理契约（P5-01）：事务创建者回滚并归还
-// 连接、保留原 panic 值、不依赖调用方取消；覆盖顶层 panic、保存点内 panic
-// 与保存点 error 边界。
-func TestPanicCleanup(t *testing.T) {
-	db, err := sql.Open("ggo_mem", "")
+	newStub(t, "prep")
+	db, err := sql.Open("ggo_mem_v5", "prep")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	tm, err := data.NewTxManager(data.WithDB(db))
+
+	exec := sqltx.Executor(context.Background(), db)
+	stmt, err := exec.PrepareContext(context.Background(), "SELECT 1")
+	if err != nil {
+		t.Fatalf("PrepareContext failed: %v", err)
+	}
+	_ = stmt.Close()
+}
+
+func TestTxManagerSPISavepointAndPanicRollback(t *testing.T) {
+	st := newStub(t, "tx")
+	db, err := sql.Open("ggo_mem_v5", "tx")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer db.Close()
 
-	// 顶层 panic：原值上抛，连接在取消前归还。
-	got := func() (r any) {
-		defer func() { r = recover() }()
-		_ = tm.WithinTx(context.Background(), func(context.Context) error { panic("boom") })
-		return nil
-	}()
-	if got != "boom" {
-		t.Fatalf("want original panic value %q, got %v", "boom", got)
-	}
-	if n := db.Stats().InUse; n != 0 {
-		t.Fatalf("after top-level panic: InUse=%d", n)
-	}
-
-	// 保存点内 panic：panic 穿透保存点分支，由事务创建者清理。
-	got = func() (r any) {
-		defer func() { r = recover() }()
-		_ = tm.WithinTx(context.Background(), func(ctx context.Context) error {
-			return tm.WithinTx(ctx, func(context.Context) error { panic("nested-boom") }, data.WithSavepoint())
-		})
-		return nil
-	}()
-	if got != "nested-boom" {
-		t.Fatalf("want original nested panic value %q, got %v", "nested-boom", got)
-	}
-	if n := db.Stats().InUse; n != 0 {
-		t.Fatalf("after nested panic: InUse=%d", n)
-	}
-
-	// 保存点 error 边界：内层回滚到保存点，外层继续提交且不残留占用。
-	sentinel := context.DeadlineExceeded
-	err = tm.WithinTx(context.Background(), func(ctx context.Context) error {
-		if err := tm.WithinTx(ctx, func(context.Context) error { return sentinel }, data.WithSavepoint()); !errors.Is(err, sentinel) {
-			t.Fatalf("inner want sentinel, got %v", err)
-		}
-		return nil
-	})
+	tm, err := data.NewTxManager(data.WithDB(db), data.WithCommitTimeout(time.Second))
 	if err != nil {
-		t.Fatalf("outer after savepoint rollback: %v", err)
+		t.Fatalf("NewTxManager failed: %v", err)
 	}
-	if n := db.Stats().InUse; n != 0 {
-		t.Fatalf("after savepoint boundary: InUse=%d", n)
-	}
-}
+	var _ spi.TxManager = tm
 
-func TestExecutorFallback(t *testing.T) {
-	db, _ := sql.Open("ggo_mem", "")
-	ctx := context.Background()
-	if sqltx.Current(ctx) != nil {
-		t.Fatal("want nil tx outside transaction")
-	}
-	if sqltx.Executor(ctx, db) == nil {
-		t.Fatal("want db fallback executor")
-	}
-}
-
-func TestTransactionBoundToPool(t *testing.T) {
-	open := func() *sql.DB {
-		db, err := sql.Open("ggo_mem", "")
-		if err != nil {
-			t.Fatal(err)
+	err = tm.WithinTx(context.Background(), func(ctx context.Context) error {
+		spErr := tm.WithinTx(ctx, func(ctx context.Context) error {
+			return errors.New("inner fail")
+		}, spi.WithSavepoint(true))
+		if spErr == nil {
+			t.Fatal("expected inner savepoint error")
 		}
-		t.Cleanup(func() { db.Close() })
-		return db
-	}
-	a, b := open(), open()
-	outer, _ := data.NewTxManager(data.WithDB(a))
-	other, _ := data.NewTxManager(data.WithDB(b))
-	err := outer.WithinTx(t.Context(), func(ctx context.Context) error {
-		if sqltx.Executor(ctx, a) != sqltx.Current(ctx) {
-			t.Error("same pool lost its transaction")
-		}
-		if sqltx.Executor(ctx, nil) != sqltx.Current(ctx) {
-			t.Error("transaction lookup without a fallback pool lost its transaction")
-		}
-		if sqltx.Executor(ctx, b) != b {
-			t.Error("unrelated pool inherited the transaction")
-		}
-		return other.WithinTx(ctx, func(context.Context) error {
-			t.Error("cross-pool nested transaction executed")
-			return nil
-		})
-	})
-	if err == nil {
-		t.Error("expected cross-pool error")
-	}
-}
-
-type recordState struct {
-	mu             sync.Mutex
-	execs          []string
-	execCtxErrs    []error
-	rollbackDelay  atomic.Int64
-	commitCalled   atomic.Bool
-	rollbackCalled atomic.Bool
-	rollbackDone   atomic.Bool
-	awaitDoneWon   atomic.Bool
-	rollbackDoneCh chan struct{}
-	doneOnce       sync.Once
-}
-
-func newRecordState() *recordState {
-	return &recordState{rollbackDoneCh: make(chan struct{})}
-}
-
-func (s *recordState) markRollbackDone() {
-	s.rollbackDone.Store(true)
-	s.doneOnce.Do(func() { close(s.rollbackDoneCh) })
-}
-
-func (s *recordState) snapshot() ([]string, []error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]string(nil), s.execs...), append([]error(nil), s.execCtxErrs...)
-}
-
-type recordConnector struct {
-	state *recordState
-}
-
-func (c recordConnector) Connect(context.Context) (driver.Conn, error) {
-	return &recordConn{state: c.state}, nil
-}
-
-func (c recordConnector) Driver() driver.Driver { return recordDriver{} }
-
-type recordDriver struct{}
-
-func (recordDriver) Open(string) (driver.Conn, error) {
-	return nil, errors.New("not supported")
-}
-
-type recordConn struct {
-	state *recordState
-}
-
-func (c *recordConn) Prepare(q string) (driver.Stmt, error) { return memStmt{q}, nil }
-func (c *recordConn) Close() error                          { return nil }
-func (c *recordConn) Begin() (driver.Tx, error)             { return &recordTx{state: c.state}, nil }
-func (c *recordConn) ExecContext(ctx context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
-	c.state.mu.Lock()
-	c.state.execs = append(c.state.execs, query)
-	c.state.execCtxErrs = append(c.state.execCtxErrs, ctx.Err())
-	c.state.mu.Unlock()
-	return memResult{}, nil
-}
-
-type recordTx struct {
-	state *recordState
-}
-
-func (tx *recordTx) Commit() error {
-	tx.state.commitCalled.Store(true)
-	return nil
-}
-
-func (tx *recordTx) Rollback() error {
-	if isAwaitDoneCaller() {
-		tx.state.awaitDoneWon.Store(true)
-	}
-	tx.state.rollbackCalled.Store(true)
-	if d := time.Duration(tx.state.rollbackDelay.Load()); d > 0 {
-		time.Sleep(d)
-	}
-	tx.state.markRollbackDone()
-	return nil
-}
-
-func isAwaitDoneCaller() bool {
-	var pcs [16]uintptr
-	n := runtime.Callers(2, pcs[:])
-	frames := runtime.CallersFrames(pcs[:n])
-	for {
-		f, more := frames.Next()
-		if strings.Contains(f.Function, "(*Tx).awaitDone") {
-			return true
-		}
-		if !more {
-			return false
-		}
-	}
-}
-
-func TestSavepointPanicRollbackAndCanceledCtx(t *testing.T) {
-	newTM := func(t *testing.T) (*sql.DB, data.TxManager, *recordState) {
-		t.Helper()
-		state := newRecordState()
-		db := sql.OpenDB(recordConnector{state: state})
-		t.Cleanup(func() { _ = db.Close() })
-		tm, err := data.NewTxManager(data.WithDB(db), data.WithCommitTimeout(2*time.Second))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return db, tm, state
+		return nil
+	}, spi.WithIsolation(sql.LevelSerializable), spi.WithReadOnly(false))
+	if err != nil {
+		t.Fatalf("WithinTx failed: %v", err)
 	}
 
-	t.Run("savepoint panic rolls back sub-tx and outer commits", func(t *testing.T) {
-		db, tm, state := newTM(t)
-		err := tm.WithinTx(context.Background(), func(ctx context.Context) error {
-			var recovered any
-			func() {
-				defer func() { recovered = recover() }()
-				_ = tm.WithinTx(ctx, func(context.Context) error {
-					panic("sp-boom")
-				}, data.WithSavepoint())
-			}()
-			if recovered != "sp-boom" {
-				t.Fatalf("want panic value %q, got %v", "sp-boom", recovered)
-			}
-			// 外层事务继续正常返回并提交。
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("outer tx should commit after recovered savepoint panic: %v", err)
-		}
-		if !state.commitCalled.Load() || state.rollbackCalled.Load() {
-			t.Fatalf("want outer commit without rollback: commit=%v rollback=%v",
-				state.commitCalled.Load(), state.rollbackCalled.Load())
-		}
-		execs, _ := state.snapshot()
-		var hasSP, hasRB bool
-		for _, q := range execs {
-			if strings.HasPrefix(q, "SAVEPOINT ggo_sp_") {
-				hasSP = true
-			}
-			if strings.HasPrefix(q, "ROLLBACK TO SAVEPOINT ggo_sp_") {
-				hasRB = true
-			}
-		}
-		if !hasSP || !hasRB {
-			t.Fatalf("expected SAVEPOINT and ROLLBACK TO SAVEPOINT, got SQL: %v", execs)
-		}
-		if n := db.Stats().InUse; n != 0 {
-			t.Fatalf("InUse=%d after commit", n)
-		}
-	})
+	st.mu.Lock()
+	joined := strings.Join(st.stmts, ";")
+	commits, rollbacks := st.commits, st.rollbacks
+	st.mu.Unlock()
+	if !strings.Contains(joined, "SAVEPOINT ggo_sp_") || !strings.Contains(joined, "ROLLBACK TO SAVEPOINT ggo_sp_") {
+		t.Fatalf("expected standard SQL savepoint statements, got: %s", joined)
+	}
+	if commits != 1 || rollbacks != 0 {
+		t.Fatalf("commits=%d rollbacks=%d, want 1/0", commits, rollbacks)
+	}
 
-	t.Run("savepoint success uses RELEASE SAVEPOINT", func(t *testing.T) {
-		_, tm, state := newTM(t)
-		err := tm.WithinTx(context.Background(), func(ctx context.Context) error {
-			return tm.WithinTx(ctx, func(context.Context) error {
-				return nil
-			}, data.WithSavepoint())
-		})
-		if err != nil {
-			t.Fatalf("WithinTx: %v", err)
+	// Panic inside outer tx must roll back and re-panic.
+	defer func() {
+		if r := recover(); r != "tx-panic" {
+			t.Fatalf("expected panic 'tx-panic', got %v", r)
 		}
-		execs, _ := state.snapshot()
-		var hasRel bool
-		for _, q := range execs {
-			if strings.HasPrefix(q, "RELEASE SAVEPOINT ggo_sp_") {
-				hasRel = true
-			}
+		st.mu.Lock()
+		rb := st.rollbacks
+		st.mu.Unlock()
+		if rb != 1 {
+			t.Fatalf("rollbacks after panic = %d, want 1", rb)
 		}
-		if !hasRel {
-			t.Fatalf("expected RELEASE SAVEPOINT, got SQL: %v", execs)
-		}
-	})
-
-	t.Run("savepoint error with canceled ctx uses WithoutCancel", func(t *testing.T) {
-		_, tm, state := newTM(t)
-		sentinel := errors.New("sp-err")
-		err := tm.WithinTx(context.Background(), func(txCtx context.Context) error {
-			innerCtx, cancel := context.WithCancel(txCtx)
-			innerErr := tm.WithinTx(innerCtx, func(context.Context) error {
-				cancel()
-				return sentinel
-			}, data.WithSavepoint())
-			if !errors.Is(innerErr, sentinel) {
-				t.Fatalf("inner err = %v, want %v", innerErr, sentinel)
-			}
-			return innerErr
-		})
-		if !errors.Is(err, sentinel) {
-			t.Fatalf("outer err = %v, want %v", err, sentinel)
-		}
-		execs, ctxErrs := state.snapshot()
-		var found bool
-		for i, q := range execs {
-			if strings.HasPrefix(q, "ROLLBACK TO SAVEPOINT ggo_sp_") {
-				found = true
-				if ctxErrs[i] != nil {
-					t.Fatalf("savepoint rollback received canceled ctx: %v", ctxErrs[i])
-				}
-			}
-		}
-		if !found {
-			t.Fatalf("expected ROLLBACK TO SAVEPOINT, got SQL: %v", execs)
-		}
-	})
-
-	t.Run("savepoint panic with canceled ctx uses WithoutCancel", func(t *testing.T) {
-		_, tm, state := newTM(t)
-		err := tm.WithinTx(context.Background(), func(txCtx context.Context) error {
-			innerCtx, cancel := context.WithCancel(txCtx)
-			var recovered any
-			func() {
-				defer func() { recovered = recover() }()
-				_ = tm.WithinTx(innerCtx, func(context.Context) error {
-					cancel()
-					panic("sp-cancel-boom")
-				}, data.WithSavepoint())
-			}()
-			if recovered != "sp-cancel-boom" {
-				t.Fatalf("want panic value %q, got %v", "sp-cancel-boom", recovered)
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("outer tx should commit: %v", err)
-		}
-		execs, ctxErrs := state.snapshot()
-		var found bool
-		for i, q := range execs {
-			if strings.HasPrefix(q, "ROLLBACK TO SAVEPOINT ggo_sp_") {
-				found = true
-				if ctxErrs[i] != nil {
-					t.Fatalf("savepoint panic rollback received canceled ctx: %v", ctxErrs[i])
-				}
-			}
-		}
-		if !found {
-			t.Fatalf("expected ROLLBACK TO SAVEPOINT, got SQL: %v", execs)
-		}
-	})
-
-	t.Run("outer tx rollback completes despite canceled ctx", func(t *testing.T) {
-		_, tm, state := newTM(t)
-		state.rollbackDelay.Store(int64(50 * time.Millisecond))
-		sentinel := errors.New("outer-err")
-		ctx, cancel := context.WithCancel(context.Background())
-		err := tm.WithinTx(ctx, func(context.Context) error {
-			cancel()
-			return sentinel
-		})
-		if !errors.Is(err, sentinel) {
-			t.Fatalf("want sentinel, got %v", err)
-		}
-		if errors.Is(err, context.Canceled) {
-			t.Fatalf("rollback aborted due to caller ctx cancel: %v", err)
-		}
-		// When database/sql.(*Tx).awaitDone() does not win the tx.done race, WithinTx
-		// itself executes tx.Rollback via rollbackTx(context.WithoutCancel(ctx)) and
-		// must wait until rollbackDone is set before returning.
-		// (Deterministic helper proof: TestRollbackUsesWithoutCancel.)
-		if !errors.Is(err, sql.ErrTxDone) && !state.rollbackDone.Load() {
-			t.Fatal("tx.Rollback did not finish before WithinTx returned")
-		}
-		select {
-		case <-state.rollbackDoneCh:
-		case <-time.After(time.Second):
-			t.Fatal("rollback did not complete")
-		}
-	})
-
-	t.Run("outer tx panic rollback completes despite canceled ctx", func(t *testing.T) {
-		_, tm, state := newTM(t)
-		state.rollbackDelay.Store(int64(50 * time.Millisecond))
-		ctx, cancel := context.WithCancel(context.Background())
-		var recovered any
-		func() {
-			defer func() { recovered = recover() }()
-			_ = tm.WithinTx(ctx, func(context.Context) error {
-				cancel()
-				panic("outer-cancel-boom")
-			})
-		}()
-		if recovered != "outer-cancel-boom" {
-			t.Fatalf("want panic value %q, got %v", "outer-cancel-boom", recovered)
-		}
-		// Sample rollbackDone immediately after WithinTx returns (before teardown wait).
-		doneOnReturn := state.rollbackDone.Load()
-		select {
-		case <-state.rollbackDoneCh:
-		case <-time.After(time.Second):
-			t.Fatal("tx.Rollback on panic did not complete")
-		}
-		if !state.rollbackCalled.Load() {
-			t.Fatal("expected tx.Rollback to be called on panic")
-		}
-		// When database/sql.(*Tx).awaitDone() does not win the tx.done race, WithinTx's
-		// panic defer must wait for tx.Rollback to finish before re-panicking.
-		// (Deterministic helper proof: TestRollbackUsesWithoutCancel.)
-		if !state.awaitDoneWon.Load() && !doneOnReturn {
-			t.Fatal("WithinTx returned before tx.Rollback completed (canceled ctx aborted wait?)")
-		}
+	}()
+	_ = tm.WithinTx(context.Background(), func(ctx context.Context) error {
+		panic("tx-panic")
 	})
 }

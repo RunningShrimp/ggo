@@ -1,4 +1,4 @@
-// Package data 提供 ORM 中立的透明事务与连接池有界校验（docs/design/02 §5）。
+// Package data provides spi.TxManager and a bounded host-managed *DB.
 package data
 
 import (
@@ -9,213 +9,210 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/RunningShrimp/ggo/kit/data/sqltx"
 )
 
-// TxManager 在事务边界内执行 fn：nil 提交、error/panic 回滚；外层事务默认
-// 复用，可用 WithSavepoint 开启嵌套保存点。
-type TxManager interface {
-	WithinTx(ctx context.Context, fn func(ctx context.Context) error, opts ...TxOption) error
+type TxManagerOption func(*sqlTxManager) error
+
+func WithDB(db *sql.DB) TxManagerOption {
+	return func(m *sqlTxManager) error {
+		if db == nil {
+			return errors.New("data: nil db")
+		}
+		m.db = db
+		return nil
+	}
 }
-
-// TxOption 是 WithinTx 选项。
-type TxOption func(*txOpts)
-
-type txOpts struct {
-	savepoint bool
+func WithCommitTimeout(d time.Duration) TxManagerOption {
+	return func(m *sqlTxManager) error {
+		if d <= 0 {
+			return errors.New("data: timeout <= 0")
+		}
+		m.timeout = d
+		return nil
+	}
 }
-
-// WithSavepoint 在外层事务内用 SAVEPOINT 提供部分回滚语义。
-func WithSavepoint() TxOption {
-	return func(o *txOpts) { o.savepoint = true }
-}
-
-// TxConfig 是 SQLTxManager 构造配置。
-type TxConfig struct {
-	DB *sql.DB
-	// CommitTimeout 限制 commit/rollback 阻塞时长（缺省 5s）。
-	CommitTimeout time.Duration
-}
-
-// NewTxManager 构造期校验 DB 非空。
-func NewTxManager(opts ...TxManagerOption) (TxManager, error) {
-	var cfg TxConfig
+func NewTxManager(opts ...TxManagerOption) (spi.TxManager, error) {
+	m := &sqlTxManager{timeout: 5 * time.Second}
 	for _, o := range opts {
-		o(&cfg)
+		if o == nil {
+			return nil, errors.New("data: nil option")
+		}
+		if err := o(m); err != nil {
+			return nil, err
+		}
 	}
-	if cfg.DB == nil {
-		return nil, fmt.Errorf("data: TxConfig.DB is required")
+	if m.db == nil {
+		return nil, errors.New("data: DB required")
 	}
-	if cfg.CommitTimeout <= 0 {
-		cfg.CommitTimeout = 5 * time.Second
-	}
-	return &sqlTxManager{db: cfg.DB, timeout: cfg.CommitTimeout}, nil
+	return m, nil
 }
 
 type sqlTxManager struct {
 	db      *sql.DB
 	timeout time.Duration
+	spSeq   atomic.Uint64
 }
 
-var savepointSeq atomic.Uint64
+var _ spi.TxManager = (*sqlTxManager)(nil)
 
-func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(ctx context.Context) error, opts ...TxOption) error {
-	o := &txOpts{}
+func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(context.Context) error, opts ...spi.TxOption) error {
+	var o spi.TxOptions
 	for _, opt := range opts {
-		opt(o)
-	}
-	if existing := sqltx.Current(ctx); existing != nil {
-		if sqltx.Executor(ctx, m.db) != existing {
-			return errors.New("data: nested transaction requires the same database pool")
+		if opt == nil {
+			return errors.New("data: nil TxOption")
 		}
-		if !o.savepoint {
-			return fn(ctx) // 复用外层事务
-		}
-		name := fmt.Sprintf("ggo_sp_%d", savepointSeq.Add(1))
-		if _, err := existing.ExecContext(ctx, "SAVEPOINT "+name); err != nil {
-			return fmt.Errorf("data: savepoint %s: %w", name, err)
-		}
-		rollbackSavepoint := func() error {
-			rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.timeout)
-			defer cancel()
-			return withTimeout(rbCtx, m.timeout, func() error {
-				_, rbErr := existing.ExecContext(rbCtx, "ROLLBACK TO SAVEPOINT "+name)
-				return rbErr
-			})
-		}
-		// savepoint 内 panic 也必须先回滚子事务再按原值上抛，使外层事务可继续提交。
-		defer func() {
-			if r := recover(); r != nil {
-				_ = rollbackSavepoint()
-				panic(r)
-			}
-		}()
-		if err := fn(ctx); err != nil {
-			if rbErr := rollbackSavepoint(); rbErr != nil {
-				return errors.Join(fmt.Errorf("data: rollback to %s: %w", name, rbErr), err)
-			}
+		if err := opt(&o); err != nil {
 			return err
 		}
-		if _, err := existing.ExecContext(ctx, "RELEASE SAVEPOINT "+name); err != nil {
-			return fmt.Errorf("data: release %s: %w", name, err)
+	}
+	if cur := sqltx.Current(ctx); cur != nil {
+		if sqltx.Executor(ctx, m.db) != cur {
+			return errors.New("data: cross-pool nested tx")
 		}
-		return nil
+		if !o.Savepoint {
+			return fn(ctx)
+		}
+		sp := fmt.Sprintf("ggo_sp_%d", m.spSeq.Add(1))
+		if _, err := cur.ExecContext(ctx, "SAVEPOINT "+sp); err != nil {
+			return fmt.Errorf("data: savepoint: %w", err)
+		}
+		return m.guard(ctx, func(c context.Context) error { _, e := cur.ExecContext(c, "ROLLBACK TO SAVEPOINT "+sp); return e },
+			func() error { _, e := cur.ExecContext(ctx, "RELEASE SAVEPOINT "+sp); return e },
+			func() error { return fn(ctx) })
 	}
-
-	tx, err := m.db.BeginTx(ctx, nil)
+	tx, err := m.db.BeginTx(ctx, &sql.TxOptions{Isolation: o.Isolation, ReadOnly: o.ReadOnly})
 	if err != nil {
-		return fmt.Errorf("data: begin tx: %w", err)
+		return fmt.Errorf("data: begin: %w", err)
 	}
-	// 事务创建者负责清理（P5-01）：panic 时先回滚归还连接，再按原值上抛给
-	// Recover 边界（design/02 §5.1），不依赖调用方取消触发回滚。
+	return m.guard(ctx, func(context.Context) error { return tx.Rollback() },
+		func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return tx.Commit()
+		},
+		func() error { return fn(sqltx.WithTx(ctx, m.db, tx)) })
+}
+
+func (m *sqlTxManager) guard(ctx context.Context, rb func(context.Context) error, commit, fn func() error) error {
 	defer func() {
 		if r := recover(); r != nil {
-			// 回滚失败不能吞掉原 panic：仍按原值上抛，回滚错误让给上层边界。
-			_ = m.rollbackTx(ctx, tx.Rollback)
+			_ = m.rollbackTx(ctx, rb)
 			panic(r)
 		}
 	}()
-	txCtx := sqltx.WithTx(ctx, m.db, tx)
-	if err := fn(txCtx); err != nil {
-		if rbErr := m.rollbackTx(ctx, tx.Rollback); rbErr != nil {
-			err = errors.Join(err, fmt.Errorf("data: rollback: %w", rbErr))
+	if err := fn(); err != nil {
+		if rerr := m.rollbackTx(ctx, rb); rerr != nil {
+			return errors.Join(err, fmt.Errorf("data: rollback: %w", rerr))
 		}
 		return err
 	}
-	if err := withTimeout(ctx, m.timeout, tx.Commit); err != nil {
+	if err := commit(); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			_ = m.rollbackTx(ctx, rb)
+		}
 		return fmt.Errorf("data: commit: %w", err)
 	}
 	return nil
 }
 
-func (m *sqlTxManager) rollbackTx(ctx context.Context, op func() error) error {
-	return withTimeout(context.WithoutCancel(ctx), m.timeout, op)
-}
-
-func withTimeout(ctx context.Context, d time.Duration, op func() error) error {
-	done := make(chan error, 1)
-	go func() { done <- op() }()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(d):
-		return fmt.Errorf("operation exceeded %s", d)
-	}
-}
-
-// DBConfig 是 NewDB 的连接池配置（docs/design/02 §5.2：强制有界）。
-type DBConfig struct {
-	Driver          string
-	DSN             string
-	MaxOpenConns    int
-	MaxIdleConns    int
-	ConnMaxLifetime time.Duration
-	ConnMaxIdleTime time.Duration
-	// PingTimeout 健康探测超时（缺省 2s）。
-	PingTimeout time.Duration
-}
-
-// DBBundle 携带连接池与供装配方显式注册的健康探针、停机钩子。
-type DBBundle struct {
-	DB     *sql.DB
-	Health core.HealthChecker
-	Stop   core.Stopper
-}
-
-// NewDB 构造期校验连接池参数非零且合理（防打满数据库连接与云上僵尸连接）。
-func NewDB(opts ...DBOption) (*DBBundle, error) {
-	var cfg DBConfig
-	for _, o := range opts {
-		o(&cfg)
-	}
-	switch {
-	case cfg.Driver == "":
-		return nil, fmt.Errorf("data: Driver is required")
-	case cfg.DSN == "":
-		return nil, fmt.Errorf("data: DSN is required")
-	case cfg.MaxOpenConns <= 0:
-		return nil, fmt.Errorf("data: MaxOpenConns must be > 0")
-	case cfg.MaxIdleConns <= 0:
-		return nil, fmt.Errorf("data: MaxIdleConns must be > 0")
-	case cfg.MaxIdleConns > cfg.MaxOpenConns:
-		return nil, fmt.Errorf("data: MaxIdleConns(%d) must be <= MaxOpenConns(%d)", cfg.MaxIdleConns, cfg.MaxOpenConns)
-	case cfg.ConnMaxLifetime <= 0 || cfg.ConnMaxIdleTime <= 0:
-		return nil, fmt.Errorf("data: ConnMaxLifetime/ConnMaxIdleTime must be > 0")
-	}
-	if cfg.PingTimeout <= 0 {
-		cfg.PingTimeout = 2 * time.Second
-	}
-	db, err := sql.Open(cfg.Driver, cfg.DSN)
-	if err != nil {
-		return nil, fmt.Errorf("data: open %s: %w", cfg.Driver, err)
-	}
-	db.SetMaxOpenConns(cfg.MaxOpenConns)
-	db.SetMaxIdleConns(cfg.MaxIdleConns)
-	db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
-	db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
-	return &DBBundle{
-		DB:     db,
-		Health: dbHealth{db: db, timeout: cfg.PingTimeout},
-		Stop:   dbStopper{db: db},
-	}, nil
-}
-
-type dbHealth struct {
-	db      *sql.DB
-	timeout time.Duration
-}
-
-// Health 用 PingContext（带超时）判定连接池就绪。
-func (h dbHealth) Health(ctx context.Context) error {
-	pingCtx, cancel := context.WithTimeout(ctx, h.timeout)
+func (m *sqlTxManager) rollbackTx(ctx context.Context, op func(context.Context) error) error {
+	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.timeout)
 	defer cancel()
-	return h.db.PingContext(pingCtx)
+	return op(rbCtx)
 }
 
-type dbStopper struct{ db *sql.DB }
+type DBOption func(*dbCfg) error
+type dbCfg struct {
+	name, driver, dsn              string
+	maxOpen, maxIdle               int
+	maxLifetime, maxIdleTime, ping time.Duration
+}
 
-// OnStop 优雅关闭连接池。
-func (s dbStopper) OnStop(context.Context) error { return s.db.Close() }
+func dopt(ok bool, msg string, fn func(*dbCfg)) DBOption {
+	return func(c *dbCfg) error {
+		if !ok {
+			return errors.New(msg)
+		}
+		fn(c)
+		return nil
+	}
+}
+func WithDBName(v string) DBOption {
+	return dopt(v != "", "data: empty name", func(c *dbCfg) { c.name = v })
+}
+func WithDriver(v string) DBOption {
+	return dopt(v != "", "data: empty driver", func(c *dbCfg) { c.driver = v })
+}
+func WithDSN(v string) DBOption {
+	return dopt(v != "", "data: empty dsn", func(c *dbCfg) { c.dsn = v })
+}
+func WithMaxOpenConns(n int) DBOption {
+	return dopt(n > 0, "data: maxOpen <= 0", func(c *dbCfg) { c.maxOpen = n })
+}
+func WithMaxIdleConns(n int) DBOption {
+	return dopt(n > 0, "data: maxIdle <= 0", func(c *dbCfg) { c.maxIdle = n })
+}
+func WithConnMaxLifetime(d time.Duration) DBOption {
+	return dopt(d > 0, "data: lifetime <= 0", func(c *dbCfg) { c.maxLifetime = d })
+}
+func WithConnMaxIdleTime(d time.Duration) DBOption {
+	return dopt(d > 0, "data: idleTime <= 0", func(c *dbCfg) { c.maxIdleTime = d })
+}
+func WithPingTimeout(d time.Duration) DBOption {
+	return dopt(d > 0, "data: pingTimeout <= 0", func(c *dbCfg) { c.ping = d })
+}
+
+type DB struct {
+	name        string
+	db          *sql.DB
+	pingTimeout time.Duration
+}
+
+var (
+	_ host.Component     = (*DB)(nil)
+	_ host.Starter       = (*DB)(nil)
+	_ host.Stopper       = (*DB)(nil)
+	_ host.HealthChecker = (*DB)(nil)
+)
+
+func NewDB(ctx context.Context, opts ...DBOption) (*DB, error) {
+	c := dbCfg{name: "db", ping: 2 * time.Second}
+	for _, o := range opts {
+		if o == nil {
+			return nil, errors.New("data: nil option")
+		}
+		if err := o(&c); err != nil {
+			return nil, err
+		}
+	}
+	if ctx == nil || c.driver == "" || c.dsn == "" || c.maxOpen <= 0 || c.maxIdle <= 0 || c.maxIdle > c.maxOpen || c.maxLifetime <= 0 || c.maxIdleTime <= 0 {
+		return nil, errors.New("data: invalid DB config")
+	}
+	db, err := sql.Open(c.driver, c.dsn)
+	if err != nil {
+		return nil, fmt.Errorf("data: open: %w", err)
+	}
+	db.SetMaxOpenConns(c.maxOpen)
+	db.SetMaxIdleConns(c.maxIdle)
+	db.SetConnMaxLifetime(c.maxLifetime)
+	db.SetConnMaxIdleTime(c.maxIdleTime)
+	d := &DB{c.name, db, c.ping}
+	if err := d.Health(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("data: ping %s: %w", c.name, err)
+	}
+	return d, nil
+}
+func (d *DB) Name() string                      { return d.name }
+func (d *DB) SQL() *sql.DB                      { return d.db }
+func (d *DB) OnStart(ctx context.Context) error { return d.Health(ctx) }
+func (d *DB) OnStop(context.Context) error      { return d.db.Close() }
+func (d *DB) Health(ctx context.Context) error {
+	pCtx, cancel := context.WithTimeout(ctx, d.pingTimeout)
+	defer cancel()
+	return d.db.PingContext(pCtx)
+}
