@@ -4,13 +4,15 @@
 
 ## 命令区（Commands；就近优先：本会话新鲜输出 > 同一提交上的 CI > 文档）
 
-- 构建：`go build ./...`
-- 测试：`go test -race -count=1 ./...`
-- Lint：`go vet ./...`
+工作区已拆分为 Multi-Module `go.work`（`.`、`./core`、`./kit`、`./testkit`、`./analyzer`、`./cmd/ggo`、`./examples`），涉及跨模块检查优先使用 `bash scripts/ci_local.sh` 或 `make` 目标：
+
+- 构建：`make build`（遍历全部 `go.work` 模块，单模块如 `cd core && go build ./...`）
+- 测试：`make test-race`（遍历全部模块执行 `go test -race -count=1 -cover ./...`）
+- Lint：`make vet` 与 `make lint`（`golangci-lint` v2）
 - 格式：`test -z "$(gofmt -l . | grep -v -e testdata -e '.gomodcache')"`
-- 静态分析门禁：`go run ./cmd/ggo check --mode=audit --format=json`
-- 供应链门禁：`bash scripts/check_vuln.sh`（构建候选二进制后 `govulncheck -mode=binary`）
-- 基准（改动 `core/` 热路径时）：`go test -bench=. -benchmem -count=6 ./core/...`
+- 静态分析门禁：`make audit`（构建 `cmd/ggo` 后逐模块执行 `ggo check --mode=audit --format=json --root <mod>`）
+- 供应链门禁：`bash scripts/check_vuln.sh`（逐模块 `govulncheck` + 候选二进制扫描）
+- 基准（改动 `core/httpx/` 热路径时）：`cd core && go test -bench=. -benchmem -count=6 ./httpx/...`
 
 以上测试、Lint、格式、静态分析、供应链五条是 CI 的硬门禁（`.github/workflows/ci.yml` 的 gate 步骤），任何一条失败即视为未完成，不得报告通过；构建命令 CI 不单独执行，vet 与 test 会编译全部包。`ggo check --mode=diff --format=json` 是内环秒级检查（见 `docs/harness-and-boundaries.md`），不能代替硬门禁；`make check` 只含 build、vet、test-race，不含格式检查、audit 与供应链扫描。
 

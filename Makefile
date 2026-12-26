@@ -1,35 +1,48 @@
 GO ?= go
+MODULES = $(shell $(GO) list -m -f '{{.Dir}}')
 
-.PHONY: test test-race vet lint bench check cover build
+.PHONY: test test-race vet lint bench check audit cover build
 
-## test: run all unit tests
+## test: run all unit tests across go.work modules
 test:
-	$(GO) test ./...
+	@set -e; for d in $(MODULES); do echo "--- test $$d ---"; (cd "$$d" && $(GO) test ./...); done
 
-## test-race: run all tests with race detector and coverage (Phase-1 DoD gate)
+## test-race: run all tests with race detector and coverage across go.work modules
 test-race:
-	$(GO) test -race -cover ./...
+	@set -e; for d in $(MODULES); do echo "--- test-race $$d ---"; (cd "$$d" && $(GO) test -race -count=1 -cover ./...); done
 
-## vet: static analysis
+## vet: static analysis across go.work modules
 vet:
-	$(GO) vet ./...
+	@set -e; for d in $(MODULES); do echo "--- vet $$d ---"; (cd "$$d" && $(GO) vet ./...); done
 
-## lint: golangci-lint (install separately)
+## lint: golangci-lint v2 across go.work modules (install separately)
 lint:
-	golangci-lint run
+	@set -e; for d in $(MODULES); do echo "--- lint $$d ---"; (cd "$$d" && golangci-lint run --config "$(CURDIR)/.golangci.yml" ./...); done
 
-## bench: core hot-path benchmarks (count=6 for benchstat comparison)
+## bench: core/httpx hot-path benchmarks (count=6 for benchstat comparison)
 bench:
-	$(GO) test -bench=. -benchmem -count=6 ./core/...
+	cd core && $(GO) test -bench=. -benchmem -count=6 ./httpx/...
+
+## audit: run ggo static analysis audit across go.work modules
+audit:
+	@set -e; bin="$$(mktemp -t ggo-audit)"; trap 'rm -f "$$bin"' EXIT; \
+	(cd cmd/ggo && $(GO) build -o "$$bin" .); \
+	for d in $(MODULES); do echo "--- audit $$d ---"; "$$bin" check --mode=audit --format=json --root "$$d"; done
 
 ## check: one-shot gate used by CI and agents (build + vet + race tests)
 check: build vet test-race
 
-## cover: coverage profile
+## cover: core coverage profile
 cover:
-	$(GO) test -race -coverprofile=coverage.txt -covermode=atomic ./...
+	cd core && $(GO) test -race -coverprofile=../coverage.txt -covermode=atomic ./...
 	$(GO) tool cover -func=coverage.txt | tail -5
 
-## build: compile all packages
+## build: compile all packages across go.work modules
 build:
-	$(GO) build ./...
+	@set -e; out="$$(mktemp -d)"; trap 'rm -rf "$$out"' EXIT; \
+	for d in $(MODULES); do echo "--- build $$d ---"; \
+	if (cd "$$d" && $(GO) list -f '{{.Name}}' ./...) | grep -qx main; then \
+		(cd "$$d" && $(GO) build -o "$$out/" ./...); \
+	else \
+		(cd "$$d" && $(GO) build ./...); \
+	fi; done

@@ -1,12 +1,14 @@
 # SDD 规格 02：精简 `kit/`、`contrib/` 生态适配与单体→微服务演进
 
-本规格定义精炼版 Layer 1 `kit/*`（仅依赖 `core` + stdlib，总 LOC ≤ 1,250）、独立模块 `contrib/*`、Java/Nacos 互通协议、企业内部 SDK `Extension/Bundle` 接入标准与单体→微服务参考样板。遵守 [架构宪法](constitution.md)（P1–P9）。
+本规格定义精炼版 Layer 1 `kit/*`（仅依赖 `core` + stdlib，经 Ruling S1-11 修订硬上限为 **总 LOC ≤ 2,300**）、独立模块 `contrib/*`、Java/Nacos 互通协议、企业内部 SDK `Extension/Bundle` 接入标准与单体→微服务演进参考样板。遵守 [架构宪法](constitution.md)（P1–P9）。
 
 ---
 
-## 1. 精简 `kit/*` 逐包规格（3,319 → ≤ 1,250 LOC）
+## 1. 精简 `kit/*` 逐包规格（3,319 → ≤ 2,300 LOC，Ruling S1-11）
 
 全部 `kit/*` 包遵循统一构造器规范（P3）：选项签名为 `type Option func(*cfg) error`，拒绝或安全忽略 `nil` option，**删除全部 11 个无人接收的僵尸导出 `*Config` 结构体**；**严禁在 `kit/*` 手写 YAML、JWT/JWKS/OIDC、Prometheus 文本编码器或分布式 Tracer**（P9）。
+
+> 注：下表逐包数字为原设计期的软参考目标，Stage 1 正式硬门禁为 `kit/` 合计 **≤ 2,300** 非测试 Go 物理行（Ruling S1-11；当前实测 `2,244` LOC，因诚实保留了 `Dynamic[T]`、`Savepoint`、分片限流、滚动窗口熔断器、`OutboundRoundTripper` 与进程内有界重试 `Pool` 等 v0.5 微服务韧性能力）。
 
 | 子包 | LOC 天花板 | 删除 / 迁出项 | 保留与硬化的核心能力 | 需求编号 |
 |---|---:|---|---|---|
