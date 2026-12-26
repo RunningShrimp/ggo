@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 在 pre-1.0 窗口内，分 3 个阶段（Stage 0 止血 → Stage 1 v0.5 激进重组与代码减半 → Stage 2 v0.6 生态落地与 AI 正 ROI 验收）消灭全部已验证 P0/P1 安全与稳定性缺陷，完成 `go.work` 多模块拆分、6 阶段 `Host` 内核、精简 `kit/*` 与独立 `contrib/*`，并将框架非测试 Go 代码从 `11,163` 行真实削减至 `≤ 5,500` 行。
+**Goal:** 在 pre-1.0 窗口内，分 3 个阶段（Stage 0 止血 → Stage 1 v0.5 激进重组与代码减半 → Stage 2 v0.6 生态落地与 AI 正 ROI 验收）消灭全部已验证 P0/P1 安全与稳定性缺陷，完成 `go.work` 多模块拆分、6 阶段 `Host` 内核、精简 `kit/*` 与独立 `contrib/*`，并将框架五模块非测试 Go 代码从 `11,163` 行（Stage 0 `11,729`）削减至 `≤ 8,050` 行（v0.6-rc 实测 `7,969`；经 Ruling S1-9/S1-11/S2-6 如实计入 v0.5/v0.6 净增能力，另移出 `ruoyi/ui` −28,428 行与 `evals/results-v2` −260 个跟踪文件）。
 
 **Architecture:** 采用四层严格单向多模块架构：`core/`（`host`, `contract`, `spi`, `httpx`，100% 标准库）→ `kit/`（仅 `core` + stdlib，零协议残轮）→ `contrib/*`（各适配器独立 `go.mod` 封装成熟 OSS SDK）→ `examples/`（独立 `go.mod`）；开发/CI 工具层（`testkit/`, `analyzer/`, `cmd/ggo/`）旁路隔离，绝不进入运行时依赖图。
 
@@ -20,7 +20,7 @@
 - P6：安全优先——禁在 `core/` 引入无安全证明的 `unsafe.Pointer` 类型强转；绑定/校验与 OpenAPI 元数据均在启动期预编译/缓存。
 - P7：资源有界可取消——每个 goroutine 必须有退出信号、`WaitGroup` 与 `recover()`；停机共享单一截止时间。
 - P8：Fail-Closed——HS256 ≥32B、RSA ≥2048 位、`e>=3` 奇数、强制 `exp`、禁对称/非对称混用、JWKS 强制 HTTPS 与禁重定向；CLI/MCP 参数白名单 + `--` 隔离 + `os.Root`。
-- P9：每一行代码都是负担——禁止在 `kit/` 手写 RFC 协议/加密轮子；禁止删测试/压排版/转嫁样板来虚降 LOC；框架非测试 Go **≤ 5,500 行**（`core ≤ 1,950`、`kit ≤ 1,250`、`analyzer ≤ 1,100`、`cmd/ggo ≤ 850`、`testkit ≤ 350`）。
+- P9：每一行代码都是负担——禁止在 `kit/` 手写 RFC 协议/加密轮子；禁止删测试/压排版/转嫁样板来虚降 LOC；框架五模块非测试 Go **≤ 8,050 行**（经 Ruling S1-9/S1-11/S2-6：`core ≤ 2,800`、`kit ≤ 2,300`、`analyzer ≤ 1,100`、`cmd/ggo ≤ 1,500`、`testkit ≤ 350`）。
 - 最低 Go 版本 `1.26.0`；示例与接口均使用 `any` 而非 `interface{}`；文档禁止出现双花括号占位符。
 
 ## Review Focus
@@ -179,7 +179,7 @@
 
 ---
 
-## Stage 1：v0.5 激进式架构重组与代码减半（破坏性升级，框架 ≤ 5,500 LOC）
+## Stage 1：v0.5 架构重组与减负（破坏性升级，五模块 ≤ 8,050 LOC，Ruling S1-9/S1-11/S2-6）
 
 ### Task T1.1: 拆分 Multi-Module `go.work` 工作区
 
@@ -228,13 +228,13 @@
 - [ ] **Step 1: 编写失败契约与回归测试**
   - 覆盖：统一 `path:"id"`/`query:"page"`/`header:"X-Key"`/`default:"1"` 标签、零 `unsafe` 下 `CreatedAt time.Time` 挂 `datetime` 启动失败、`[1]byte` 挂 `required` 准确、真实 `dive` 递归校验、`utf8.RuneCountInString`、`TextUnmarshaler` (`time.Duration`)、`GET /{$}` 与 `GET /v1/orders/{id}` + `POST /v1/orders/export` 共存、`Content-Type` 校验防 CSRF、安全头、尾随垃圾拒绝、`ResponseController.Flush()`、Cookie 场景与 `Raw` 读 `Principal`、默认公网 `/docs` 返回 404。
 - [ ] **Step 2: 运行测试确认红灯**。
-- [ ] **Step 3: 实现 `core/httpx`**（单遍 `walkFields` + 安全 `reflect.Value.FieldByIndex`，`core/` 合计 **≤ 1,950 行**）。
+- [ ] **Step 3: 实现 `core/httpx`**（单遍 `walkFields` + 安全 `reflect.Value.FieldByIndex`，`core/` 合计 **≤ 2,800 行**，Ruling S1-9）。
 - [ ] **Step 4: 验证通过 + 检查 `core/` 零 `unsafe` 与 LOC**
   - Run: `go test -race -count=1 ./core/... && ! grep -rn '"unsafe"' core/`
   - Expected: PASS 且 `core/` 零 `unsafe` 导入。
 - [ ] **Step 5: 提交**。
 
-### Task T1.4: `kit/*` 激进瘦身（`3,319 → ≤ 1,250 LOC`）
+### Task T1.4: `kit/*` 激进瘦身（`3,319 → ≤ 2,300 LOC`，Ruling S1-11）
 
 **Files:**
 - Modify/Trim: `kit/config/`, `kit/data/`, `kit/obs/`, `kit/resilience/`, `kit/auth/`, `kit/jobs/`
@@ -248,7 +248,7 @@
 - [ ] **Step 1: 编写覆盖新契约的失败测试**：`config.Dynamic[T]` 非法热更保留旧值、`Redact` 递归指针/切片/map、`data.DB` 实现 `host.Component` 与 `sqltx.DBTX.PrepareContext`、`obs.NewLogger` 兼容 `slog.NewMultiHandler` 与 `TraceExtractor`、`jobs.Pool` 保留入队 `trace_id`/`request_id` 且实现 `host.Transport (RoleWorker)`、`resilience.OutboundRoundTripper` 截止时间预算。
 - [ ] **Step 2: 运行测试确认红灯**。
 - [ ] **Step 3: 删除 4 个残轮与 11 个僵尸 Config，完成精炼实现**。
-- [ ] **Step 4: 验证 `kit/` 全量 `-race` 测试通过、无跨 `kit` 依赖且 `kit/` 非测试 Go ≤ 1,250 行**。
+- [ ] **Step 4: 验证 `kit/` 全量 `-race` 测试通过、无跨 `kit` 依赖且 `kit/` 非测试 Go ≤ 2,300 行（Ruling S1-11）**。
 - [ ] **Step 5: 提交**。
 
 ### Task T1.5: `analyzer/` 瘦身与 `GGO001–GGO009` 全量修复（`2,632 → ≤ 1,100 LOC`）
@@ -279,7 +279,7 @@
 
 ### Task T1.7: Stage 1 减半总审计与文档归档收口
 
-- [ ] **Step 1: 运行全工作区 LOC 统计校验脚本**，核对 `core ≤ 1,950`、`kit ≤ 1,250`、`analyzer ≤ 1,100`、`cmd/ggo` 当前待 T2.4 收口、`testkit ≤ 350`，总计趋近 **≤ 5,500 行**（若暂未动 `cmd/ggo`，单独记录其待减值）。
+- [ ] **Step 1: 运行全工作区 LOC 统计校验脚本**，核对 `core ≤ 2,800`、`kit ≤ 2,300`、`analyzer ≤ 1,100`、`cmd/ggo` 当前待 T2.4 收口（最终上限 `≤ 1,500`）、`testkit ≤ 350`，五模块合计 **≤ 8,050 行**（Ruling S1-9/S1-11/S2-6）。
 - [ ] **Step 2: 归档过期文档**（将 `docs/acceptance/*` 等历史记录移入 `docs/archive/`，保留精简活文档索引）。
 - [ ] **Step 3: 运行 `bash scripts/ci_local.sh` 验证全模块通过并提交**。
 
@@ -322,7 +322,7 @@
 - [ ] **Step 3: 验证 `GGO001` 拦截任何 `domain`/`app` 对 `contrib/*`/SDK 的直接导入，移除 vendored UI 后跑通全量示例测试**。
 - [ ] **Step 4: 提交**。
 
-### Task T2.4: `cmd/ggo/` 生产力命令与官方 MCP 重写（`1,587 → ≤ 850 LOC`）
+### Task T2.4: `cmd/ggo/` 生产力命令与官方 MCP 重写（`1,587 → ≤ 1,500 LOC`，Ruling S2-6）
 
 **Files:**
 - Modify/Create: `cmd/ggo/{main.go,check.go,map.go,docs.go,delta.go,baseline.go,scaffold.go,sdk.go}`, `cmd/ggo/internal/contract/snapshot.go`, `cmd/ggo/mcp/`
@@ -336,25 +336,26 @@
   - `ggo delta` 识别 Envelope 删字段、`ErrorSpec` 删码与新增未鉴权路由；
   - 官方 `modelcontextprotocol/go-sdk` MCP 全工具结构化 JSON 截断与安全沙箱验证；
   - `ggo baseline prune` 清理过期基线。
-- [ ] **Step 2: 实现并收敛 `cmd/ggo/` 至 ≤ 850 LOC**。
+- [ ] **Step 2: 实现并收敛 `cmd/ggo/` 至 ≤ 1,500 LOC（Ruling S2-6）**。
 - [ ] **Step 3: 验证通过并提交**。
 
 ### Task T2.5: AI-Native 正 ROI 终验、性能基线复核与 v1.0-rc 发布清单
 
 - [ ] **Step 1: 校准并重跑 `evals/tasks_v2.json` 配对评测**，确认同时满足 `pass_at_1(on) - pass_at_1(off) >= +0.05`、`rework_rate(on) <= rework_rate(off)`、`violation_density(on) < violation_density(off)` 与 `tokens_median(on) <= tokens_median(off) * 1.10`。
 - [ ] **Step 2: 在负载稳定机器执行同机串行 AB/BA `go test -bench=. -benchmem -count=6 ./core/httpx/...` 并通过 `scripts/check_perf.py`**。
-- [ ] **Step 3: 运行全工作区 `bash scripts/ci_local.sh`、`golangci-lint` v2、`govulncheck ./...` 及全部模块二进制漏洞扫描，校验框架非测试 Go 总量 ≤ 7,400 行**。
+- [ ] **Step 3: 运行全工作区 `bash scripts/ci_local.sh`、`golangci-lint` v2、`govulncheck ./...` 及全部模块二进制漏洞扫描，校验框架五模块非测试 Go 总量 ≤ 8,050 行（Ruling S2-6）**。
 - [ ] **Step 4: 清理 `evals/results-v2/` 大体积跟踪文件或迁入制品存储，输出 v1.0-rc 发布审批单**。
 
 ---
 
 ## 逐阶段 LOC 追踪总表（框架非测试 Go）
 
-经 Stage 1 裁决（Ruling S1-9 / S1-10 / S1-11）如实同步：删除旧轮子（YAML/JWT/JWKS/Metrics/Trace/impact/clock/unsafe binder）的同时，诚实计入了 v0.5 净增的微服务生命周期内核与韧性能力（`core/host` 6 阶段、`core/spi`、`config.Dynamic[T]`、分片限流、熔断器、`OutboundRoundTripper`、`jobs.Pool`）。
+经 Stage 1/2 裁决（Ruling S1-9 / S1-10 / S1-11 / S2-6）如实同步：删除旧轮子（YAML/JWT/JWKS/Metrics/Trace/impact/clock/unsafe binder）的同时，诚实计入了 v0.5/v0.6 净增的微服务生命周期内核、韧性能力与 CLI/MCP 生产力命令（`core/host` 6 阶段、`core/spi`、`config.Dynamic[T]`、分片限流、熔断器、`OutboundRoundTripper`、`jobs.Pool`、`cmd/ggo` AST/Types `map`、递归 `delta`、`new`/`gen`/`sdk` 脚手架与官方 MCP Go SDK 重写）。另移出 `examples/ruoyi/ui`（−28,428 行）与 `evals/results-v2`（−260 个跟踪文件）。
 
-| 里程碑 / 任务 | `core/` | `kit/` | `analyzer/` | `cmd/ggo/` | `testkit/` | **Stage 1 四模块** | **框架合计** | 目标进度 |
+| 里程碑 / 任务 | `core/` | `kit/` | `analyzer/` | `cmd/ggo/` | `testkit/` | **Stage 1 四模块** | **五模块合计** | 目标进度 |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
-| 基线（v0.4 候选） | 3,074 | 3,319 | 2,632 | 1,587 | 551 | 9,576 | **11,163** | 0% |
-| Stage 0 完成（`T0.1–T0.6`） | ~3,150 | ~3,380 | ~2,650 | ~1,610 | ~551 | ~9,731 | ~11,341 | 止血优先 |
-| 修订硬上限（S1-9/10/11） | **≤2,800** | **≤2,300** | **≤1,100** | **≤850** *(T2.4)* | **≤350** | **≤6,550** | **≤7,400** *(T2.4 后)* | −33.7% |
+| 基线（v0.4 候选，`4469feb`） | 3,074 | 3,319 | 2,632 | 1,587 | 551 | 9,576 | **11,163** | 0% |
+| Stage 0 完成（`9ac4ce7`） | 3,223 | 3,639 | 2,626 | 1,690 | 551 | 10,039 | **11,729** | 止血优先 |
+| 最终硬上限（S1-9/10/11/S2-6） | **≤2,800** | **≤2,300** | **≤1,100** | **≤1,500** | **≤350** | **≤6,550** | **≤8,050** | −27.9% vs v0.4 / −31.4% vs S0 |
 | Stage 1 实测（`T1.7`） | **2,762** | **2,244** | **1,099** | 1,693 *(待 T2.4)* | **350** | **6,455** | 8,148 *(待 T2.4)* | 四模块 −32.6% |
+| **v0.6-rc 实测（`T2.5`）** | **2,774** | **2,298** | **1,097** | **1,450** | **350** | **6,519** | **7,969** | **−28.6% vs v0.4 / −32.1% vs S0** |

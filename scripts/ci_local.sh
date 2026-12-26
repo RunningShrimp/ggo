@@ -109,6 +109,7 @@ main() {
 
   # 上面的白名单不能阻止 kit 之间的横向依赖。每个 kit 可以使用自己的子包。
   for family in kit/*/; do
+    [ -d "$family" ] || continue
     (cd "$ROOT/kit" && go list -deps "./${family#kit/}...") | awk -v root="$ROOT_MODULE/kit/" -v own="$ROOT_MODULE/$family" '
       index($0, root) == 1 && index($0 "/", own) != 1 {
         print "unexpected dependency from " own " to " $0

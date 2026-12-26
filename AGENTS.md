@@ -34,8 +34,8 @@
 - `core/` MUST have zero third-party runtime dependencies (Go 1.26+ stdlib only). 验证：`test -z "$(comm -23 <(go list -deps ./core/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/core(/|$)')"`
 - `kit/*` packages may depend only on `core/` and stdlib. 同一 kit 的子包可复用，跨 kit 依赖由 `bash scripts/ci_local.sh` 逐目录检查。验证：`test -z "$(comm -23 <(go list -deps ./kit/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/(core|kit)(/|$)')"`
 - `testkit/`, `analyzer/`, and `cmd/ggo/` MUST NOT leak into `core/` runtime paths. 验证：`test -z "$(go list -deps ./core/... | grep -E '^github.com/RunningShrimp/ggo/(testkit|analyzer|cmd)(/|$)')"`
-- Every HTTP endpoint MUST declare an explicit auth policy (`Public`, `RequireAuth`, or `RequirePerm`). 验证：`go run ./cmd/ggo check --mode=audit --format=json`（analyzer 规则 GGO004，识别 Get、Post、Put、Patch、Delete、Raw 注册调用）
-- Follow the Single Handling Rule for errors: either wrap and return (`%w`), or log once at the boundary — never both. 验证：`go run ./cmd/ggo check --mode=audit --format=json`（analyzer 规则 GGO002）
+- Every HTTP endpoint MUST declare an explicit auth policy (`Public`, `RequireAuth`, or `RequirePerm`). 验证：`make audit`（analyzer 规则 GGO004，识别 Get、Post、Put、Patch、Delete、Raw 注册调用）
+- Follow the Single Handling Rule for errors: either wrap and return (`%w`), or log once at the boundary — never both. 验证：`make audit`（analyzer 规则 GGO002）
 
 前两条的验证命令刻意不用 Go 模板语法（双花括号）：SuperProject 的占位符检查会把双花括号当成未填实的占位符。改写它们时请保持这一点。
 
@@ -45,7 +45,7 @@
 |---|---|---|---|
 | V-1 | All constructors with validation MUST use functional options returning `error`. | 无 analyzer 规则；文本检查无法判定语义 | **已裁决（2026-12-15 用户裁决）**：新增 analyzer 规则 GGO008（非测试文件中导出的返回 `error` 的 `New*` 构造器必须为“可选前导 `context.Context` + `opts ...Option`”函数选项形态；把“带校验”机械限定为返回 `error` 的导出 `New*`，无 `error` 结果的构造器不在规则范围；行注释 `ggo:allow GGO008` 豁免）。验证命令同 GGO002/GGO004。 |
 | V-2 | Keep hot paths reflection-free; compile binding/validation plans at startup only. | `core/` 自身合法使用 reflect（`core/binder.go`、`core/schema.go`、`core/validator.go`），文本检查分不清冷热路径 | **已裁决（2026-12-15 用户裁决）**：新增 analyzer 规则 GGO009（默认扫描 `core/` 非测试文件：函数字面量内、热路径函数名表或含 `*http.Request`/`http.ResponseWriter` 参数的函数内的 `reflect` API 调用报错；启动期编译函数放行；行注释 `ggo:allow GGO009` 豁免已登记残余）。已用规则修掉 `core/validator.go` required 默认闭包热路径上的 `ft.Kind()`；唯一登记残余是 Map required 的 `reflect.NewAt`/`v.Len()`（U-P507-2）。启发式不覆盖经 helper 间接到达的 reflect 传递路径。验证命令同 GGO002/GGO004。 |
-| V-3 | Never use `func init()` or mutable package-level globals for dependencies. | GGO003 只在 `modules-root` 内生效（`analyzer/rules.go:417`）；朴素的 grep 检查在当前仓库即失败（`kit/data/data_test.go:93` 的测试用 init 注册 SQL 桩驱动），会误报 | **已裁决（2026-12-13 用户裁决）**：GGO003 扩展到模块内 `_test.go`（第二遍 `Tests:true` 加载，仅此规则作用域扩大，其余六规则不变）；测试桩的合法例外用行注释 `ggo:allow` 豁免并留痕（首个登记案例 `kit/data/data_test.go:94`）。验证命令与 GGO002/GGO004 相同：`go run ./cmd/ggo check --mode=audit --format=json` |
+| V-3 | Never use `func init()` or mutable package-level globals for dependencies. | GGO003 只在 `modules-root` 内生效（`analyzer/rules.go:417`）；朴素的 grep 检查在当前仓库即失败（`kit/data/data_test.go:93` 的测试用 init 注册 SQL 桩驱动），会误报 | **已裁决（2026-12-13 用户裁决）**：GGO003 扩展到模块内 `_test.go`（第二遍 `Tests:true` 加载，仅此规则作用域扩大，其余六规则不变）；测试桩的合法例外用行注释 `ggo:allow` 豁免并留痕（首个登记案例 `kit/data/data_test.go:94`）。验证命令与 GGO002/GGO004 相同：`make audit` |
 
 ## 标准工作流（Standard Workflow）
 

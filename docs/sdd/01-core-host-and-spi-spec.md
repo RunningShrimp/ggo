@@ -1,6 +1,6 @@
 # SDD 规格 01：微内核 `core/`（`host` / `contract` / `spi` / `httpx`）
 
-本规格定义 gGo v0.5 Layer 0 微内核的精确包结构、接口签名、状态机与验收断言。遵守 [架构宪法](constitution.md)（特别是 P1 零外部依赖、P3 返回 `error` 的选项、P6 零不安全强转、P7 有界并发、P8 Fail-Closed、总 LOC ≤ 1,950）。
+本规格定义 gGo v0.5 Layer 0 微内核的精确包结构、接口签名、状态机与验收断言。遵守 [架构宪法](constitution.md)（特别是 P1 零外部依赖、P3 返回 `error` 的选项、P6 零不安全强转、P7 有界并发、P8 Fail-Closed、经 Ruling S1-9 修订总 LOC ≤ 2,800）。
 
 ---
 

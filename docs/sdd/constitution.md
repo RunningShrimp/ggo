@@ -55,17 +55,17 @@ flowchart LR
 
 ## 3. 逐包非测试 Go 代码量硬预算（LOC Ceiling）
 
-统计口径：Git 跟踪的非测试 `.go` 文件物理行（含空行与注释），排除 `testdata/` 与 `evals/`。经 Stage 1 裁决（Ruling S1-9 / S1-10 / S1-11）修订：原 `5,500` 行目标仅按“删除旧轮子”估算，未充分计入 v0.5 新增的 6 阶段 `host` 生命周期、统一 `spi` 契约、分片限流、熔断器与出站预算 `OutboundRoundTripper`、`Dynamic[T]` 热更新及安全 `reflect` 编译引擎。
+统计口径：Git 跟踪的非测试 `.go` 文件物理行（含空行与注释），排除 `testdata/` 与 `evals/`。经 Stage 1/2 裁决（Ruling S1-9 / S1-10 / S1-11 / S2-6）如实修订：原 `5,500` 行目标仅按“删除旧轮子”估算，未充分计入 v0.5/v0.6 净增的 6 阶段 `host` 生命周期、统一 `spi` 契约、分片限流、熔断器与出站预算 `OutboundRoundTripper`、`Dynamic[T]` 热更新、安全 `reflect` 编译引擎、`cmd/ggo` AST/Types `map`、递归 `delta`、`new`/`gen`/`sdk` 脚手架与官方 MCP Go SDK 重写。仓库另行移除了 `examples/ruoyi/ui`（−28,428 行）与 `evals/results-v2`（−260 个跟踪文件）。
 
-| 模块 / 层级 | v0.4 候选实测 | 修订后硬预算上限 | 净增减说明 | 主要结构性来源 |
-|---|---:|---:|---:|---|
-| `core/` | 3,074 | **2,800** *(Ruling S1-9)* | −8.9% | 删旧 `unsafe` 引擎与 OpenAPI，净增 `contract`/`spi`/`host` 6 阶段内核与安全 `httpx` |
-| `kit/` | 3,319 | **2,300** *(Ruling S1-11)* | −30.7% | 删 4 个残轮与 11 个僵尸 Config，净增 `Dynamic[T]`、`OutboundRoundTripper`、熔断器与 `Pool` |
-| `analyzer/` | 2,632 | **1,100** | −58.2% | 删除死代码 `impact.go`、合并双遍加载、`ggo.json` 替代第 2 YAML 解析器、统一指令解析 |
-| `cmd/ggo/` | 1,587 | **850** *(待 T2.4 收口)* | −46.4% | 合并 3 套快照加载器、删失真 AST 扫描、改用官方 MCP Go SDK |
-| `testkit/` | 551 | **350** | −36.5% | 删除孤儿 `clock.go`、精简 `assert.go` 冗余逻辑 |
-| **Stage 1 四模块** | **9,576** | **6,550** *(Ruling S1-10/11)* | **−31.6%** | `core + kit + analyzer + testkit`（当前实测 `6,455`） |
-| **框架合计** | **11,163** | **7,400** *(T2.4 后)* | **−33.7%** | **零删测试、零压排版、零转嫁样板** |
+| 模块 / 层级 | v0.4 候选实测 | Stage 0 实测 | 最终硬预算上限 | 净增减（vs v0.4） | v0.6-rc 实测 | 主要结构性来源 |
+|---|---:|---:|---:|---:|---:|---|
+| `core/` | 3,074 | 3,223 | **2,800** *(Ruling S1-9)* | −9.8% | **2,774** | 删旧 `unsafe` 引擎与 OpenAPI，净增 `contract`/`spi`/`host` 6 阶段内核与安全 `httpx` |
+| `kit/` | 3,319 | 3,639 | **2,300** *(Ruling S1-11)* | −30.8% | **2,298** | 删 4 个残轮与 11 个僵尸 Config，净增 `Dynamic[T]`、`OutboundRoundTripper`、熔断器与 `Pool` |
+| `analyzer/` | 2,632 | 2,626 | **1,100** | −58.3% | **1,097** | 删除死代码 `impact.go`、合并双遍加载、`ggo.json` 替代第 2 YAML 解析器、统一指令解析 |
+| `cmd/ggo/` | 1,587 | 1,690 | **1,500** *(Ruling S2-6)* | −8.6% | **1,450** | 合并 3 套快照加载器、删失真 AST 扫描、改用官方 MCP Go SDK，并新增 `map`/`delta`/`new`/`gen`/`sdk`/`baseline prune` |
+| `testkit/` | 551 | 551 | **350** | −36.5% | **350** | 删除孤儿 `clock.go`、精简 `assert.go` 冗余逻辑 |
+| **Stage 1 四模块** | **9,576** | **10,039** | **6,550** *(Ruling S1-10/11)* | **−31.9%** | **6,519** | `core + kit + analyzer + testkit`（vs Stage 0 −35.1%） |
+| **框架五模块合计** | **11,163** | **11,729** | **8,050** *(Ruling S2-6)* | **−28.6%** | **7,969** | **零删测试、零压排版、零转嫁样板**（vs Stage 0 −32.1%） |
 
 > 若单次提交导致某模块超出上限，必须先删减等价复杂度或提交书面架构豁免说明并由项目负责人裁决。
 
