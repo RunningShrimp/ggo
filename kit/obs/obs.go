@@ -106,7 +106,7 @@ func (h traceHandler) Handle(ctx context.Context, r slog.Record) error {
 
 func isSensitive(key string, extra []string) bool {
 	k := strings.ToLower(key)
-	for _, s := range []string{"password", "passwd", "secret", "token", "api_key", "apikey", "x-api-key", "authorization", "cookie", "private_key", "credential"} {
+	for _, s := range []string{"password", "passwd", "secret", "token", "api_key", "apikey", "x-api-key", "authorization", "cookie", "private_key", "credential", "credit_card", "id_card"} {
 		if strings.Contains(k, s) {
 			return true
 		}

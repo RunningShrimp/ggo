@@ -165,10 +165,12 @@ func TestObsReviewFixesLoggerNilAndRecursiveScrub(t *testing.T) {
 	l.Info("safe",
 		slog.String("hdr", "Bearer super-secret-jwt"),
 		slog.Any("headers", map[string]string{"X-API-Key": "raw-api-key", "ok": "yes"}),
+		slog.String("credit_card", "4111-1111-1111-1111"),
+		slog.String("id_card", "110101199001011234"),
 		slog.Any("cyc", cyc),
 	)
 	line := buf.String()
-	for _, leak := range []string{"inside-sensitive-group", "super-secret-jwt", "raw-api-key"} {
+	for _, leak := range []string{"inside-sensitive-group", "super-secret-jwt", "raw-api-key", "4111-1111-1111-1111", "110101199001011234"} {
 		if strings.Contains(line, leak) {
 			t.Fatalf("secret %q leaked in log: %s", leak, line)
 		}
