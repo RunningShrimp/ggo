@@ -1,0 +1,371 @@
+package grpctransport
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/RunningShrimp/ggo/core/contract"
+	"github.com/RunningShrimp/ggo/core/host"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/mem"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
+)
+
+type jsonCodec struct{}
+
+func (jsonCodec) Marshal(v any) (mem.BufferSlice, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return mem.BufferSlice{mem.SliceBuffer(b)}, nil
+}
+
+func (jsonCodec) Unmarshal(data mem.BufferSlice, v any) error {
+	return json.Unmarshal(data.Materialize(), v)
+}
+
+func (jsonCodec) Name() string { return "json" }
+
+type echoReq struct {
+	Msg string `json:"msg"`
+}
+
+type echoResp struct {
+	Msg     string `json:"msg"`
+	Subject string `json:"subject,omitempty"`
+}
+
+type staticHTTPVerifier struct {
+	token string
+	p     contract.Principal
+}
+
+func (v staticHTTPVerifier) Verify(_ context.Context, r *http.Request) (contract.Principal, error) {
+	if r.Header.Get("Authorization") != "Bearer "+v.token {
+		return contract.Principal{}, contract.NewError(contract.KindUnauthenticated, "UNAUTHENTICATED", "invalid token")
+	}
+	return v.p, nil
+}
+
+func TestInterfaceCompliance(t *testing.T) {
+	var _ host.Transport = (*Transport)(nil)
+}
+
+func TestNewRejectsNilOption(t *testing.T) {
+	if _, err := New(nil); err == nil {
+		t.Fatal("expected error for nil option")
+	}
+}
+
+func TestBidirectionalErrorMapping(t *testing.T) {
+	cases := []struct {
+		kind     contract.ErrorKind
+		wantCode codes.Code
+		redact   bool
+	}{
+		{contract.KindInvalidArgument, codes.InvalidArgument, false},
+		{contract.KindUnauthenticated, codes.Unauthenticated, false},
+		{contract.KindForbidden, codes.PermissionDenied, false},
+		{contract.KindNotFound, codes.NotFound, false},
+		{contract.KindConflict, codes.AlreadyExists, false},
+		{contract.KindRateLimited, codes.ResourceExhausted, false},
+		{contract.KindUnavailable, codes.Unavailable, false},
+		{contract.KindInternal, codes.Internal, true},
+		{contract.KindUnknown, codes.Unknown, true},
+	}
+
+	for _, tc := range cases {
+		orig := contract.NewError(tc.kind, "CODE", "secret detail")
+		st := ToGRPCStatus(orig, nil)
+		if st.Code() != tc.wantCode {
+			t.Fatalf("kind %s: got code %v, want %v", tc.kind, st.Code(), tc.wantCode)
+		}
+		if tc.redact && st.Message() != "internal server error" {
+			t.Fatalf("kind %s: expected redacted message, got %q", tc.kind, st.Message())
+		}
+		if !tc.redact && st.Message() != "secret detail" {
+			t.Fatalf("kind %s: got message %q", tc.kind, st.Message())
+		}
+		back := FromGRPCError(st.Err())
+		if back.Kind() != tc.kind {
+			t.Fatalf("round-trip kind %s: got %s", tc.kind, back.Kind())
+		}
+	}
+
+	// Plain unknown error must be redacted to Internal.
+	st := ToGRPCStatus(errors.New("db password=123"), nil)
+	if st.Code() != codes.Internal || strings.Contains(st.Message(), "password") {
+		t.Fatalf("expected redacted internal error, got %v %q", st.Code(), st.Message())
+	}
+}
+
+func TestAuthPoliciesPanicRecoveryAndHostDrain(t *testing.T) {
+	lis := bufconn.Listen(1024 * 1024)
+	verifier := HTTPVerifierAdapter(staticHTTPVerifier{
+		token: "ok-token",
+		p: contract.Principal{
+			Subject: "alice",
+			Perms:   map[string]struct{}{"order:read": {}},
+		},
+	})
+
+	svcDesc := &grpc.ServiceDesc{
+		ServiceName: "test.Echo",
+		HandlerType: (*any)(nil),
+		Methods: []grpc.MethodDesc{
+			{
+				MethodName: "Public",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+					var req echoReq
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					h := func(ctx context.Context, r any) (any, error) {
+						return &echoResp{Msg: r.(*echoReq).Msg}, nil
+					}
+					return interceptor(ctx, &req, &grpc.UnaryServerInfo{FullMethod: "/test.Echo/Public"}, h)
+				},
+			},
+			{
+				MethodName: "Unset",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+					var req echoReq
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					h := func(ctx context.Context, r any) (any, error) { return &echoResp{Msg: "should not run"}, nil }
+					return interceptor(ctx, &req, &grpc.UnaryServerInfo{FullMethod: "/test.Echo/Unset"}, h)
+				},
+			},
+			{
+				MethodName: "Authed",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+					var req echoReq
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					h := func(ctx context.Context, r any) (any, error) {
+						p, _ := contract.PrincipalFromContext(ctx)
+						return &echoResp{Msg: r.(*echoReq).Msg, Subject: p.Subject}, nil
+					}
+					return interceptor(ctx, &req, &grpc.UnaryServerInfo{FullMethod: "/test.Echo/Authed"}, h)
+				},
+			},
+			{
+				MethodName: "Admin",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+					var req echoReq
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					h := func(ctx context.Context, r any) (any, error) { return &echoResp{Msg: "ok"}, nil }
+					return interceptor(ctx, &req, &grpc.UnaryServerInfo{FullMethod: "/test.Echo/Admin"}, h)
+				},
+			},
+			{
+				MethodName: "Panic",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+					var req echoReq
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					h := func(ctx context.Context, r any) (any, error) { panic("boom secret") }
+					return interceptor(ctx, &req, &grpc.UnaryServerInfo{FullMethod: "/test.Echo/Panic"}, h)
+				},
+			},
+		},
+	}
+
+	tr, err := New(
+		WithListener(lis),
+		WithLogger(slog.Default()),
+		WithVerifier(verifier),
+		WithMethodPolicy("/test.Echo/Public", MethodPolicy{Policy: contract.PolicyPublic}),
+		WithMethodPolicy("/test.Echo/Authed", MethodPolicy{Policy: contract.PolicyRequireAuth}),
+		WithMethodPolicy("/test.Echo/Admin", MethodPolicy{Policy: contract.PolicyRequirePerm, Perm: "order:write"}),
+		WithMethodPolicy("/test.Echo/Panic", MethodPolicy{Policy: contract.PolicyPublic}),
+		WithServerOptions(grpc.ForceServerCodecV2(jsonCodec{})),
+		WithRegister(func(s *grpc.Server) {
+			s.RegisterService(svcDesc, struct{}{})
+		}),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if tr.Role() != host.RoleEntry {
+		t.Fatalf("expected RoleEntry, got %v", tr.Role())
+	}
+
+	h, err := host.New(host.WithTransports(tr), host.WithShutdownTimeout(2*time.Second))
+	if err != nil {
+		t.Fatalf("host.New: %v", err)
+	}
+	hostCtx, cancelHost := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.Run(hostCtx) }()
+	defer func() {
+		cancelHost()
+		if err := <-done; err != nil {
+			t.Errorf("host.Run: %v", err)
+		}
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.ForceCodecV2(jsonCodec{})),
+	)
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	// Public succeeds.
+	var resp echoResp
+	if err := conn.Invoke(context.Background(), "/test.Echo/Public", &echoReq{Msg: "hi"}, &resp); err != nil {
+		t.Fatalf("Public: %v", err)
+	}
+	if resp.Msg != "hi" {
+		t.Fatalf("Public got %+v", resp)
+	}
+
+	// Unset fails closed with PermissionDenied.
+	if err := conn.Invoke(context.Background(), "/test.Echo/Unset", &echoReq{}, &resp); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("Unset expected PermissionDenied, got %v", err)
+	}
+
+	// Authed without token -> Unauthenticated.
+	if err := conn.Invoke(context.Background(), "/test.Echo/Authed", &echoReq{}, &resp); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("Authed without token expected Unauthenticated, got %v", err)
+	}
+
+	// Authed with valid token -> succeeds with Principal.
+	authCtx := metadata.NewOutgoingContext(context.Background(), metadata.Pairs("authorization", "Bearer ok-token"))
+	if err := conn.Invoke(authCtx, "/test.Echo/Authed", &echoReq{Msg: "me"}, &resp); err != nil {
+		t.Fatalf("Authed with token: %v", err)
+	}
+	if resp.Subject != "alice" {
+		t.Fatalf("expected subject alice, got %q", resp.Subject)
+	}
+
+	// Admin with missing perm -> PermissionDenied.
+	if err := conn.Invoke(authCtx, "/test.Echo/Admin", &echoReq{}, &resp); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("Admin expected PermissionDenied, got %v", err)
+	}
+
+	// Panic recovery returns sanitized codes.Internal.
+	err = conn.Invoke(context.Background(), "/test.Echo/Panic", &echoReq{}, &resp)
+	if status.Code(err) != codes.Internal || strings.Contains(err.Error(), "boom") {
+		t.Fatalf("Panic expected sanitized Internal, got %v", err)
+	}
+}
+
+func TestStreamInterceptorsFailClosedAndPropagatePrincipal(t *testing.T) {
+	lis := bufconn.Listen(1024 * 1024)
+	verifier := HTTPVerifierAdapter(staticHTTPVerifier{
+		token: "ok-token",
+		p:     contract.Principal{Subject: "bob", Perms: map[string]struct{}{"stream:read": {}}},
+	})
+	streamDesc := &grpc.ServiceDesc{
+		ServiceName: "test.Stream",
+		HandlerType: (*any)(nil),
+		Streams: []grpc.StreamDesc{
+			{
+				StreamName:    "Unset",
+				ServerStreams: true,
+				Handler: func(_ any, ss grpc.ServerStream) error {
+					return ss.SendMsg(&echoResp{Msg: "should not run"})
+				},
+			},
+			{
+				StreamName:    "Authed",
+				ServerStreams: true,
+				Handler: func(_ any, ss grpc.ServerStream) error {
+					p, _ := contract.PrincipalFromContext(ss.Context())
+					return ss.SendMsg(&echoResp{Msg: "ok", Subject: p.Subject})
+				},
+			},
+		},
+	}
+
+	tr, err := New(
+		WithListener(lis),
+		WithVerifier(verifier),
+		WithMethodPolicy("/test.Stream/Authed", MethodPolicy{Policy: contract.PolicyRequirePerm, Perm: "stream:read"}),
+		WithServerOptions(grpc.ForceServerCodecV2(jsonCodec{})),
+		WithRegister(func(s *grpc.Server) { s.RegisterService(streamDesc, struct{}{}) }),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	h, err := host.New(host.WithTransports(tr), host.WithShutdownTimeout(2*time.Second))
+	if err != nil {
+		t.Fatalf("host.New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("host.Run: %v", err)
+		}
+	}()
+	time.Sleep(40 * time.Millisecond)
+
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.ForceCodecV2(jsonCodec{})),
+	)
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	// Unset streaming RPC fails closed with PermissionDenied.
+	stUnset, err := conn.NewStream(context.Background(), &grpc.StreamDesc{ServerStreams: true}, "/test.Stream/Unset")
+	if err != nil {
+		t.Fatalf("NewStream Unset: %v", err)
+	}
+	var resp echoResp
+	if err := stUnset.RecvMsg(&resp); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("stream Unset expected PermissionDenied, got %v", err)
+	}
+
+	// Authed streaming RPC without token -> Unauthenticated.
+	stNoAuth, err := conn.NewStream(context.Background(), &grpc.StreamDesc{ServerStreams: true}, "/test.Stream/Authed")
+	if err != nil {
+		t.Fatalf("NewStream Authed no-auth: %v", err)
+	}
+	if err := stNoAuth.RecvMsg(&resp); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("stream Authed without token expected Unauthenticated, got %v", err)
+	}
+
+	// Authed streaming RPC with valid token & perm -> receives Principal.Subject.
+	authCtx := metadata.NewOutgoingContext(context.Background(), metadata.Pairs("authorization", "Bearer ok-token"))
+	stOK, err := conn.NewStream(authCtx, &grpc.StreamDesc{ServerStreams: true}, "/test.Stream/Authed")
+	if err != nil {
+		t.Fatalf("NewStream Authed ok: %v", err)
+	}
+	if err := stOK.RecvMsg(&resp); err != nil {
+		t.Fatalf("stream Authed RecvMsg: %v", err)
+	}
+	if resp.Subject != "bob" {
+		t.Fatalf("expected subject bob from wrapped stream ctx, got %q", resp.Subject)
+	}
+}

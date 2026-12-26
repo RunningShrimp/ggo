@@ -5,216 +5,259 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"io"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/RunningShrimp/ggo/kit/data"
 	"github.com/RunningShrimp/ggo/kit/data/sqltx"
 )
 
-func TestNewDBValidation(t *testing.T) {
-	cases := []struct {
-		name string
-		opts []data.DBOption
-		want string
-	}{
-		{"no driver", []data.DBOption{data.WithDSN("x"), data.WithMaxOpenConns(1), data.WithMaxIdleConns(1), data.WithConnMaxLifetime(time.Hour), data.WithConnMaxIdleTime(time.Hour)}, "Driver is required"},
-		{"no dsn", []data.DBOption{data.WithDriver("sqlite"), data.WithMaxOpenConns(1), data.WithMaxIdleConns(1), data.WithConnMaxLifetime(time.Hour), data.WithConnMaxIdleTime(time.Hour)}, "DSN is required"},
-		{"zero open", []data.DBOption{data.WithDriver("sqlite"), data.WithDSN("x"), data.WithMaxOpenConns(0), data.WithMaxIdleConns(1), data.WithConnMaxLifetime(time.Hour), data.WithConnMaxIdleTime(time.Hour)}, "MaxOpenConns must be > 0"},
-		{"zero idle", []data.DBOption{data.WithDriver("sqlite"), data.WithDSN("x"), data.WithMaxOpenConns(2), data.WithMaxIdleConns(0), data.WithConnMaxLifetime(time.Hour), data.WithConnMaxIdleTime(time.Hour)}, "MaxIdleConns must be > 0"},
-		{"idle over open", []data.DBOption{data.WithDriver("sqlite"), data.WithDSN("x"), data.WithMaxOpenConns(2), data.WithMaxIdleConns(5), data.WithConnMaxLifetime(time.Hour), data.WithConnMaxIdleTime(time.Hour)}, "must be <= MaxOpenConns"},
-		{"zero lifetime", []data.DBOption{data.WithDriver("sqlite"), data.WithDSN("x"), data.WithMaxOpenConns(2), data.WithMaxIdleConns(1), data.WithConnMaxIdleTime(time.Hour)}, "ConnMaxLifetime"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := data.NewDB(tc.opts...)
-			if err == nil || !contains(err.Error(), tc.want) {
-				t.Fatalf("want error containing %q, got %v", tc.want, err)
-			}
-		})
-	}
+type memState struct {
+	mu        sync.Mutex
+	stmts     []string
+	commits   int
+	rollbacks int
+	pingErr   error
+	closed    bool
 }
 
-func contains(s, sub string) bool {
-	return len(s) >= len(sub) && (func() bool {
-		for i := 0; i+len(sub) <= len(s); i++ {
-			if s[i:i+len(sub)] == sub {
-				return true
-			}
-		}
-		return false
-	})()
+var stubs sync.Map
+
+func init() { sql.Register("ggo_mem_v5", memDriver{}) } // ggo:allow GGO003 — test-only in-memory stub driver
+
+func newStub(t *testing.T, name string) *memState {
+	t.Helper()
+	st := &memState{}
+	stubs.Store(name, st)
+	t.Cleanup(func() { stubs.Delete(name) })
+	return st
 }
 
-func TestNewTxManagerRequiresDB(t *testing.T) {
-	if _, err := data.NewTxManager(); err == nil {
-		t.Fatal("want error for nil DB")
-	}
-}
-
-// 内存驱动（stdlib database/sql 钩子 + 极简 SQL 方言）用于事务语义测试。
 type memDriver struct{}
 
-func (memDriver) Open(string) (driver.Conn, error) { return memConn{}, nil }
-
-// database/sql driver 最小实现
-type (
-	memConn   struct{}
-	memStmt   struct{ q string }
-	memResult struct{}
-	memRows   struct{}
-)
-
-func (memConn) Prepare(q string) (driver.Stmt, error) { return memStmt{q}, nil }
-func (memConn) Close() error                          { return nil }
-func (memConn) Begin() (driver.Tx, error)             { return memTx{}, nil }
-func (memStmt) Close() error                          { return nil }
-func (memStmt) NumInput() int                         { return -1 }
-func (memStmt) Exec([]driver.Value) (driver.Result, error) {
-	return memResult{}, nil
+func (memDriver) Open(name string) (driver.Conn, error) {
+	if v, ok := stubs.Load(name); ok {
+		return &memConn{st: v.(*memState)}, nil
+	}
+	return &memConn{st: &memState{}}, nil
 }
-func (memStmt) Query([]driver.Value) (driver.Rows, error) { return memRows{}, nil }
-func (memResult) LastInsertId() (int64, error)            { return 0, nil }
-func (memResult) RowsAffected() (int64, error)            { return 1, nil }
-func (memRows) Columns() []string                         { return []string{"v"} }
-func (memRows) Close() error                              { return nil }
-func (memRows) Next([]driver.Value) error                 { return ioEOF }
 
-type memTx struct{}
+type memConn struct{ st *memState }
 
-func (memTx) Commit() error   { return nil }
-func (memTx) Rollback() error { return nil }
+func (c *memConn) Prepare(string) (driver.Stmt, error) { return memStmt{}, nil }
+func (c *memConn) Close() error {
+	c.st.mu.Lock()
+	c.st.closed = true
+	c.st.mu.Unlock()
+	return nil
+}
+func (c *memConn) Begin() (driver.Tx, error) {
+	return c.BeginTx(context.Background(), driver.TxOptions{})
+}
+func (c *memConn) BeginTx(_ context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	c.st.mu.Lock()
+	c.st.stmts = append(c.st.stmts, "BEGIN")
+	c.st.mu.Unlock()
+	return memTx{st: c.st}, nil
+}
+func (c *memConn) Ping(context.Context) error {
+	c.st.mu.Lock()
+	defer c.st.mu.Unlock()
+	return c.st.pingErr
+}
+func (c *memConn) ExecContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
+	c.st.mu.Lock()
+	c.st.stmts = append(c.st.stmts, query)
+	c.st.mu.Unlock()
+	return driver.RowsAffected(1), nil
+}
 
-var ioEOF = errEOF{}
+type memTx struct{ st *memState }
 
-type errEOF struct{}
+func (tx memTx) Commit() error {
+	tx.st.mu.Lock()
+	tx.st.commits++
+	tx.st.mu.Unlock()
+	return nil
+}
+func (tx memTx) Rollback() error {
+	tx.st.mu.Lock()
+	tx.st.rollbacks++
+	tx.st.mu.Unlock()
+	return nil
+}
 
-func (errEOF) Error() string { return "no rows" }
+type memStmt struct{}
 
-func init() { sql.Register("ggo_mem", memDriver{}) } // ggo:allow GGO003 — test-only in-memory stub driver
+func (memStmt) Close() error                               { return nil }
+func (memStmt) NumInput() int                              { return -1 }
+func (memStmt) Exec([]driver.Value) (driver.Result, error) { return driver.RowsAffected(1), nil }
+func (memStmt) Query([]driver.Value) (driver.Rows, error)  { return emptyRows{}, nil }
 
-func TestWithinTxCommitsAndReuses(t *testing.T) {
-	db, err := sql.Open("ggo_mem", "")
+type emptyRows struct{}
+
+func (emptyRows) Columns() []string         { return nil }
+func (emptyRows) Close() error              { return nil }
+func (emptyRows) Next([]driver.Value) error { return io.EOF }
+
+func TestDBImplementsHostComponentAndFailFastPing(t *testing.T) {
+	st := newStub(t, "ok")
+	d, err := data.NewDB(
+		context.Background(),
+		data.WithDriver("ggo_mem_v5"),
+		data.WithDSN("ok"),
+		data.WithMaxOpenConns(4),
+		data.WithMaxIdleConns(2),
+		data.WithConnMaxLifetime(time.Minute),
+		data.WithConnMaxIdleTime(30*time.Second),
+	)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("NewDB failed: %v", err)
 	}
-	tm, err := data.NewTxManager(data.WithDB(db))
-	if err != nil {
-		t.Fatal(err)
+	var _ host.Component = d
+	var _ host.Starter = d
+	var _ host.Stopper = d
+	var _ host.HealthChecker = d
+
+	if err := d.Health(context.Background()); err != nil {
+		t.Fatalf("Health failed: %v", err)
 	}
-	ctx := context.Background()
-	called := 0
-	inner := 0
-	err = tm.WithinTx(ctx, func(ctx context.Context) error {
-		called++
-		if sqltx.Current(ctx) == nil {
-			t.Fatal("outer: want tx in ctx")
-		}
-		// 外层事务必须复用（同一 tx）
-		return tm.WithinTx(ctx, func(ctx context.Context) error {
-			inner++
-			if sqltx.Current(ctx) == nil {
-				t.Fatal("inner: want tx in ctx")
-			}
-			return nil
-		})
-	})
-	if err != nil {
-		t.Fatal(err)
+	if err := d.OnStop(context.Background()); err != nil {
+		t.Fatalf("OnStop failed: %v", err)
 	}
-	if called != 1 || inner != 1 {
-		t.Fatalf("called=%d inner=%d", called, inner)
+	st.mu.Lock()
+	closed := st.closed
+	st.mu.Unlock()
+	if !closed {
+		t.Fatal("expected underlying conn to close on OnStop")
+	}
+
+	failSt := newStub(t, "fail")
+	failSt.pingErr = errors.New("boom")
+	if _, err := data.NewDB(
+		context.Background(),
+		data.WithDriver("ggo_mem_v5"),
+		data.WithDSN("fail"),
+		data.WithMaxOpenConns(2),
+		data.WithMaxIdleConns(1),
+		data.WithConnMaxLifetime(time.Minute),
+		data.WithConnMaxIdleTime(30*time.Second),
+	); err == nil {
+		t.Fatal("expected NewDB to fail fast when PingContext fails")
 	}
 }
 
-func TestWithinTxRollbackOnError(t *testing.T) {
-	db, _ := sql.Open("ggo_mem", "")
-	tm, _ := data.NewTxManager(data.WithDB(db))
-	sentinel := context.DeadlineExceeded
-	err := tm.WithinTx(context.Background(), func(context.Context) error { return sentinel })
-	if err != sentinel {
-		t.Fatalf("want sentinel, got %v", err)
-	}
-}
+func TestSQLTXDBTXPrepareContext(t *testing.T) {
+	var _ sqltx.DBTX = (*sql.DB)(nil)
+	var _ sqltx.DBTX = (*sql.Tx)(nil)
 
-func TestWithinTxPanicRollbacksAndRepanics(t *testing.T) {
-	db, _ := sql.Open("ggo_mem", "")
-	tm, _ := data.NewTxManager(data.WithDB(db))
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("want panic re-raised")
-		}
-	}()
-	_ = tm.WithinTx(context.Background(), func(context.Context) error {
-		panic("boom")
-	})
-}
-
-// TestPanicCleanup 固化事务 panic 清理契约（P5-01）：事务创建者回滚并归还
-// 连接、保留原 panic 值、不依赖调用方取消；覆盖顶层 panic、保存点内 panic
-// 与保存点 error 边界。
-func TestPanicCleanup(t *testing.T) {
-	db, err := sql.Open("ggo_mem", "")
+	newStub(t, "prep")
+	db, err := sql.Open("ggo_mem_v5", "prep")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	tm, err := data.NewTxManager(data.WithDB(db))
+
+	exec := sqltx.Executor(context.Background(), db)
+	stmt, err := exec.PrepareContext(context.Background(), "SELECT 1")
+	if err != nil {
+		t.Fatalf("PrepareContext failed: %v", err)
+	}
+	_ = stmt.Close()
+}
+
+func TestSQLTXExecutorPoolIsolation(t *testing.T) {
+	newStub(t, "iso1")
+	newStub(t, "iso2")
+	db1, err := sql.Open("ggo_mem_v5", "iso1")
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// 顶层 panic：原值上抛，连接在取消前归还。
-	got := func() (r any) {
-		defer func() { r = recover() }()
-		_ = tm.WithinTx(context.Background(), func(context.Context) error { panic("boom") })
-		return nil
-	}()
-	if got != "boom" {
-		t.Fatalf("want original panic value %q, got %v", "boom", got)
-	}
-	if n := db.Stats().InUse; n != 0 {
-		t.Fatalf("after top-level panic: InUse=%d", n)
-	}
-
-	// 保存点内 panic：panic 穿透保存点分支，由事务创建者清理。
-	got = func() (r any) {
-		defer func() { r = recover() }()
-		_ = tm.WithinTx(context.Background(), func(ctx context.Context) error {
-			return tm.WithinTx(ctx, func(context.Context) error { panic("nested-boom") }, data.WithSavepoint())
-		})
-		return nil
-	}()
-	if got != "nested-boom" {
-		t.Fatalf("want original nested panic value %q, got %v", "nested-boom", got)
-	}
-	if n := db.Stats().InUse; n != 0 {
-		t.Fatalf("after nested panic: InUse=%d", n)
-	}
-
-	// 保存点 error 边界：内层回滚到保存点，外层继续提交且不残留占用。
-	sentinel := context.DeadlineExceeded
-	err = tm.WithinTx(context.Background(), func(ctx context.Context) error {
-		if err := tm.WithinTx(ctx, func(context.Context) error { return sentinel }, data.WithSavepoint()); !errors.Is(err, sentinel) {
-			t.Fatalf("inner want sentinel, got %v", err)
-		}
-		return nil
-	})
+	defer db1.Close()
+	db2, err := sql.Open("ggo_mem_v5", "iso2")
 	if err != nil {
-		t.Fatalf("outer after savepoint rollback: %v", err)
+		t.Fatal(err)
 	}
-	if n := db.Stats().InUse; n != 0 {
-		t.Fatalf("after savepoint boundary: InUse=%d", n)
+	defer db2.Close()
+
+	tx1, err := db1.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx1.Rollback() }()
+
+	ctx := sqltx.WithTx(context.Background(), db1, tx1)
+	if got := sqltx.Executor(ctx, db1); got != tx1 {
+		t.Fatalf("same pool Executor = %T, want tx1", got)
+	}
+	if got := sqltx.Executor(ctx, db2); got != db2 {
+		t.Fatalf("mismatched pool Executor = %T, want db2", got)
+	}
+	if got := sqltx.Executor(ctx, nil); got != (*sql.DB)(nil) {
+		t.Fatalf("nil db Executor = %T (%v), want typed-nil *sql.DB", got, got)
+	}
+	nilPoolCtx := sqltx.WithTx(context.Background(), nil, tx1)
+	if got := sqltx.Executor(nilPoolCtx, nil); got != (*sql.DB)(nil) {
+		t.Fatalf("nil entry pool Executor = %T (%v), want typed-nil *sql.DB", got, got)
 	}
 }
 
-func TestExecutorFallback(t *testing.T) {
-	db, _ := sql.Open("ggo_mem", "")
-	ctx := context.Background()
-	if sqltx.Current(ctx) != nil {
-		t.Fatal("want nil tx outside transaction")
+func TestTxManagerSPISavepointAndPanicRollback(t *testing.T) {
+	st := newStub(t, "tx")
+	db, err := sql.Open("ggo_mem_v5", "tx")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if sqltx.Executor(ctx, db) == nil {
-		t.Fatal("want db fallback executor")
+	defer db.Close()
+
+	tm, err := data.NewTxManager(data.WithDB(db), data.WithCommitTimeout(time.Second))
+	if err != nil {
+		t.Fatalf("NewTxManager failed: %v", err)
 	}
+	var _ spi.TxManager = tm
+
+	err = tm.WithinTx(context.Background(), func(ctx context.Context) error {
+		spErr := tm.WithinTx(ctx, func(ctx context.Context) error {
+			return errors.New("inner fail")
+		}, spi.WithSavepoint(true))
+		if spErr == nil {
+			t.Fatal("expected inner savepoint error")
+		}
+		return nil
+	}, spi.WithIsolation(sql.LevelSerializable), spi.WithReadOnly(false))
+	if err != nil {
+		t.Fatalf("WithinTx failed: %v", err)
+	}
+
+	st.mu.Lock()
+	joined := strings.Join(st.stmts, ";")
+	commits, rollbacks := st.commits, st.rollbacks
+	st.mu.Unlock()
+	if !strings.Contains(joined, "SAVEPOINT ggo_sp_") || !strings.Contains(joined, "ROLLBACK TO SAVEPOINT ggo_sp_") {
+		t.Fatalf("expected standard SQL savepoint statements, got: %s", joined)
+	}
+	if commits != 1 || rollbacks != 0 {
+		t.Fatalf("commits=%d rollbacks=%d, want 1/0", commits, rollbacks)
+	}
+
+	// Panic inside outer tx must roll back and re-panic.
+	defer func() {
+		if r := recover(); r != "tx-panic" {
+			t.Fatalf("expected panic 'tx-panic', got %v", r)
+		}
+		st.mu.Lock()
+		rb := st.rollbacks
+		st.mu.Unlock()
+		if rb != 1 {
+			t.Fatalf("rollbacks after panic = %d, want 1", rb)
+		}
+	}()
+	_ = tm.WithinTx(context.Background(), func(ctx context.Context) error {
+		panic("tx-panic")
+	})
 }

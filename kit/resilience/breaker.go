@@ -1,172 +1,191 @@
 package resilience
 
 import (
-	"fmt"
+	"context"
+	"errors"
 	"sync"
 	"time"
 )
 
-// breakerState 是三态熔断器的状态（docs/design/02 §3.2）：
-//
-//	Closed ──连续失败 >= 阈值──▶ Open ──冷却到期──▶ Half-Open
-//	  ▲                                          │
-//	  └────探测成功 >= N──────────────────────────┘
-//	                                    探测失败 ──▶ Open
-type breakerState uint8
+var ErrCircuitOpen = errors.New("resilience: circuit breaker is open")
+
+type bState uint8
 
 const (
-	breakerClosed breakerState = iota
-	breakerOpen
-	breakerHalfOpen
+	sClosed bState = iota
+	sOpen
+	sHalfOpen
 )
 
-// String 返回状态可读名（日志与指标用）。
-func (s breakerState) String() string {
-	switch s {
-	case breakerClosed:
-		return "closed"
-	case breakerOpen:
+func (s bState) String() string {
+	if s == sOpen {
 		return "open"
-	case breakerHalfOpen:
+	}
+	if s == sHalfOpen {
 		return "half_open"
-	default:
-		return "unknown"
+	}
+	return "closed"
+}
+
+type BreakerOption func(*CircuitBreaker) error
+
+func bopt(ok bool, msg string, fn func(*CircuitBreaker)) BreakerOption {
+	return func(b *CircuitBreaker) error {
+		if !ok {
+			return errors.New(msg)
+		}
+		fn(b)
+		return nil
 	}
 }
-
-// BreakerConfig 是熔断器构造配置。
-type BreakerConfig struct {
-	// Name 用于日志与诊断（可选）。
-	Name string
-	// FailureThreshold 是 Closed 态连续失败达到该值即进入 Open。
-	FailureThreshold int
-	// OpenTimeout 是 Open 态冷却时长；到期后下一次请求进入 Half-Open。
-	OpenTimeout time.Duration
-	// ProbeLimit 是 Half-Open 态同时放行的最大探测请求数。
-	ProbeLimit int
-	// ProbeSuccesses 是 Half-Open 态探测成功达到该值回到 Closed（缺省 1）。
-	ProbeSuccesses int
-	// IsFailure 判断 Execute 的错误是否计为失败；nil 表示所有非 nil 错误均计失败。
-	IsFailure func(error) bool
+func WithBreakerName(v string) BreakerOption {
+	return bopt(true, "", func(b *CircuitBreaker) { b.name = v })
+}
+func WithFailureThreshold(n int) BreakerOption {
+	return bopt(n >= 1, "resilience: failThreshold < 1", func(b *CircuitBreaker) { b.failThreshold = n })
+}
+func WithWindowSize(n int) BreakerOption {
+	return bopt(n >= 1, "resilience: windowSize < 1", func(b *CircuitBreaker) { b.windowSize = n })
+}
+func WithMinRequests(n int) BreakerOption {
+	return bopt(n >= 1, "resilience: minRequests < 1", func(b *CircuitBreaker) { b.minRequests = n })
+}
+func WithProbeLimit(n int) BreakerOption {
+	return bopt(n >= 1, "resilience: probeLimit < 1", func(b *CircuitBreaker) { b.probeLimit = n })
+}
+func WithProbeSuccesses(n int) BreakerOption {
+	return bopt(n >= 1, "resilience: probeSuccesses < 1", func(b *CircuitBreaker) { b.probeOKNeed = n })
+}
+func WithFailureRate(r float64) BreakerOption {
+	return bopt(r > 0 && r <= 1, "resilience: failRate invalid", func(b *CircuitBreaker) { b.failRate = r })
+}
+func WithOpenTimeout(d time.Duration) BreakerOption {
+	return bopt(d > 0, "resilience: openTimeout <= 0", func(b *CircuitBreaker) { b.openTimeout = d })
+}
+func WithIsFailure(fn func(error) bool) BreakerOption {
+	return bopt(true, "", func(b *CircuitBreaker) { b.isFailure = fn })
+}
+func WithOnStateChange(fn func(name, from, to string)) BreakerOption {
+	return bopt(true, "", func(b *CircuitBreaker) { b.onChange = fn })
 }
 
-// CircuitBreaker 是三态熔断器，用于保护对外 HTTP / RPC / 非关键缓存调用。
-// 零值不可用；必须经 NewCircuitBreaker 构造。
 type CircuitBreaker struct {
-	cfg BreakerConfig
-
-	mu          sync.Mutex
-	state       breakerState
-	consecFails int // Closed 态连续失败计数
-	probes      int // Half-Open 放行中的探测数
-	probeOK     int // Half-Open 累计探测成功
-	openedAt    time.Time
+	name                                     string
+	failThreshold, windowSize, minRequests   int
+	failRate                                 float64
+	openTimeout                              time.Duration
+	probeLimit, probeOKNeed                  int
+	isFailure                                func(error) bool
+	onChange                                 func(string, string, string)
+	mu                                       sync.Mutex
+	state                                    bState
+	gen                                      uint64
+	consec, probes, probeOK, pos, cnt, fails int
+	openedAt                                 time.Time
+	ring                                     []bool
 }
 
-// NewCircuitBreaker 构造期校验：阈值/冷却/探测上限必须为正。
 func NewCircuitBreaker(opts ...BreakerOption) (*CircuitBreaker, error) {
-	var cfg BreakerConfig
+	b := &CircuitBreaker{failThreshold: 5, openTimeout: 10 * time.Second, probeLimit: 1, probeOKNeed: 1}
 	for _, o := range opts {
-		o(&cfg)
+		if o == nil {
+			return nil, errors.New("resilience: nil option")
+		}
+		if err := o(b); err != nil {
+			return nil, err
+		}
 	}
-	if cfg.FailureThreshold < 1 {
-		return nil, fmt.Errorf("resilience: breaker %q FailureThreshold must be >= 1, got %d", cfg.Name, cfg.FailureThreshold)
+	if b.windowSize > 0 {
+		b.ring = make([]bool, b.windowSize)
 	}
-	if cfg.OpenTimeout <= 0 {
-		return nil, fmt.Errorf("resilience: breaker %q OpenTimeout must be > 0, got %s", cfg.Name, cfg.OpenTimeout)
-	}
-	if cfg.ProbeLimit < 1 {
-		return nil, fmt.Errorf("resilience: breaker %q ProbeLimit must be >= 1, got %d", cfg.Name, cfg.ProbeLimit)
-	}
-	if cfg.ProbeSuccesses <= 0 {
-		cfg.ProbeSuccesses = 1
-	}
-	return &CircuitBreaker{cfg: cfg, state: breakerClosed}, nil
+	return b, nil
 }
 
-// State 返回当前状态（诊断/指标用）。
 func (b *CircuitBreaker) State() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.state.String()
 }
 
-// Execute 在熔断保护下执行 fn：
-//   - Closed：放行；连续失败达阈值转 Open；
-//   - Open：未到冷却期立即返回 ErrCircuitOpen；到期则转为 Half-Open 并放行本次探测；
-//   - Half-Open：在 ProbeLimit 内放行探测；成功累计达 ProbeSuccesses 回 Closed，
-//     任一探测失败立即回 Open。
-func (b *CircuitBreaker) Execute(fn func() error) error {
+func (b *CircuitBreaker) Execute(ctx context.Context, fn func(context.Context) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	b.mu.Lock()
-	now := time.Now()
-	switch b.state {
-	case breakerOpen:
-		if now.Sub(b.openedAt) < b.cfg.OpenTimeout {
+	var from, to string
+	if b.state == sOpen {
+		if time.Since(b.openedAt) < b.openTimeout {
 			b.mu.Unlock()
 			return ErrCircuitOpen
 		}
-		b.state = breakerHalfOpen
-		b.probes = 0
-		b.probeOK = 0
-		fallthrough
-	case breakerHalfOpen:
-		if b.probes >= b.cfg.ProbeLimit {
+		from, to = b.shiftLocked(sHalfOpen)
+	}
+	probe := b.state == sHalfOpen
+	if probe {
+		if b.probes >= b.probeLimit {
 			b.mu.Unlock()
 			return ErrCircuitOpen
 		}
 		b.probes++
-		b.mu.Unlock()
-
-		err := fn()
-
-		b.mu.Lock()
-		b.probes--
-		if err != nil && b.isFailure(err) {
-			// 任一探测失败：立即回 Open，重新计时。
-			b.tripOpen(now)
-		} else {
-			b.probeOK++
-			if b.probeOK >= b.cfg.ProbeSuccesses {
-				b.state = breakerClosed
-				b.consecFails = 0
-			}
-		}
-		b.mu.Unlock()
-		return err
-	default: // Closed
-		b.mu.Unlock()
 	}
-
-	err := fn()
-
-	b.mu.Lock()
-	if err != nil && b.isFailure(err) {
-		b.consecFails++
-		if b.consecFails >= b.cfg.FailureThreshold {
-			b.tripOpen(time.Now())
-		}
-	} else {
-		b.consecFails = 0
-	}
+	gen := b.gen
 	b.mu.Unlock()
+	if from != "" && b.onChange != nil {
+		b.onChange(b.name, from, to)
+	}
+	failed := true
+	defer func() {
+		if f, t := b.record(gen, probe, failed); f != "" && b.onChange != nil {
+			b.onChange(b.name, f, t)
+		}
+	}()
+	err := fn(ctx)
+	failed = err != nil && (b.isFailure == nil || b.isFailure(err))
 	return err
 }
 
-// tripOpen 转入 Open（调用方须已持锁）。
-func (b *CircuitBreaker) tripOpen(now time.Time) {
-	b.state = breakerOpen
-	b.openedAt = now
-	b.consecFails = 0
-	b.probes = 0
-	b.probeOK = 0
+func (b *CircuitBreaker) record(gen uint64, probe, failed bool) (string, string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if probe {
+		b.probes--
+	}
+	if gen != b.gen {
+		return "", ""
+	}
+	if len(b.ring) > 0 {
+		if b.cnt == len(b.ring) && b.ring[b.pos] {
+			b.fails--
+		} else if b.cnt < len(b.ring) {
+			b.cnt++
+		}
+		b.ring[b.pos], b.pos = failed, (b.pos+1)%len(b.ring)
+		if failed {
+			b.fails++
+		}
+	}
+	if failed {
+		b.consec++
+		rateTrip := len(b.ring) > 0 && b.failRate > 0 && b.cnt >= b.minRequests && float64(b.fails)/float64(b.cnt) >= b.failRate
+		if probe || b.consec >= b.failThreshold || rateTrip {
+			return b.shiftLocked(sOpen)
+		}
+		return "", ""
+	}
+	b.consec = 0
+	if probe {
+		if b.probeOK++; b.probeOK >= b.probeOKNeed {
+			return b.shiftLocked(sClosed)
+		}
+	}
+	return "", ""
 }
 
-func (b *CircuitBreaker) isFailure(err error) bool {
-	if err == nil {
-		return false
+func (b *CircuitBreaker) shiftLocked(next bState) (string, string) {
+	prev := b.state
+	b.state, b.gen, b.consec, b.probeOK, b.cnt, b.fails, b.pos = next, b.gen+1, 0, 0, 0, 0, 0
+	if next == sOpen {
+		b.openedAt = time.Now()
 	}
-	if b.cfg.IsFailure == nil {
-		return true
-	}
-	return b.cfg.IsFailure(err)
+	return prev.String(), next.String()
 }

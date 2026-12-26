@@ -3,21 +3,53 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
 
-	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/testkit"
 )
 
 func newOrderApp(t *testing.T) *testkit.TestApp {
 	t.Helper()
 	repo := NewOrderRepo()
-	return testkit.NewApp(t, NewOrderModule(NewOrderService(repo)))
+	return testkit.NewApp(t, NewOrderModule(NewOrderService(repo)).Routes)
 }
 
-// --- 权限边界（GGO001：每个端点都有显式 auth policy） ---
+// --- 权限边界（GGO004：每个端点都有显式 auth policy） ---
+
+func TestOrderTenantBoundary(t *testing.T) {
+	for _, role := range []string{"owner", "admin"} {
+		t.Run(role, func(t *testing.T) {
+			ta := newOrderApp(t)
+			ta.Post("/v1/orders").Header(testkit.TestTenantHeader, "A").AsUser("alice", "order:create").
+				JSON(CreateOrderReq{SKU: "sku-book", Quantity: 1}).Do().AssertStatus(201)
+			user, perms := "alice", []string{"order:pay", "order:cancel"}
+			if role == "admin" {
+				user, perms = "bob", append(perms, PermAdmin)
+			}
+			const path = "/v1/orders/ord-000001"
+			for _, tenant := range []string{"B", ""} {
+				var list ListOrdersResp
+				ta.Get("/v1/orders").Header(testkit.TestTenantHeader, tenant).AsUser(user, perms...).
+					Do().AssertStatus(200).Decode(&list)
+				if len(list.Items) != 0 {
+					t.Errorf("tenant %q saw orders %v", tenant, list.Items)
+				}
+				for _, req := range []*testkit.RequestBuilder{ta.Get(path), ta.Post(path + "/pay"), ta.Post(path + "/cancel")} {
+					req.Header(testkit.TestTenantHeader, tenant).AsUser(user, perms...).
+						Do().AssertStatus(403).AssertErrorCode(CodeOrderOwnership)
+				}
+			}
+			ta.Get(path).Header(testkit.TestTenantHeader, "A").AsUser(user, perms...).
+				Do().AssertStatus(200).AssertJSONPath("status", StatusPending)
+			ta.Post(path+"/pay").Header(testkit.TestTenantHeader, "A").AsUser(user, perms...).
+				Do().AssertStatus(200).AssertJSONPath("status", StatusPaid)
+		})
+	}
+}
 
 func TestCreateOrderPermissionBoundary(t *testing.T) {
 	ta := newOrderApp(t)
@@ -99,8 +131,8 @@ func TestListOrdersFilter(t *testing.T) {
 		t.Fatalf("paid filter: got %+v want exactly ord-000001", paid.Items)
 	}
 
-	// 非法过滤值 → 400（oneof 校验）。
-	ta.Get("/v1/orders?status=bogus").AsUser("alice").Do().AssertStatus(400)
+	// 非法过滤值 → 422（oneof 校验）。
+	ta.Get("/v1/orders?status=bogus").AsUser("alice").Do().AssertStatus(422)
 
 	// 默认 all：3 单。
 	var all ListOrdersResp
@@ -115,10 +147,10 @@ func TestCreateOrderValidation(t *testing.T) {
 	ta := newOrderApp(t)
 	// quantity=0 违反 required（JSON required = 零值裁决）。
 	ta.Post("/v1/orders").AsUser("alice", "order:create").
-		JSON(map[string]any{"sku": "sku-pen", "quantity": 0}).Do().AssertStatus(400)
+		JSON(map[string]any{"sku": "sku-pen", "quantity": 0}).Do().AssertStatus(422)
 	// quantity 超上限。
 	ta.Post("/v1/orders").AsUser("alice", "order:create").
-		JSON(map[string]any{"sku": "sku-pen", "quantity": 1001}).Do().AssertStatus(400)
+		JSON(map[string]any{"sku": "sku-pen", "quantity": 1001}).Do().AssertStatus(422)
 	// 未知 SKU → 业务 400。
 	ta.Post("/v1/orders").AsUser("alice", "order:create").
 		JSON(map[string]any{"sku": "sku-ufo", "quantity": 1}).Do().
@@ -126,6 +158,24 @@ func TestCreateOrderValidation(t *testing.T) {
 }
 
 // --- 并发竞态（-race 下验证仓储锁纪律） ---
+
+func TestOrderRepoSnapshots(t *testing.T) {
+	repo := NewOrderRepo()
+	input := &Order{OwnerID: "alice", Status: StatusPending}
+	id := repo.Save(input)
+	detail, ok := repo.Get(id)
+	list := repo.List("alice", false)
+	if !ok || len(list) != 1 || !repo.UpdateStatus(id, StatusPending, StatusPaid) {
+		t.Fatal("could not save, read and pay the order")
+	}
+	if input.Status != StatusPending || detail.Status != StatusPending || list[0].Status != StatusPending {
+		t.Error("payment changed the input or a previously returned snapshot")
+	}
+	input.Status, detail.Status, list[0].Status = StatusCancelled, StatusCancelled, StatusCancelled
+	if got, _ := repo.Get(id); got.Status != StatusPaid {
+		t.Errorf("caller changed stored status to %q", got.Status)
+	}
+}
 
 func TestConcurrentCreateAndPay(t *testing.T) {
 	ta := newOrderApp(t)
@@ -137,10 +187,11 @@ func TestConcurrentCreateAndPay(t *testing.T) {
 		wg.Add(1)
 		go func(n int) {
 			defer wg.Done()
-			body := fmt.Sprintf(`{"sku":"sku-laptop","quantity":1}`)
+			body := `{"sku":"sku-laptop","quantity":1}`
 			resp := ta.Post("/v1/orders").
 				Header("X-GGo-Test-Subject", fmt.Sprintf("user-%d", n)).
 				Header("X-GGo-Test-Perms", "order:create").
+				Header("Content-Type", "application/json").
 				Raw([]byte(body)).Do()
 			resp.AssertStatus(201)
 			var out CreateOrderResp // Decode 自动解包信封 data 字段
@@ -169,7 +220,7 @@ func TestConcurrentCreateAndPay(t *testing.T) {
 func TestServiceStateTransitionUnit(t *testing.T) {
 	repo := NewOrderRepo()
 	svc := NewOrderService(repo)
-	p := core.Principal{Subject: "alice"}
+	p := contract.Principal{Subject: "alice"}
 
 	resp, err := svc.Create(p, &CreateOrderReq{SKU: "sku-pen", Quantity: 3})
 	if err != nil {
@@ -182,9 +233,10 @@ func TestServiceStateTransitionUnit(t *testing.T) {
 	if _, err := svc.Pay(p, &OrderActionReq{ID: resp.ID}); err != nil {
 		t.Fatalf("pay: %v", err)
 	}
+	var ce *contract.Error
 	if _, err := svc.Cancel(p, &OrderActionReq{ID: resp.ID}); err == nil {
 		t.Fatal("cancel after pay must fail")
-	} else if e, ok := core.AsError(err); !ok || e.Code != CodeOrderState {
+	} else if !errors.As(err, &ce) || ce.Code() != CodeOrderState {
 		t.Fatalf("want %s, got %v", CodeOrderState, err)
 	}
 

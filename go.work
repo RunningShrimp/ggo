@@ -1,0 +1,30 @@
+go 1.26.0
+
+toolchain go1.27.5
+
+use (
+	.
+	./analyzer
+	./cmd/ggo
+	./contrib/auth/oidc
+	./contrib/broker/nats
+	./contrib/config/nacos
+	./contrib/config/yaml
+	./contrib/data/pgx
+	./contrib/obs/otel
+	./contrib/obs/prom
+	./contrib/openapi
+	./contrib/registry/nacos
+	./contrib/resilience/redis
+	./contrib/transport/grpc
+	./core
+	./examples
+	./examples/interop-nacos-java
+	./kit
+	./testkit
+)
+
+// github.com/tjfoc/gmsm@v1.4.1 (transitive from nacos-sdk-go/v2) pulls the
+// pre-split google.golang.org/genproto@2019 which collides with
+// google.golang.org/genproto/googleapis/rpc inside a combined go.work graph.
+replace google.golang.org/genproto => google.golang.org/genproto v0.0.0-20261221170044-6871568f69e5

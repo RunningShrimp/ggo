@@ -1,182 +1,306 @@
+// Package resilience provides rate limiting, circuit breaking, retry, and OutboundRoundTripper.
 package resilience
 
 import (
 	"container/list"
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"hash/fnv"
+	"math"
+	"net"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/core/contract"
+	"github.com/RunningShrimp/ggo/core/spi"
 )
 
-// tokenBucket 是惰性补充的令牌桶：每次 Allow 按流逝时间补桶。
-// bucket 携带自身互斥，桶表整体另有 RWMutex 保护 map 与 LRU。
-type tokenBucket struct {
-	mu       sync.Mutex
-	tokens   float64
-	last     time.Time
-	rate     float64 // 每秒补充令牌数
-	burst    float64 // 桶容量
-	maxBurst int
+type spec struct {
+	rate  float64
+	burst int
 }
 
-func newTokenBucket(rate float64, burst int, now time.Time) *tokenBucket {
-	return &tokenBucket{tokens: float64(burst), last: now, rate: rate, burst: float64(burst), maxBurst: burst}
-}
-
-// allow 消耗一个令牌；不足则返回 false 且不透支。
-func (b *tokenBucket) allow(now time.Time) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	elapsed := now.Sub(b.last).Seconds()
-	if elapsed > 0 {
-		b.tokens += elapsed * b.rate
-		if b.tokens > b.burst {
-			b.tokens = b.burst
-		}
-		b.last = now
-	}
-	if b.tokens < 1 {
-		return false
-	}
-	b.tokens--
-	return true
-}
-
-// RateLimitConfig 描述限流配置：全局桶 + 可选按 Key 桶（租户/IP）。
-// 按 Key 限流强制使用有界 LRU 桶表，防止伪造海量 Key 导致内存 OOM。
-type RateLimitConfig struct {
-	// Global 非 nil 时启用全局令牌桶（每秒补充 Rate 个，桶容量 Burst）。
-	Global *BucketSpec
-	// KeyFunc 非 nil 时按返回的 Key 限流；返回 false 表示该请求不限流。
-	// 典型实现：按 core.Principal 租户或 r.RemoteAddr 的 IP。
-	KeyFunc func(*http.Request) (string, bool)
-	// KeyLimit 是每个 Key 的桶规格。
-	KeyLimit BucketSpec
-	// MaxKeys 限制活跃 Key 数（有界 LRU，默认 100000，超出逐出最久未用桶）。
-	MaxKeys int
-	// RetryAfter 写入 429 响应的 Retry-After 秒数（缺省 1s）。
-	RetryAfter time.Duration
-}
-
-// BucketSpec 是单个令牌桶规格：Rate 每秒补充令牌数；Burst 桶容量。
-// Burst 必须 >= 1；Rate 必须 > 0。
-type BucketSpec struct {
-	Rate  float64
-	Burst int
-}
-
-func (s BucketSpec) validate(what string) error {
-	if s.Burst < 1 {
-		return fmt.Errorf("resilience: %s burst must be >= 1, got %d", what, s.Burst)
-	}
-	if s.Rate <= 0 {
-		return fmt.Errorf("resilience: %s rate must be > 0, got %g", what, s.Rate)
+func (s spec) valid(lbl string) error {
+	if s.burst < 1 || math.IsNaN(s.rate) || math.IsInf(s.rate, 0) || s.rate <= 0 {
+		return fmt.Errorf("resilience: invalid %s limit", lbl)
 	}
 	return nil
 }
 
-const defaultRateLimitMaxKeys = 100_000
+type bucket struct {
+	key          string
+	tokens, rate float64
+	burst        float64
+	last         time.Time
+}
 
-// RateLimit 返回令牌桶限流中间件（docs/design/02 §3.1）。
-// 至少配置 Global 或 KeyFunc 之一，否则构造期报错。
-func RateLimit(cfg RateLimitConfig) (core.Middleware, error) {
-	if cfg.Global == nil && cfg.KeyFunc == nil {
-		return nil, fmt.Errorf("resilience: RateLimit needs Global bucket or KeyFunc")
+func (b *bucket) refill(now time.Time) {
+	if dt := now.Sub(b.last).Seconds(); dt > 0 {
+		b.tokens, b.last = min(b.burst, b.tokens+dt*b.rate), now
 	}
-	if cfg.Global != nil {
-		if err := cfg.Global.validate("global"); err != nil {
+}
+func (b *bucket) wait() time.Duration {
+	if b.tokens >= 1 {
+		return 0
+	}
+	return time.Duration(math.Ceil((1 - b.tokens) / b.rate * float64(time.Second)))
+}
+
+type LimiterOption func(*limiterCfg) error
+type limiterCfg struct {
+	global, key     *spec
+	maxKeys, shards int
+}
+
+func WithGlobal(rate float64, burst int) LimiterOption {
+	return func(c *limiterCfg) error {
+		s := spec{rate, burst}
+		c.global = &s
+		return s.valid("global")
+	}
+}
+func WithKeyLimit(rate float64, burst int) LimiterOption {
+	return func(c *limiterCfg) error {
+		s := spec{rate, burst}
+		c.key = &s
+		return s.valid("key")
+	}
+}
+func WithMaxKeys(n int) LimiterOption {
+	return func(c *limiterCfg) error {
+		if n < 1 {
+			return errors.New("resilience: maxKeys < 1")
+		}
+		c.maxKeys = n
+		return nil
+	}
+}
+func WithShards(n int) LimiterOption {
+	return func(c *limiterCfg) error {
+		if n < 1 {
+			return errors.New("resilience: shards < 1")
+		}
+		c.shards = n
+		return nil
+	}
+}
+
+type shard struct {
+	mu      sync.Mutex
+	maxKeys int
+	spec    spec
+	lru     *list.List
+	keys    map[string]*list.Element
+}
+
+func (s *shard) lookup(key string, now time.Time) (*list.Element, bool) {
+	if el, ok := s.keys[key]; ok {
+		b := el.Value.(*bucket)
+		b.refill(now)
+		s.lru.MoveToFront(el)
+		return el, true
+	}
+	return nil, false
+}
+
+func (s *shard) evictOrAlloc(key string, now time.Time) (*bucket, time.Duration) {
+	if len(s.keys) >= s.maxKeys {
+		var victim *list.Element
+		var minWait time.Duration
+		for el := s.lru.Back(); el != nil; el = el.Prev() {
+			tb := el.Value.(*bucket)
+			tb.refill(now)
+			if tb.tokens >= 1 {
+				victim = el
+				break
+			}
+			if w := tb.wait(); minWait == 0 || w < minWait {
+				minWait = w
+			}
+		}
+		if victim == nil {
+			return nil, minWait
+		}
+		s.lru.Remove(victim)
+		delete(s.keys, victim.Value.(*bucket).key)
+	}
+	b := &bucket{key: key, tokens: float64(s.spec.burst), rate: s.spec.rate, burst: float64(s.spec.burst), last: now}
+	s.keys[key] = s.lru.PushFront(b)
+	return b, 0
+}
+
+type localLimiter struct {
+	gmu    sync.Mutex
+	global *bucket
+	shards []shard
+}
+
+func NewLocalLimiter(opts ...LimiterOption) (spi.Limiter, error) {
+	c := limiterCfg{maxKeys: 100_000, shards: 16}
+	for _, o := range opts {
+		if o == nil {
+			return nil, errors.New("resilience: nil option")
+		}
+		if err := o(&c); err != nil {
 			return nil, err
 		}
 	}
-	if cfg.KeyFunc != nil {
-		if err := cfg.KeyLimit.validate("key"); err != nil {
-			return nil, err
+	if c.global == nil && c.key == nil {
+		return nil, errors.New("resilience: limiter requires global or key limit")
+	}
+	l, now := &localLimiter{}, time.Now()
+	if c.global != nil {
+		l.global = &bucket{tokens: float64(c.global.burst), rate: c.global.rate, burst: float64(c.global.burst), last: now}
+	}
+	if c.key != nil {
+		per := max(1, (c.maxKeys+c.shards-1)/c.shards)
+		l.shards = make([]shard, c.shards)
+		for i := range l.shards {
+			l.shards[i] = shard{maxKeys: per, spec: *c.key, lru: list.New(), keys: map[string]*list.Element{}}
 		}
 	}
-	if cfg.MaxKeys <= 0 {
-		cfg.MaxKeys = defaultRateLimitMaxKeys
-	}
-	if cfg.RetryAfter <= 0 {
-		cfg.RetryAfter = time.Second
-	}
+	return l, nil
+}
 
-	rl := &rateLimiter{
-		cfg:  cfg,
-		lru:  list.New(),
-		keys: make(map[string]*list.Element, 1024),
+func (l *localLimiter) shardFor(key string) *shard {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(key))
+	return &l.shards[h.Sum64()%uint64(len(l.shards))]
+}
+
+// Allow enforces strict lock order (shard.mu -> gmu) with zero speculative burn.
+func (l *localLimiter) Allow(_ context.Context, key string) (bool, time.Duration, error) {
+	now, useKey := time.Now(), len(l.shards) > 0 && key != ""
+	var s *shard
+	var kb *bucket
+	if useKey {
+		s = l.shardFor(key)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if el, ok := s.lookup(key, now); ok {
+			kb = el.Value.(*bucket)
+			if kb.tokens < 1 {
+				return false, kb.wait(), nil
+			}
+		}
 	}
-	if cfg.Global != nil {
-		rl.global = newTokenBucket(cfg.Global.Rate, cfg.Global.Burst, time.Now())
+	if l.global != nil {
+		l.gmu.Lock()
+		defer l.gmu.Unlock()
+		l.global.refill(now)
+		if l.global.tokens < 1 {
+			return false, l.global.wait(), nil
+		}
+	}
+	if useKey && kb == nil {
+		var w time.Duration
+		if kb, w = s.evictOrAlloc(key, now); kb == nil {
+			return false, w, nil
+		}
+	}
+	if l.global != nil {
+		l.global.tokens--
+	}
+	if kb != nil {
+		kb.tokens--
+	}
+	return true, 0, nil
+}
+
+func ClientIP(r *http.Request, trusted []*net.IPNet) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	peer := net.ParseIP(strings.TrimSpace(host))
+	if peer == nil {
+		return strings.TrimSpace(host)
+	}
+	if !inCIDRs(peer, trusted) {
+		return peer.String()
+	}
+	vals := r.Header.Values("X-Forwarded-For")
+	for vi := len(vals) - 1; vi >= 0; vi-- {
+		parts := strings.Split(vals[vi], ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			s := strings.TrimSpace(parts[i])
+			ip := net.ParseIP(s)
+			if ip == nil {
+				return peer.String() // Fail closed on malformed hop.
+			}
+			if !inCIDRs(ip, trusted) {
+				return ip.String()
+			}
+		}
+	}
+	return peer.String()
+}
+
+func inCIDRs(ip net.IP, nets []*net.IPNet) bool {
+	for _, n := range nets {
+		if n != nil && n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func write429(w http.ResponseWriter, retry time.Duration, msg string) {
+	ce := contract.NewError(contract.KindRateLimited, "RATE_LIMITED", msg)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retry.Seconds())))))
+	w.WriteHeader(http.StatusTooManyRequests)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": ce.Code(), "message": ce.Message()}})
+}
+
+func RateLimit(lim spi.Limiter, keyFn func(*http.Request) (string, bool)) (func(http.Handler) http.Handler, error) {
+	if contract.IsNil(lim) {
+		return nil, errors.New("resilience: nil limiter")
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !rl.allow(r, time.Now()) {
-				w.Header().Set("Retry-After", fmt.Sprintf("%d", int(cfg.RetryAfter.Seconds())))
-				http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
-				return
+			var key string
+			if keyFn != nil {
+				var ok bool
+				if key, ok = keyFn(r); !ok {
+					next.ServeHTTP(w, r)
+					return
+				}
 			}
-			next.ServeHTTP(w, r)
+			if ok, wait, err := lim.Allow(r.Context(), key); err != nil {
+				http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+			} else if !ok {
+				write429(w, wait, "rate limit exceeded")
+			} else {
+				next.ServeHTTP(w, r)
+			}
 		})
 	}, nil
 }
 
-type rateLimiter struct {
-	cfg    RateLimitConfig
-	global *tokenBucket
-
-	mu   sync.Mutex
-	lru  *list.List               // 前端 = 最近使用；元素值为 *keyEntry
-	keys map[string]*list.Element // key -> LRU 元素
-}
-
-type keyEntry struct {
-	key    string
-	bucket *tokenBucket
-}
-
-// allow 依次检查全局桶与 Key 桶；任一拒绝即拒绝（漏斗语义）。
-func (rl *rateLimiter) allow(r *http.Request, now time.Time) bool {
-	if rl.global != nil && !rl.global.allow(now) {
-		return false
+func MaxInFlight(limit int, retryAfter time.Duration) (func(http.Handler) http.Handler, error) {
+	if limit < 1 || retryAfter < 0 {
+		return nil, errors.New("resilience: invalid MaxInFlight")
 	}
-	if rl.cfg.KeyFunc == nil {
-		return true
+	if retryAfter == 0 {
+		retryAfter = time.Second
 	}
-	key, ok := rl.cfg.KeyFunc(r)
-	if !ok || key == "" {
-		return true
-	}
-	b := rl.bucketFor(key, now)
-	return b.allow(now)
-}
-
-// bucketFor 返回 Key 对应的桶；桶表有界，超限逐出 LRU 尾端最久未用桶。
-func (rl *rateLimiter) bucketFor(key string, now time.Time) *tokenBucket {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	if el, ok := rl.keys[key]; ok {
-		rl.lru.MoveToFront(el)
-		return el.Value.(*keyEntry).bucket
-	}
-	b := newTokenBucket(rl.cfg.KeyLimit.Rate, rl.cfg.KeyLimit.Burst, now)
-	el := rl.lru.PushFront(&keyEntry{key: key, bucket: b})
-	rl.keys[key] = el
-	for rl.lru.Len() > rl.cfg.MaxKeys {
-		tail := rl.lru.Back()
-		if tail == nil {
-			break
-		}
-		rl.lru.Remove(tail)
-		delete(rl.keys, tail.Value.(*keyEntry).key)
-	}
-	return b
-}
-
-// Len 返回当前活跃 Key 桶数（诊断与测试用）。
-func (rl *rateLimiter) Len() int {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	return rl.lru.Len()
+	sem := make(chan struct{}, limit)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+				next.ServeHTTP(w, r)
+			default:
+				write429(w, retryAfter, "too many requests")
+			}
+		})
+	}, nil
 }

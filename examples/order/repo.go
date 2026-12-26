@@ -20,22 +20,22 @@ type Order struct {
 	Tenant    string // 创建者租户
 }
 
-// OrderRepo 是进程内演示仓储；生产实现替换为 SQL/NoSQL 时接口不变。
+// OrderRepo 按值存储订单。锁外只传递快照，所有权和租户在保存后不可变。
 type OrderRepo struct {
 	mu   sync.RWMutex
 	seq  atomic.Uint64
-	byID map[string]*Order
+	byID map[string]Order
 }
 
 func NewOrderRepo() *OrderRepo {
-	return &OrderRepo{byID: make(map[string]*Order)}
+	return &OrderRepo{byID: make(map[string]Order)}
 }
 
 func (r *OrderRepo) Save(o *Order) string {
 	id := fmt.Sprintf("ord-%06d", r.seq.Add(1))
 	o.ID = id
 	r.mu.Lock()
-	r.byID[id] = o
+	r.byID[id] = *o
 	r.mu.Unlock()
 	return id
 }
@@ -44,14 +44,17 @@ func (r *OrderRepo) Get(id string) (*Order, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	o, ok := r.byID[id]
-	return o, ok
+	if !ok {
+		return nil, false
+	}
+	return &o, true
 }
 
-// List 返回 owner 的全部订单（all=true 时返回全部，供 order:admin 使用）。
-func (r *OrderRepo) List(ownerID string, all bool) []*Order {
+// List 只按主体初筛，租户和订单状态由服务层裁决。
+func (r *OrderRepo) List(ownerID string, all bool) []Order {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make([]*Order, 0, len(r.byID))
+	var out []Order
 	for _, o := range r.byID {
 		if !all && o.OwnerID != ownerID {
 			continue
@@ -70,6 +73,7 @@ func (r *OrderRepo) UpdateStatus(id, from, to string) bool {
 		return false
 	}
 	o.Status = to
+	r.byID[id] = o
 	return true
 }
 

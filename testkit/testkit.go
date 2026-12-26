@@ -1,235 +1,153 @@
-// Package testkit 提供 gGo 框架的零端口内存级端到端测试底座
-// （docs/harness-and-boundaries.md §2、docs/design/03 §1）。
-//
-// 直接包装 core.App.Handler()，无需监听真实端口即可完成
-// HTTP → 鉴权 → 绑定校验 → 业务逻辑 → 错误映射的完整链路测试，
-// 支持数百用例 t.Parallel() 毫秒级并行与 -race 竞态检测。
-//
-// 边界约束：testkit 仅依赖 core/ 与标准库，绝不反向进入 core 运行时路径。
+// Package testkit provides a zero-port in-memory HTTP test harness for gGo httpx servers.
 package testkit
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
-	"fmt"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/core/contract"
+	"github.com/RunningShrimp/ggo/core/httpx"
 )
 
-// 测试身份头规范：TestAuthVerifier 依据这些请求头构造 Principal，
-// 无需生成与验证真实 RSA/JWT 密钥（docs/design/03 §1.1）。
 const (
-	TestSubjectHeader = "X-GGo-Test-Subject" // 必填：主体 ID
-	TestPermsHeader   = "X-GGo-Test-Perms"   // 逗号分隔权限列表
-	TestRolesHeader   = "X-GGo-Test-Roles"   // 逗号分隔角色列表
-	TestTenantHeader  = "X-GGo-Test-Tenant"  // 租户 ID
+	TestSubjectHeader = "X-GGo-Test-Subject"
+	TestPermsHeader   = "X-GGo-Test-Perms"
+	TestRolesHeader   = "X-GGo-Test-Roles"
+	TestTenantHeader  = "X-GGo-Test-Tenant"
 )
 
-// TestAuthVerifier 依据测试头构造 core.Principal；
-// 缺少 X-GGo-Test-Subject 时返回 401 结构化错误。
+// TestAuthVerifier builds a contract.Principal from test headers without real keys/JWTs.
 type TestAuthVerifier struct{}
 
-// Verify 实现 core.AuthVerifier。
-func (TestAuthVerifier) Verify(_ context.Context, r *http.Request) (core.Principal, error) {
-	subject := r.Header.Get(TestSubjectHeader)
-	if subject == "" {
-		return core.Principal{}, core.NewError(core.KindUnauthenticated, "",
-			"testkit: missing "+TestSubjectHeader+" header")
+func (TestAuthVerifier) Verify(_ context.Context, r *http.Request) (contract.Principal, error) {
+	sub := r.Header.Get(TestSubjectHeader)
+	if sub == "" {
+		return contract.Principal{}, contract.NewError(contract.KindUnauthenticated, "", "missing "+TestSubjectHeader)
 	}
-	p := core.Principal{
-		Subject: subject,
-		Tenant:  r.Header.Get(TestTenantHeader),
+	split := func(k string) []string {
+		return strings.FieldsFunc(r.Header.Get(k), func(c rune) bool { return c == ',' || c == ' ' || c == '\t' })
 	}
-	if roles := r.Header.Get(TestRolesHeader); roles != "" {
-		for _, role := range strings.Split(roles, ",") {
-			p.Roles = append(p.Roles, strings.TrimSpace(role))
-		}
+	perms := map[string]struct{}{}
+	for _, v := range split(TestPermsHeader) {
+		perms[v] = struct{}{}
 	}
-	if perms := r.Header.Get(TestPermsHeader); perms != "" {
-		p.Perms = make(map[string]struct{})
-		for _, perm := range strings.Split(perms, ",") {
-			if perm = strings.TrimSpace(perm); perm != "" {
-				p.Perms[perm] = struct{}{}
-			}
-		}
-	}
-	return p, nil
+	return contract.Principal{Subject: sub, Tenant: r.Header.Get(TestTenantHeader), Roles: split(TestRolesHeader), Perms: perms}, nil
 }
 
-// memoryLogHandler 捕获应用结构化日志到环形缓冲：
-// 测试通过时静默；失败时经 t.Log 回放全部日志与错误根因。
-type memoryLogHandler struct {
-	mu  sync.Mutex
-	buf []string
-	max int
-}
-
-func newMemoryLogHandler(max int) *memoryLogHandler { return &memoryLogHandler{max: max} }
-
-func (h *memoryLogHandler) Enabled(context.Context, slog.Level) bool { return true }
-
-func (h *memoryLogHandler) Handle(_ context.Context, r slog.Record) error {
-	var b strings.Builder
-	b.WriteString(r.Time.Format("15:04:05.000"))
-	b.WriteByte(' ')
-	b.WriteString(r.Level.String())
-	b.WriteByte(' ')
-	b.WriteString(r.Message)
-	r.Attrs(func(a slog.Attr) bool {
-		b.WriteString(" " + a.Key + "=" + a.Value.String())
-		return true
-	})
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.buf = append(h.buf, b.String())
-	if len(h.buf) > h.max {
-		h.buf = h.buf[len(h.buf)-h.max:]
-	}
-	return nil
-}
-
-func (h *memoryLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
-func (h *memoryLogHandler) WithGroup(string) slog.Handler      { return h }
-
-func (h *memoryLogHandler) snapshot() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	out := make([]string, len(h.buf))
-	copy(out, h.buf)
-	return out
-}
-
-// TestApp 包装内存中的 core.App，提供流式请求构造与契约断言。
+// TestApp wraps an in-memory httpx.Server with fluent requests and assertions.
 type TestApp struct {
-	t    testing.TB
-	App  *core.App
-	logs *memoryLogHandler
+	t         testing.TB
+	Server    *httpx.Server
+	endpoints map[string]*httpx.EndpointMeta
 }
 
-// NewApp 以默认测试配置构建 TestApp：注入 TestAuthVerifier 与日志捕获器，
-// 启动全部模块 OnStart，并在 t.Cleanup 中逆序执行 OnStop。
-func NewApp(t testing.TB, mods ...core.Module) *TestApp {
-	return NewAppWithOptions(t, core.WithModules(mods...))
+// NewApp creates a TestApp with default TestAuthVerifier and test log output.
+func NewApp(t testing.TB, register func(*httpx.Server)) *TestApp {
+	t.Helper()
+	return NewAppWithOptions(t, register)
 }
 
-// NewAppWithOptions 允许追加 core.Option；base 选项在前，
-// 调用方提供的 WithLogger / WithAuthVerifier 会覆盖 testkit 默认值。
-func NewAppWithOptions(t testing.TB, opts ...core.Option) *TestApp {
-	logs := newMemoryLogHandler(256)
-	base := []core.Option{
-		core.WithLogger(slog.New(logs)),
-		core.WithAuthVerifier(TestAuthVerifier{}),
-		// 测试身份声明为真实凭证来源：testkit 装配的 app 其 /docs/openapi.json 才能如实生成。
-		core.WithSecuritySchemes(core.SecurityScheme{Name: "ggo-test-identity", Type: "apiKey", In: "header", ParamName: TestSubjectHeader, Description: "testkit 测试身份：请求头 X-GGo-Test-Subject 携带主体，X-GGo-Test-Perms 携带逗号分隔权限（仅测试环境）"}),
+// NewAppWithOptions creates a TestApp; TestAuthVerifier is injected only when opts
+// do not explicitly configure WithAuthVerifier or WithAuthScheme.
+func NewAppWithOptions(t testing.TB, register func(*httpx.Server), opts ...httpx.Option) *TestApp {
+	t.Helper()
+	ta := &TestApp{t: t, endpoints: map[string]*httpx.EndpointMeta{}}
+	base := []httpx.Option{httpx.WithLogger(slog.New(slog.NewTextHandler(t.Output(), nil))), httpx.WithMiddleware(ta.captureEndpoint)}
+	if hasAuth, err := hasExplicitAuth(opts); err != nil {
+		t.Fatalf("testkit: NewApp: %v", err)
+	} else if !hasAuth {
+		base = append(base, httpx.WithAuthVerifier(TestAuthVerifier{}))
 	}
-	app, err := core.NewApp(append(base, opts...)...)
+	srv, err := httpx.New(append(base, opts...)...)
 	if err != nil {
 		t.Fatalf("testkit: NewApp: %v", err)
 	}
-	ta := &TestApp{t: t, App: app, logs: logs}
-	// 模块启动 ctx 必须活到 Cleanup：对齐 core.App.Run 的 app-lifetime 语义。
-	// 曾经的实现用 5s WithTimeout + defer cancel，NewAppWithOptions 一返回就把 ctx
-	// 取消——任何长期持有该 ctx 的模块（如 kit/jobs.Worker 的工作循环）会在测试
-	// 里静默死亡：队列可入队、无人消费、OnStop 还报成功。
-	startCtx, startCancel := context.WithCancel(context.Background())
-	if err := app.StartModules(startCtx); err != nil {
-		startCancel()
-		t.Fatalf("testkit: StartModules: %v", err)
+	if register != nil {
+		register(srv)
 	}
-	// testkit 不走 Run()（无监听），手动打开就绪闸门，使 /readyz 反映模块健康。
-	app.SetReady(true)
-	t.Cleanup(func() {
-		// 先 StopModules（Worker OnStop 关队列并排空在途任务），后取消启动 ctx，
-		// 保证缓冲中的任务仍被消费（ctx 先取消会让循环提前退出、丢掉未消费任务）。
-		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer stopCancel()
-		if err := app.StopModules(stopCtx); err != nil {
-			t.Errorf("testkit: StopModules: %v", err)
-		}
-		startCancel()
-		if t.Failed() {
-			ta.replayLogs()
-		}
-	})
+	if err := srv.Build(); err != nil {
+		t.Fatalf("testkit: Build: %v", err)
+	}
+	ta.Server = srv
+	for _, e := range srv.Endpoints() {
+		ta.endpoints[e.Method+" "+e.Pattern] = &e
+	}
 	return ta
 }
 
-// replayLogs 测试失败时回放捕获的结构化日志，缩短排查链路。
-func (a *TestApp) replayLogs() {
-	a.t.Log("testkit: captured structured logs:\n  " + strings.Join(a.logs.snapshot(), "\n  "))
+func hasExplicitAuth(opts []httpx.Option) (bool, error) {
+	probe := contract.AuthScheme{Name: "ggo-test-probe", Type: "http", Scheme: "bearer"}
+	for _, check := range []httpx.Option{httpx.WithAuthVerifier(TestAuthVerifier{}), httpx.WithAuthScheme(probe, TestAuthVerifier{})} {
+		s, err := httpx.New(opts...)
+		if err != nil {
+			return false, err
+		}
+		if check(s) != nil {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
-// Logs 返回当前捕获日志的快照副本，供测试显式断言日志内容。
-func (a *TestApp) Logs() []string { return a.logs.snapshot() }
-
-// Get 发起 GET 请求。
-func (a *TestApp) Get(path string) *RequestBuilder { return newRequest(a, http.MethodGet, path) }
-
-// Post 发起 POST 请求。
-func (a *TestApp) Post(path string) *RequestBuilder { return newRequest(a, http.MethodPost, path) }
-
-// Put 发起 PUT 请求。
-func (a *TestApp) Put(path string) *RequestBuilder { return newRequest(a, http.MethodPut, path) }
-
-// Patch 发起 PATCH 请求。
-func (a *TestApp) Patch(path string) *RequestBuilder { return newRequest(a, http.MethodPatch, path) }
-
-// Delete 发起 DELETE 请求。
-func (a *TestApp) Delete(path string) *RequestBuilder {
-	return newRequest(a, http.MethodDelete, path)
+func (a *TestApp) Get(p string) *RequestBuilder    { return a.req(http.MethodGet, p) }
+func (a *TestApp) Post(p string) *RequestBuilder   { return a.req(http.MethodPost, p) }
+func (a *TestApp) Put(p string) *RequestBuilder    { return a.req(http.MethodPut, p) }
+func (a *TestApp) Patch(p string) *RequestBuilder  { return a.req(http.MethodPatch, p) }
+func (a *TestApp) Delete(p string) *RequestBuilder { return a.req(http.MethodDelete, p) }
+func (a *TestApp) req(m, p string) *RequestBuilder {
+	return &RequestBuilder{a: a, method: m, path: p, header: http.Header{}}
 }
 
-// RequestBuilder 流式构造单条测试请求。
+// RequestBuilder constructs a single in-memory HTTP request.
 type RequestBuilder struct {
 	a      *TestApp
 	method string
 	path   string
+	ctx    context.Context
 	header http.Header
 	body   []byte
 }
 
-func newRequest(a *TestApp, method, path string) *RequestBuilder {
-	return &RequestBuilder{
-		a:      a,
-		method: method,
-		path:   path,
-		header: make(http.Header),
-	}
-}
-
-// AsUser 模拟已认证主体（无需伪造 JWT 字符串）。
-func (r *RequestBuilder) AsUser(userID string, perms ...string) *RequestBuilder {
-	r.header.Set(TestSubjectHeader, userID)
-	if len(perms) > 0 {
-		r.header.Set(TestPermsHeader, strings.Join(perms, ","))
+func (r *RequestBuilder) csv(k string, vals []string) *RequestBuilder {
+	if len(vals) > 0 {
+		r.header.Set(k, strings.Join(vals, ","))
 	}
 	return r
 }
-
-// Anonymous 清除身份头，模拟未认证请求。
+func (r *RequestBuilder) AsUser(id string, perms ...string) *RequestBuilder {
+	return r.Header(TestSubjectHeader, id).csv(TestPermsHeader, perms)
+}
+func (r *RequestBuilder) AsRoles(roles ...string) *RequestBuilder {
+	return r.csv(TestRolesHeader, roles)
+}
+func (r *RequestBuilder) AsTenant(tenant string) *RequestBuilder {
+	return r.Header(TestTenantHeader, tenant)
+}
+func (r *RequestBuilder) WithContext(ctx context.Context) *RequestBuilder { r.ctx = ctx; return r }
+func (r *RequestBuilder) Header(k, v string) *RequestBuilder              { r.header.Set(k, v); return r }
+func (r *RequestBuilder) Raw(body []byte) *RequestBuilder                 { r.body = body; return r }
 func (r *RequestBuilder) Anonymous() *RequestBuilder {
-	r.header.Del(TestSubjectHeader)
-	r.header.Del(TestPermsHeader)
-	r.header.Del(TestRolesHeader)
-	r.header.Del(TestTenantHeader)
+	for _, h := range []string{TestSubjectHeader, TestPermsHeader, TestRolesHeader, TestTenantHeader} {
+		r.header.Del(h)
+	}
 	return r
 }
-
-// Header 追加请求头。
-func (r *RequestBuilder) Header(k, v string) *RequestBuilder {
-	r.header.Set(k, v)
-	return r
-}
-
-// JSON 序列化请求体并设置 Content-Type。
 func (r *RequestBuilder) JSON(body any) *RequestBuilder {
+	r.a.t.Helper()
 	b, err := json.Marshal(body)
 	if err != nil {
 		r.a.t.Fatalf("testkit: JSON marshal: %v", err)
@@ -239,30 +157,194 @@ func (r *RequestBuilder) JSON(body any) *RequestBuilder {
 	return r
 }
 
-// Raw 设置原始请求体（非 JSON 负载）。
-func (r *RequestBuilder) Raw(body []byte) *RequestBuilder {
-	r.body = body
+type assertionKey struct{}
+
+func (a *TestApp) captureEndpoint(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if matched, ok := req.Context().Value(assertionKey{}).(*atomic.Pointer[httpx.EndpointMeta]); ok {
+			defer func() {
+				pat := httpx.RoutePattern(req.Context())
+				m := a.endpoints[req.Method+" "+pat]
+				if m == nil && req.Method == http.MethodHead {
+					m = a.endpoints[http.MethodGet+" "+pat]
+				}
+				matched.Store(m)
+			}()
+		}
+		next.ServeHTTP(w, req)
+	})
+}
+
+func (r *RequestBuilder) Do() *ResponseAssertion {
+	var matched atomic.Pointer[httpx.EndpointMeta]
+	ctx := context.WithValue(cmp.Or(r.ctx, context.Background()), assertionKey{}, &matched)
+	req := httptest.NewRequestWithContext(ctx, r.method, r.path, bytes.NewReader(r.body))
+	req.Header = r.header.Clone()
+	rec := httptest.NewRecorder()
+	r.a.Server.ServeHTTP(rec, req)
+	return &ResponseAssertion{a: r.a.t, method: r.method, path: r.path, endpoint: matched.Load(), status: rec.Code, body: rec.Body.Bytes(), header: rec.Header().Clone()}
+}
+
+// WithRollbackTx starts a SQL transaction rolled back during t.Cleanup.
+func WithRollbackTx(t testing.TB, db *sql.DB) *sql.Tx {
+	t.Helper()
+	tx, err := db.BeginTx(context.WithoutCancel(context.Background()), nil)
+	if err != nil {
+		t.Fatalf("testkit: WithRollbackTx: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			t.Errorf("testkit: WithRollbackTx rollback: %v", err)
+		}
+	})
+	return tx
+}
+
+// ResponseAssertion provides chainable assertions on a single test response.
+type ResponseAssertion struct {
+	a        testingTB
+	endpoint *httpx.EndpointMeta
+	method   string
+	path     string
+	status   int
+	body     []byte
+	header   http.Header
+}
+
+type testingTB interface {
+	Helper()
+	Fatalf(format string, args ...any)
+}
+
+func (r *ResponseAssertion) Status() int         { return r.status }
+func (r *ResponseAssertion) Body() []byte        { return r.body }
+func (r *ResponseAssertion) Header() http.Header { return r.header }
+
+func (r *ResponseAssertion) AssertStatus(code int) *ResponseAssertion {
+	r.a.Helper()
+	if r.status != code {
+		r.a.Fatalf("AssertStatus %s %s: got %d want %d, body: %.512s", r.method, r.path, r.status, code, r.body)
+	}
 	return r
 }
 
-// Do 执行请求：直接调用 app.Handler().ServeHTTP 绕过 TCP 与端口分配。
-func (r *RequestBuilder) Do() *ResponseAssertion {
-	req := httptest.NewRequest(r.method, r.path, strings.NewReader(string(r.body)))
-	req.Header = r.header.Clone()
-	rec := httptest.NewRecorder()
-	r.a.App.Handler().ServeHTTP(rec, req)
-	return &ResponseAssertion{
-		a:      r.a.t,
-		app:    r.a.App,
-		method: r.method,
-		path:   r.path,
-		status: rec.Code,
-		body:   rec.Body.Bytes(),
-		header: rec.Header().Clone(),
+func (r *ResponseAssertion) AssertHeader(key, want string) *ResponseAssertion {
+	r.a.Helper()
+	if got := r.header.Get(key); got != want {
+		r.a.Fatalf("AssertHeader %q: got %q want %q", key, got, want)
 	}
+	return r
 }
 
-// String 实现 fmt.Stringer 便于失败信息定位。
-func (r *RequestBuilder) String() string {
-	return fmt.Sprintf("%s %s", r.method, r.path)
+func (r *ResponseAssertion) jsonPath(op, path string) (any, bool) {
+	r.a.Helper()
+	var doc any
+	if err := decodeJSON(r.body, &doc); err != nil {
+		r.a.Fatalf("%s %q: %v; body: %.512s", op, path, err, r.body)
+		return nil, false
+	}
+	got, ok := lookupPath(doc, path)
+	if !ok {
+		r.a.Fatalf("%s %q: path not found in %.512s", op, path, r.body)
+	}
+	return got, ok
+}
+
+func (r *ResponseAssertion) AssertErrorCode(code string) *ResponseAssertion {
+	r.a.Helper()
+	got, ok := r.jsonPath("AssertErrorCode", "error.code")
+	if !ok {
+		return r
+	}
+	if s, ok := got.(string); !ok || s == "" || s != code {
+		r.a.Fatalf("AssertErrorCode %q on %s %s: got %#v body=%.512s", code, r.method, r.path, got, r.body)
+		return r
+	}
+	if m := r.endpoint; m != nil && len(m.ErrorSpecs) > 0 && !isFrameworkError(code) &&
+		!slices.ContainsFunc(m.ErrorSpecs, func(s contract.ErrorSpec) bool { return s.Code == code }) {
+		r.a.Fatalf("AssertErrorCode contract drift: %s %s does not declare %q", m.Method, m.Pattern, code)
+	}
+	return r
+}
+
+func (r *ResponseAssertion) AssertJSONPath(path string, want any) *ResponseAssertion {
+	r.a.Helper()
+	got, ok := r.jsonPath("AssertJSONPath", path)
+	if !ok {
+		return r
+	}
+	var normWant any
+	if wb, err := json.Marshal(want); err != nil || decodeJSON(wb, &normWant) != nil {
+		r.a.Fatalf("AssertJSONPath %q: want not JSON-comparable: %#v", path, want)
+	} else if !reflect.DeepEqual(got, normWant) {
+		r.a.Fatalf("AssertJSONPath %q: got %#v want %#v", path, got, normWant)
+	}
+	return r
+}
+
+// Decode decodes bare JSON directly into target without stripping any field.
+func (r *ResponseAssertion) Decode(target any) *ResponseAssertion {
+	r.a.Helper()
+	if err := decodeJSON(r.body, target); err != nil {
+		r.a.Fatalf("Decode: %v; body: %.512s", err, r.body)
+	}
+	return r
+}
+
+// DecodeEnvelope unwraps the named top-level JSON field and decodes it into target.
+func (r *ResponseAssertion) DecodeEnvelope(field string, target any) *ResponseAssertion {
+	r.a.Helper()
+	var env map[string]json.RawMessage
+	if err := json.Unmarshal(r.body, &env); err != nil {
+		r.a.Fatalf("DecodeEnvelope %q: %v; body: %.512s", field, err, r.body)
+		return r
+	}
+	if raw, ok := env[field]; !ok {
+		r.a.Fatalf("DecodeEnvelope %q: missing field in %.512s", field, r.body)
+	} else if err := decodeJSON(raw, target); err != nil {
+		r.a.Fatalf("DecodeEnvelope %q: %v; payload: %.512s", field, err, raw)
+	}
+	return r
+}
+
+func lookupPath(doc any, path string) (any, bool) {
+	cur := doc
+	for seg := range strings.SplitSeq(path, ".") {
+		if seg == "" {
+			return nil, false
+		}
+		if m, ok := cur.(map[string]any); ok {
+			if cur, ok = m[seg]; !ok {
+				return nil, false
+			}
+			continue
+		}
+		arr, ok := cur.([]any)
+		idx, err := strconv.ParseUint(seg, 10, 64)
+		if !ok || err != nil || idx >= uint64(len(arr)) {
+			return nil, false
+		}
+		cur = arr[idx]
+	}
+	return cur, true
+}
+
+func decodeJSON(b []byte, target any) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	if err := dec.Decode(target); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return errors.New("trailing JSON data")
+		}
+		return err
+	}
+	return nil
+}
+
+func isFrameworkError(code string) bool {
+	return slices.Contains([]string{"UNAUTHENTICATED", "FORBIDDEN", "VALIDATION_FAILED", "METHOD_NOT_ALLOWED", "NOT_FOUND", "RATE_LIMITED"}, code)
 }

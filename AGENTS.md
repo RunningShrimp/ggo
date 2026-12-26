@@ -4,13 +4,15 @@
 
 ## 命令区（Commands；就近优先：本会话新鲜输出 > 同一提交上的 CI > 文档）
 
-- 构建：`go build ./...`
-- 测试：`go test -race -count=1 ./...`
-- Lint：`go vet ./...`
+工作区已拆分为 Multi-Module `go.work`（共 19 个模块：`.`、`./analyzer`、`./cmd/ggo`、`./contrib/auth/oidc`、`./contrib/broker/nats`、`./contrib/config/nacos`、`./contrib/config/yaml`、`./contrib/data/pgx`、`./contrib/obs/otel`、`./contrib/obs/prom`、`./contrib/openapi`、`./contrib/registry/nacos`、`./contrib/resilience/redis`、`./contrib/transport/grpc`、`./core`、`./examples`、`./examples/interop-nacos-java`、`./kit`、`./testkit`），涉及跨模块检查优先使用 `bash scripts/ci_local.sh` 或 `make` 目标：
+
+- 构建：`make build`（遍历全部 `go.work` 模块，单模块如 `cd core && go build ./...`）
+- 测试：`make test-race`（遍历全部模块执行 `go test -race -count=1 -cover ./...`）
+- Lint：`make vet` 与 `make lint`（`golangci-lint` v2）
 - 格式：`test -z "$(gofmt -l . | grep -v -e testdata -e '.gomodcache')"`
-- 静态分析门禁：`go run ./cmd/ggo check --mode=audit --format=json`
-- 供应链门禁：`bash scripts/check_vuln.sh`（构建候选二进制后 `govulncheck -mode=binary`）
-- 基准（改动 `core/` 热路径时）：`go test -bench=. -benchmem -count=6 ./core/...`
+- 静态分析门禁：`make audit`（构建 `cmd/ggo` 后逐模块执行 `ggo check --mode=audit --format=json --root <mod>`）
+- 供应链门禁：`bash scripts/check_vuln.sh`（逐模块 `govulncheck` + 候选二进制扫描）
+- 基准（改动 `core/httpx/` 热路径时）：`cd core && go test -bench=. -benchmem -count=6 ./httpx/...`
 
 以上测试、Lint、格式、静态分析、供应链五条是 CI 的硬门禁（`.github/workflows/ci.yml` 的 gate 步骤），任何一条失败即视为未完成，不得报告通过；构建命令 CI 不单独执行，vet 与 test 会编译全部包。`ggo check --mode=diff --format=json` 是内环秒级检查（见 `docs/harness-and-boundaries.md`），不能代替硬门禁；`make check` 只含 build、vet、test-race，不含格式检查、audit 与供应链扫描。
 
@@ -18,7 +20,9 @@
 
 ## 项目概览（Source of Truth）
 
-本文件是人类与编码代理的唯一入口：保持简短，深入规格放 `docs/`，机械规则放 `analyzer/`。
+本文件是人类与编码代理的唯一入口。深入规格放 `docs/`，机械规则放 `analyzer/`。
+
+**每一行代码都是负担。** 先尝试删除、复用标准库或组合已有能力。新增抽象要说明它消除了哪项重复决策，用行为测试守住契约。详见 [架构原则](docs/architecture.md#31-极简风格与可读性)。
 
 1. Architecture & ADRs: `docs/architecture.md`. Core & Kit API spec: `docs/core-api-spec.md`.
 2. Harness, Analyzer & CLI/MCP: `docs/harness-and-boundaries.md`. Design specs: `docs/design/` (`01-core-internals.md` to `04-security-concurrency-perf.md`).
@@ -27,11 +31,11 @@
 
 ## When 修改 `core/`、`kit/`、示例或业务模块（Repository Boundaries）
 
-- `core/` MUST have zero third-party runtime dependencies (Go 1.24+ stdlib only). 验证：`test -z "$(comm -23 <(go list -deps ./core/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/core(/|$)')"`
-- `kit/*` packages may depend only on `core/` and stdlib. 验证：`test -z "$(comm -23 <(go list -deps ./kit/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/(core|kit)(/|$)')"`
+- `core/` MUST have zero third-party runtime dependencies (Go 1.26+ stdlib only). 多模块工作区统一经 `bash scripts/ci_local.sh` 校验（含 `GOWORK=off go list -C core -m all` 与逐家族依赖边界）。验证：`test -z "$(comm -23 <(go list -deps ./core/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/core(/|$)')"`
+- `kit/*` packages may depend only on `core/` and stdlib. 同一 kit 的子包可复用，跨 kit 依赖由 `bash scripts/ci_local.sh` 逐目录检查（完整 19 模块校验同走 `bash scripts/ci_local.sh`）。验证：`test -z "$(comm -23 <(go list -deps ./kit/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/(core|kit)(/|$)')"`
 - `testkit/`, `analyzer/`, and `cmd/ggo/` MUST NOT leak into `core/` runtime paths. 验证：`test -z "$(go list -deps ./core/... | grep -E '^github.com/RunningShrimp/ggo/(testkit|analyzer|cmd)(/|$)')"`
-- Every HTTP endpoint MUST declare an explicit auth policy (`Public`, `RequireAuth`, or `RequirePerm`). 验证：`go run ./cmd/ggo check --mode=audit --format=json`（analyzer 规则 GGO004，识别 Get、Post、Put、Patch、Delete、Raw 注册调用）
-- Follow the Single Handling Rule for errors: either wrap and return (`%w`), or log once at the boundary — never both. 验证：`go run ./cmd/ggo check --mode=audit --format=json`（analyzer 规则 GGO002）
+- Every HTTP endpoint MUST declare an explicit auth policy (`Public`, `RequireAuth`, or `RequirePerm`). 验证：`make audit`（analyzer 规则 GGO004，识别 Get、Post、Put、Patch、Delete、Raw 注册调用）
+- Follow the Single Handling Rule for errors: either wrap and return (`%w`), or log once at the boundary — never both. 验证：`make audit`（analyzer 规则 GGO002）
 
 前两条的验证命令刻意不用 Go 模板语法（双花括号）：SuperProject 的占位符检查会把双花括号当成未填实的占位符。改写它们时请保持这一点。
 
@@ -40,8 +44,8 @@
 | 编号 | 规则（替换前 `AGENTS.md` 的原文） | 为什么现在没有验证命令 | 待裁决选项 |
 |---|---|---|---|
 | V-1 | All constructors with validation MUST use functional options returning `error`. | 无 analyzer 规则；文本检查无法判定语义 | **已裁决（2026-12-15 用户裁决）**：新增 analyzer 规则 GGO008（非测试文件中导出的返回 `error` 的 `New*` 构造器必须为“可选前导 `context.Context` + `opts ...Option`”函数选项形态；把“带校验”机械限定为返回 `error` 的导出 `New*`，无 `error` 结果的构造器不在规则范围；行注释 `ggo:allow GGO008` 豁免）。验证命令同 GGO002/GGO004。 |
-| V-2 | Keep hot paths reflection-free; compile binding/validation plans at startup only. | `core/` 自身合法使用 reflect（`core/binder.go`、`core/schema.go`、`core/validator.go`），文本检查分不清冷热路径 | **已裁决（2026-12-15 用户裁决）**：新增 analyzer 规则 GGO009（默认扫描 `core/` 非测试文件：函数字面量内、热路径函数名表或含 `*http.Request`/`http.ResponseWriter` 参数的函数内的 `reflect` API 调用报错；启动期编译函数放行；行注释 `ggo:allow GGO009` 豁免已登记残余）。已用规则修掉 `core/validator.go` required 默认闭包热路径上的 `ft.Kind()`；唯一登记残余是 Map required 的 `reflect.NewAt`/`v.Len()`（U-P507-2）。启发式不覆盖经 helper 间接到达的 reflect 传递路径。验证命令同 GGO002/GGO004。 |
-| V-3 | Never use `func init()` or mutable package-level globals for dependencies. | GGO003 只在 `modules-root` 内生效（`analyzer/rules.go:417`）；朴素的 grep 检查在当前仓库即失败（`kit/data/data_test.go:93` 的测试用 init 注册 SQL 桩驱动），会误报 | **已裁决（2026-12-13 用户裁决）**：GGO003 扩展到模块内 `_test.go`（第二遍 `Tests:true` 加载，仅此规则作用域扩大，其余六规则不变）；测试桩的合法例外用行注释 `ggo:allow` 豁免并留痕（首个登记案例 `kit/data/data_test.go:94`）。验证命令与 GGO002/GGO004 相同：`go run ./cmd/ggo check --mode=audit --format=json` |
+| V-2 | Keep hot paths reflection-free; compile binding/validation plans at startup only. | `core/httpx/` 启动期编译绑定与校验计划，热路径仅执行编译后的闭包 | **已裁决（2026-12-15 用户裁决；v0.5/v0.6 更新）**：analyzer 规则 GGO009 扫描 `core/` 非测试文件（`core/httpx/` 已达成零 `unsafe`，旧 `core/validator.go` Map `reflect.NewAt` 残余已随重组移除；当前 `core/` 热路径约束由 `GGO009` 守卫，豁免统一使用行注释 `// ggo:allow GGO009 [reason]`）。验证命令同 GGO002/GGO004。 |
+| V-3 | Never use `func init()` or mutable package-level globals for dependencies. | 朴素的 grep 检查会误报测试桩（如 SQL 桩驱动注册） | **已裁决（2026-12-13 用户裁决；v0.5/v0.6 更新）**：GGO003 通过单遍 `Tests:true` 加载覆盖全仓库生产代码与 `_test.go`（prod+test 作用域）；测试桩合法例外统一使用行注释 `// ggo:allow GGO003 [reason]` 豁免并留痕。验证命令与 GGO002/GGO004 相同：`make audit` |
 
 ## 标准工作流（Standard Workflow）
 

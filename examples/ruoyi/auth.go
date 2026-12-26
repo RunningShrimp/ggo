@@ -13,10 +13,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/RunningShrimp/ggo/core"
-	"github.com/RunningShrimp/ggo/kit/auth"
+	"github.com/RunningShrimp/ggo/contrib/auth/oidc"
+	"github.com/RunningShrimp/ggo/core/contract"
+	"github.com/RunningShrimp/ggo/core/httpx"
 )
 
 // ---- RuoYi 响应形状（WithResponseEnvelope(false)：直接序列化 handler 返回值）----
@@ -69,24 +71,24 @@ var (
 	errAdminProtected = errors.New("ruoyi: 不允许操作超级管理员用户")
 )
 
-// errorMapper 把业务哨兵错误映射为 core.Error（HTTP 状态码 + 错误码）。
-func errorMapper(err error) *core.Error {
+// errorMapper 把业务哨兵错误映射为 contract.Error（HTTP 状态码 + 错误码）。
+func errorMapper(err error) *contract.Error {
 	switch {
 	case errors.Is(err, errBadCredentials), errors.Is(err, errUserDisabled):
-		return core.NewError(core.KindUnauthenticated, "", err.Error())
+		return contract.NewError(contract.KindUnauthenticated, "", err.Error())
 	case errors.Is(err, errUserNotFound), errors.Is(err, errRoleNotFound),
 		errors.Is(err, errConfigNotFound), errors.Is(err, errDictNotFound),
 		errors.Is(err, errDeptNotFound), errors.Is(err, errMenuNotFound),
 		errors.Is(err, errNoticeNotFound), errors.Is(err, errDictDataNotFound):
-		return core.NewError(core.KindNotFound, "", err.Error())
+		return contract.NewError(contract.KindNotFound, "", err.Error())
 	case errors.Is(err, errPostAssigned):
-		return core.NewError(core.KindInvalidArgument, "", err.Error())
+		return contract.NewError(contract.KindInvalidArgument, "", err.Error())
 	case errors.Is(err, errAdminProtected):
-		return core.NewError(core.KindForbidden, "", err.Error())
+		return contract.NewError(contract.KindForbidden, "", err.Error())
 	case errors.Is(err, sql.ErrNoRows):
-		return core.NewError(core.KindNotFound, "", "记录不存在")
+		return contract.NewError(contract.KindNotFound, "", "记录不存在")
 	}
-	return nil // 交给 core 兜底
+	return nil // 交给 httpx 兜底
 }
 
 // ---- 认证模块：登录 / 用户信息 / 登出 ----
@@ -140,38 +142,62 @@ type AuthService struct {
 }
 
 // AuthOption 是 NewAuthService 的函数式选项。
-type AuthOption func(*AuthService)
+type AuthOption func(*AuthService) error
 
 // WithAuthDB 注入数据库连接池。
-func WithAuthDB(db *sql.DB) AuthOption { return func(s *AuthService) { s.db = db } }
+func WithAuthDB(db *sql.DB) AuthOption {
+	return func(s *AuthService) error {
+		if db == nil {
+			return fmt.Errorf("ruoyi: nil auth db")
+		}
+		s.db = db
+		return nil
+	}
+}
 
 // WithSecret 设置 HS256 签名密钥。
-func WithSecret(secret []byte) AuthOption { return func(s *AuthService) { s.secret = secret } }
+func WithSecret(secret []byte) AuthOption {
+	return func(s *AuthService) error {
+		if len(secret) < 32 {
+			return fmt.Errorf("ruoyi: jwt secret must be >= 32 bytes")
+		}
+		s.secret = secret
+		return nil
+	}
+}
 
 // WithIssuer 设置 JWT iss。
-func WithIssuer(issuer string) AuthOption { return func(s *AuthService) { s.issuer = issuer } }
+func WithIssuer(issuer string) AuthOption {
+	return func(s *AuthService) error { s.issuer = issuer; return nil }
+}
 
 // WithAudience 设置 JWT aud。
-func WithAudience(audience string) AuthOption { return func(s *AuthService) { s.audience = audience } }
+func WithAudience(audience string) AuthOption {
+	return func(s *AuthService) error { s.audience = audience; return nil }
+}
 
 // WithTTL 设置 token 有效期（<=0 回退 30m）。
-func WithTTL(ttl time.Duration) AuthOption { return func(s *AuthService) { s.ttl = ttl } }
+func WithTTL(ttl time.Duration) AuthOption {
+	return func(s *AuthService) error { s.ttl = ttl; return nil }
+}
 
 // WithLoginLog 注入登录日志队列（登录成功/失败都会异步写一条 sys_logininfor）。
 func WithLoginLog(q LoginLogEnqueuer) AuthOption {
-	return func(s *AuthService) { s.loginLog = q }
+	return func(s *AuthService) error { s.loginLog = q; return nil }
 }
 
-// NewAuthService 构造期校验签名材料（>=16 字节，对齐 kit/auth HS256 门槛）。
+// NewAuthService 构造期校验签名材料（>=32 字节，fail-closed HS256 门槛）。
 func NewAuthService(opts ...AuthOption) (*AuthService, error) {
 	s := &AuthService{}
 	for _, opt := range opts {
 		if opt != nil {
-			opt(s)
+			if err := opt(s); err != nil {
+				return nil, err
+			}
 		}
 	}
-	if len(s.secret) < 16 {
-		return nil, fmt.Errorf("ruoyi: jwt secret must be >= 16 bytes")
+	if len(s.secret) < 32 {
+		return nil, fmt.Errorf("ruoyi: jwt secret must be >= 32 bytes")
 	}
 	if s.ttl <= 0 {
 		s.ttl = 30 * time.Minute
@@ -257,18 +283,24 @@ func loadDetail(s *AuthService, ctx context.Context, u *SysUser) (*SysUser, []st
 func (s *AuthService) loadPerms(ctx context.Context, userID int64) ([]string, error) {
 	isAdmin, err := queryInt64(s.db,
 		`SELECT COUNT(1) FROM sys_user_role ur JOIN sys_role r ON r.role_id = ur.role_id
-		 WHERE ur.user_id = ? AND r.role_key = 'admin'`, userID)
+		 WHERE ur.user_id = ? AND r.role_key = 'admin' AND r.status = '0' AND r.del_flag = '0'`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: check admin: %w", err)
 	}
-	q := `SELECT DISTINCT m.perms FROM sys_menu m
-	      JOIN sys_role_menu rm ON rm.menu_id = m.menu_id
-	      JOIN sys_user_role ur ON ur.role_id = rm.role_id
-	      WHERE ur.user_id = ? AND m.perms <> '' AND m.status = '0'`
+	var (
+		rows *sql.Rows
+	)
 	if isAdmin > 0 {
-		q = `SELECT DISTINCT perms FROM sys_menu WHERE perms <> '' AND status = '0'`
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT DISTINCT perms FROM sys_menu WHERE perms <> '' AND status = '0'`)
+	} else {
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT DISTINCT m.perms FROM sys_menu m
+			 JOIN sys_role_menu rm ON rm.menu_id = m.menu_id
+			 JOIN sys_user_role ur ON ur.role_id = rm.role_id
+			 JOIN sys_role r ON r.role_id = ur.role_id
+			 WHERE ur.user_id = ? AND r.status = '0' AND r.del_flag = '0' AND m.perms <> '' AND m.status = '0'`, userID)
 	}
-	rows, err := s.db.QueryContext(ctx, q, userID)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: query perms: %w", err)
 	}
@@ -286,26 +318,30 @@ func (s *AuthService) loadPerms(ctx context.Context, userID int64) ([]string, er
 
 // login 端点：校验 bcrypt 密码，签发 HS256 JWT，落登录轨迹。
 // 成功/失败都会异步写一条 sys_logininfor（注入 WithLoginLog 时），写入失败不影响本端点。
-func (s *AuthService) login(c *core.Context, req *LoginReq) (*LoginResp, error) {
-	resp, err := s.doLogin(c, req)
-	s.recordLoginLog(c, req.UserName, err)
-	return resp, err
+func (s *AuthService) login(ctx context.Context, req LoginReq) (LoginResp, error) {
+	resp, err := s.doLogin(ctx, &req)
+	s.recordLoginLog(ctx, req.UserName, err)
+	if err != nil {
+		return LoginResp{}, err
+	}
+	return *resp, nil
 }
 
 // recordLoginLog 把一次登录尝试折叠为一条登录日志投递给异步队列。
-func (s *AuthService) recordLoginLog(c *core.Context, name string, err error) {
+func (s *AuthService) recordLoginLog(ctx context.Context, name string, err error) {
 	if s.loginLog == nil {
 		return
 	}
-	ip := remoteIP(c.Request())
-	browser, os := uaInfo(c.Request().UserAgent())
+	meta := reqMetaFromContext(ctx)
+	ip := remoteIP(meta.remoteAddr)
+	browser, os := uaInfo(meta.userAgent)
 	status, msg := "0", "登录成功"
 	if err != nil {
 		status, msg = "1", strings.TrimPrefix(err.Error(), "ruoyi: ")
 	}
 	// 队列任务活得比请求久：解绑 request 取消信号（保留 trace 等值），否则响应返回后 ctx
 	// 已取消、Enqueue 会静默丢任务。
-	s.loginLog.EnqueueLoginLog(context.WithoutCancel(c.Context()), LoginLogR{
+	s.loginLog.EnqueueLoginLog(context.WithoutCancel(ctx), LoginLogR{
 		UserName:      name,
 		IPAddr:        ip,
 		LoginLocation: loginLocation(ip),
@@ -318,13 +354,13 @@ func (s *AuthService) recordLoginLog(c *core.Context, name string, err error) {
 }
 
 // doLogin 原登录主链路（凭据校验 → 签发 → 落用户登录痕迹）。
-func (s *AuthService) doLogin(c *core.Context, req *LoginReq) (*LoginResp, error) {
-	u, roleKeys, _, perms, err := s.LoadUser(c.Context(), req.UserName)
+func (s *AuthService) doLogin(ctx context.Context, req *LoginReq) (*LoginResp, error) {
+	u, roleKeys, _, perms, err := s.LoadUser(ctx, req.UserName)
 	if err != nil {
 		return nil, err
 	}
 	var passwordHash string
-	if err := s.db.QueryRowContext(c.Context(),
+	if err := s.db.QueryRowContext(ctx,
 		`SELECT password FROM sys_user WHERE user_id = ?`, u.UserID).Scan(&passwordHash); err != nil {
 		return nil, fmt.Errorf("ruoyi: load password: %w", err)
 	}
@@ -337,9 +373,10 @@ func (s *AuthService) doLogin(c *core.Context, req *LoginReq) (*LoginResp, error
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.db.ExecContext(c.Context(),
+	meta := reqMetaFromContext(ctx)
+	if _, err := s.db.ExecContext(ctx,
 		`UPDATE sys_user SET login_ip = ?, login_date = ? WHERE user_id = ?`,
-		strings.Split(c.Request().RemoteAddr, ":")[0], now.Unix(), u.UserID); err != nil {
+		strings.Split(meta.remoteAddr, ":")[0], now.Unix(), u.UserID); err != nil {
 		return nil, fmt.Errorf("ruoyi: update login trace: %w", err)
 	}
 	return &LoginResp{Code: 200, Msg: "操作成功", Token: token}, nil
@@ -369,40 +406,86 @@ func (s *AuthService) signToken(userID int64, userName string, roleKeys, perms [
 	return signingInput + "." + sig, nil
 }
 
-// getInfo 端点：当前主体信息（Principal 由 kit/auth JWTVerifier 注入）。
-func (s *AuthService) getInfo(c *core.Context, req *struct{}) (*GetInfoResp, error) {
-	p, _ := c.Principal()
+// getInfo 端点：当前主体信息（Principal 由本地 HS256 校验器注入）。
+func (s *AuthService) getInfo(ctx context.Context, _ httpx.Empty) (GetInfoResp, error) {
+	p, _ := contract.PrincipalFromContext(ctx)
 	userID, perr := strconv.ParseInt(p.Subject, 10, 64)
 	if perr != nil {
-		return nil, fmt.Errorf("ruoyi: bad subject %q: %w", p.Subject, errUserNotFound)
+		return GetInfoResp{}, fmt.Errorf("ruoyi: bad subject %q: %w", p.Subject, errUserNotFound)
 	}
-	u, roleKeys, roleIDs, perms, err := s.LoadUserByID(c.Context(), userID)
+	u, roleKeys, roleIDs, perms, err := s.LoadUserByID(ctx, userID)
 	if err != nil {
-		return nil, err
+		return GetInfoResp{}, err
 	}
 	u.Roles = make([]RoleR, 0, len(roleKeys))
 	for _, k := range roleKeys {
 		u.Roles = append(u.Roles, RoleR{RoleKey: k})
 	}
 	u.RoleIDs = roleIDs
-	return &GetInfoResp{Code: 200, Msg: "操作成功", User: u, RoleKeys: roleKeys, Perms: perms}, nil
+	return GetInfoResp{Code: 200, Msg: "操作成功", User: u, RoleKeys: roleKeys, Perms: perms}, nil
 }
 
 // logout 端点：无状态 JWT 由客户端丢弃；服务端仅返回成功。
-func (s *AuthService) logout(c *core.Context, req *struct{}) (*R, error) { return rc(), nil }
+func (s *AuthService) logout(_ context.Context, _ httpx.Empty) (R, error) { return *rc(), nil }
 
-// newJWTVerifier 组装 kit/auth 校验器（claims→Principal：roles/perms 声明）。
-func (s *AuthService) newJWTVerifier() (*auth.JWTVerifier, error) {
-	return auth.NewJWTVerifier(
-		auth.WithAlgorithms("HS256"),
-		auth.WithHMACSecret(s.secret),
-		auth.WithIssuer(s.issuer),
-		auth.WithAudience(s.audience),
-	)
+// newJWTVerifier constructs an HS256 JWT verifier via contrib/auth/oidc.
+func (s *AuthService) newJWTVerifier() (contract.AuthVerifier, error) {
+	opts := []oidc.Option{
+		oidc.WithHS256Secret(s.secret),
+		oidc.WithClaimsMapper(ruoyiClaimsMapper),
+	}
+	if s.issuer != "" {
+		opts = append(opts, oidc.WithIssuer(s.issuer))
+	}
+	if s.audience != "" {
+		opts = append(opts, oidc.WithAudience(s.audience))
+	}
+	return oidc.NewVerifier(opts...)
 }
 
-// userName 取当前主体名（Principal 由 kit/auth JWTVerifier 注入）。
-func userName(c *core.Context) string {
-	p, _ := c.Principal()
+func ruoyiClaimsMapper(claims jwt.MapClaims) (contract.Principal, error) {
+	sub, _ := claims["sub"].(string)
+	if sub == "" {
+		return contract.Principal{}, errors.New("ruoyi: missing sub claim")
+	}
+	return contract.Principal{
+		Subject: sub,
+		Roles:   claimSlice(claims["roles"]),
+		Perms:   claimSet(claims["perms"]),
+		Claims:  map[string]any(claims),
+	}, nil
+}
+
+func claimSlice(v any) []string {
+	list, _ := v.([]any)
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(list))
+	for _, it := range list {
+		if s, ok := it.(string); ok && s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func claimSet(v any) map[string]struct{} {
+	list, _ := v.([]any)
+	if len(list) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(list))
+	for _, it := range list {
+		if s, ok := it.(string); ok && s != "" {
+			out[s] = struct{}{}
+		}
+	}
+	return out
+}
+
+// userName 取当前主体名。
+func userName(ctx context.Context) string {
+	p, _ := contract.PrincipalFromContext(ctx)
 	return p.Subject
 }

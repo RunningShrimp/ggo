@@ -1,0 +1,308 @@
+package httpx
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"net/url"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/RunningShrimp/ggo/core/contract"
+)
+
+// Validator allows request structs to perform custom validation after tag checks.
+type Validator interface{ Validate() error }
+
+// ValidatorCtx allows request structs to perform context-aware custom validation.
+type ValidatorCtx interface{ ValidateWithContext(context.Context) error }
+
+type ruleSet struct {
+	required, omitempty bool
+	min, max            *float64
+	gt, gte, lt, lte    *float64
+	oneOf               []string
+	format              string
+}
+
+type parsedValidate struct {
+	pre, post ruleSet
+	dive      bool
+}
+
+func parseValidateRules(tag string) (parsedValidate, error) {
+	var pv parsedValidate
+	cur := &pv.pre
+	for part := range strings.SplitSeq(tag, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		key, val, hasVal := strings.Cut(part, "=")
+		switch key {
+		case "dive":
+			if hasVal || pv.dive {
+				return pv, fmt.Errorf("invalid validate rule %q", part)
+			}
+			pv.dive, cur = true, &pv.post
+		case "omitempty", "required", "uuid", "email", "url", "datetime":
+			if hasVal {
+				return pv, fmt.Errorf("validate rule %q must not have a value", key)
+			}
+			if key == "omitempty" {
+				cur.omitempty = true
+			} else if key == "required" {
+				cur.required = true
+			} else {
+				cur.format = key
+			}
+		case "min", "max", "gt", "gte", "lt", "lte":
+			f, err := strconv.ParseFloat(val, 64)
+			if !hasVal || err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+				return pv, fmt.Errorf("invalid %s rule %q: must be a finite number", key, part)
+			}
+			slots := map[string]**float64{"min": &cur.min, "max": &cur.max, "gt": &cur.gt, "gte": &cur.gte, "lt": &cur.lt, "lte": &cur.lte}
+			*slots[key] = &f
+		case "oneof":
+			parts := strings.Split(val, "|")
+			if !hasVal || val == "" || slices.Contains(parts, "") {
+				return pv, fmt.Errorf("invalid validate rule %q", part)
+			}
+			cur.oneOf = parts
+		default:
+			return pv, fmt.Errorf("unknown validate rule %q", key)
+		}
+	}
+	return pv, nil
+}
+
+type valFn func(field string, v reflect.Value, out *[]contract.FieldViolation)
+
+type valueValidator struct {
+	field string
+	path  []int
+	check valFn
+}
+
+func reqCheck(f string, v reflect.Value, vs *[]contract.FieldViolation) {
+	if isEmptyValue(v) {
+		*vs = append(*vs, contract.FieldViolation{Field: f, Rule: "required", Message: "must not be empty"})
+	}
+}
+
+func makeFieldValidators(field string, ft reflect.Type, path []int, pv parsedValidate, visiting map[reflect.Type]bool) ([]valueValidator, error) {
+	var out []valueValidator
+	add := func(fn valFn) { out = append(out, valueValidator{field: field, path: path, check: fn}) }
+	if pv.pre.required {
+		add(reqCheck)
+	}
+	if fn, err := buildScalarValidator(ft, pv.pre, field); err != nil {
+		return nil, err
+	} else if fn != nil {
+		add(fn)
+	}
+	if !pv.dive {
+		return out, nil
+	}
+	if ft.Kind() != reflect.Slice && ft.Kind() != reflect.Array {
+		return nil, fmt.Errorf("field %q: dive requires slice or array, got %s", field, ft.Kind())
+	}
+	elemFn, err := buildElemValidator(ft.Elem(), pv.post, field, visiting)
+	if err != nil {
+		return nil, err
+	}
+	add(func(f string, v reflect.Value, vs *[]contract.FieldViolation) {
+		for i := range v.Len() {
+			elemFn(fmt.Sprintf("%s[%d]", f, i), v.Index(i), vs)
+		}
+	})
+	return out, nil
+}
+
+func buildElemValidator(et reflect.Type, rules ruleSet, field string, visiting map[reflect.Type]bool) (valFn, error) {
+	nested, err := compileNestedStruct(et, visiting)
+	if err != nil {
+		return nil, err
+	}
+	scalar, err := buildScalarValidator(et, rules, field)
+	if err != nil {
+		return nil, err
+	}
+	return func(f string, v reflect.Value, vs *[]contract.FieldViolation) {
+		if rules.required {
+			reqCheck(f, v, vs)
+			if isEmptyValue(v) {
+				return
+			}
+		}
+		if rules.omitempty && isEmptyValue(v) {
+			return
+		}
+		if scalar != nil {
+			scalar(f, v, vs)
+		}
+		if nested != nil {
+			nested(f, v, vs)
+		}
+	}, nil
+}
+
+// compileNestedStruct compiles field validators for a struct or *struct while
+// tracking active ancestors in visiting to break self/mutual recursion cycles.
+func compileNestedStruct(ft reflect.Type, visiting map[reflect.Type]bool) (valFn, error) {
+	isPtr := ft.Kind() == reflect.Pointer
+	base := ft
+	if isPtr {
+		base = ft.Elem()
+	}
+	if base.Kind() != reflect.Struct || reflect.PointerTo(base).Implements(textUnmarshalerType) || visiting[base] {
+		return nil, nil
+	}
+	var nested []valueValidator
+	if err := walkStruct(base, nil, nil, nil, &nested, visiting); err != nil || len(nested) == 0 {
+		return nil, err
+	}
+	return func(f string, v reflect.Value, vs *[]contract.FieldViolation) {
+		if isPtr {
+			if v.IsNil() {
+				return
+			}
+			v = v.Elem()
+		}
+		for _, nv := range nested {
+			nv.check(f+"."+nv.field, v.FieldByIndex(nv.path), vs)
+		}
+	}, nil
+}
+
+func buildScalarValidator(ft reflect.Type, r ruleSet, field string) (valFn, error) {
+	isPtr := ft.Kind() == reflect.Pointer
+	base := ft
+	if isPtr {
+		base = ft.Elem()
+	}
+	kind := base.Kind()
+	hasNum := r.gt != nil || r.gte != nil || r.lt != nil || r.lte != nil
+	hasLen := r.min != nil || r.max != nil
+	isNum := kind >= reflect.Int && kind <= reflect.Float64 && kind != reflect.Uintptr
+	if (r.format != "" || len(r.oneOf) > 0) && kind != reflect.String {
+		return nil, fmt.Errorf("field %q: string rule requires string, got %s", field, ft)
+	}
+	if hasNum && !isNum {
+		return nil, fmt.Errorf("field %q: numeric rule requires numeric type, got %s", field, ft)
+	}
+	if hasLen && !isNum && kind != reflect.String && kind != reflect.Slice && kind != reflect.Map && kind != reflect.Array {
+		return nil, fmt.Errorf("field %q: min/max unsupported for %s", field, ft)
+	}
+	if r.format == "" && !hasNum && !hasLen && len(r.oneOf) == 0 {
+		return nil, nil
+	}
+	return func(f string, v reflect.Value, vs *[]contract.FieldViolation) {
+		if isPtr {
+			if v.IsNil() {
+				return
+			}
+			v = v.Elem()
+		}
+		if r.omitempty && isEmptyValue(v) {
+			return
+		}
+		switch kind {
+		case reflect.String:
+			checkString(f, v.String(), r, vs)
+		case reflect.Slice, reflect.Map, reflect.Array:
+			checkLen(f, v.Len(), r, vs)
+		default:
+			checkNum(f, floatOf(v), r, vs)
+		}
+	}, nil
+}
+
+func checkLen(f string, l int, r ruleSet, vs *[]contract.FieldViolation) {
+	if r.min != nil && float64(l) < *r.min {
+		*vs = append(*vs, contract.FieldViolation{Field: f, Rule: "min", Message: fmt.Sprintf("min length %g", *r.min)})
+	}
+	if r.max != nil && float64(l) > *r.max {
+		*vs = append(*vs, contract.FieldViolation{Field: f, Rule: "max", Message: fmt.Sprintf("max length %g", *r.max)})
+	}
+}
+
+func checkString(f, s string, r ruleSet, vs *[]contract.FieldViolation) {
+	if r.min != nil || r.max != nil {
+		checkLen(f, utf8.RuneCountInString(s), r, vs)
+	}
+	if len(r.oneOf) > 0 && !slices.Contains(r.oneOf, s) {
+		*vs = append(*vs, contract.FieldViolation{Field: f, Rule: "oneof", Message: "must be one of " + strings.Join(r.oneOf, "|")})
+	}
+	if r.format != "" && !validFormat(r.format, s) {
+		*vs = append(*vs, contract.FieldViolation{Field: f, Rule: r.format, Message: "invalid " + r.format})
+	}
+}
+
+func checkNum(f string, n float64, r ruleSet, vs *[]contract.FieldViolation) {
+	if math.IsNaN(n) || math.IsInf(n, 0) {
+		*vs = append(*vs, contract.FieldViolation{Field: f, Rule: "finite", Message: "must be finite"})
+		return
+	}
+	for _, c := range []struct {
+		p    *float64
+		bad  bool
+		rule string
+	}{
+		{r.min, r.min != nil && n < *r.min, "min"}, {r.max, r.max != nil && n > *r.max, "max"},
+		{r.gt, r.gt != nil && n <= *r.gt, "gt"}, {r.gte, r.gte != nil && n < *r.gte, "gte"},
+		{r.lt, r.lt != nil && n >= *r.lt, "lt"}, {r.lte, r.lte != nil && n > *r.lte, "lte"},
+	} {
+		if c.bad {
+			*vs = append(*vs, contract.FieldViolation{Field: f, Rule: c.rule, Message: fmt.Sprintf("%s %g", c.rule, *c.p)})
+		}
+	}
+}
+
+func validFormat(format, s string) bool {
+	switch format {
+	case "uuid":
+		if len(s) != 36 || s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-' {
+			return false
+		}
+		for i := range 36 {
+			c := s[i]
+			if i != 8 && i != 13 && i != 18 && i != 23 && (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+				return false
+			}
+		}
+		return true
+	case "email":
+		local, dom, ok := strings.Cut(s, "@")
+		return ok && local != "" && dom != "" && !strings.Contains(dom, "@") && strings.Contains(dom, ".") && !strings.ContainsAny(s, " \t\r\n")
+	case "url":
+		u, err := url.ParseRequestURI(s)
+		return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+	case "datetime":
+		_, err := time.Parse(time.RFC3339Nano, s)
+		return err == nil
+	}
+	return false
+}
+
+func floatOf(v reflect.Value) float64 {
+	switch v.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return float64(v.Int())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return float64(v.Uint())
+	default:
+		return v.Float()
+	}
+}
+
+func isEmptyValue(v reflect.Value) bool {
+	if v.Kind() == reflect.Slice || v.Kind() == reflect.Map {
+		return v.Len() == 0
+	}
+	return v.IsZero()
+}

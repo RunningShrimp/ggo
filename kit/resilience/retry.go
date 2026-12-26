@@ -2,50 +2,79 @@ package resilience
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"io"
 	"math/rand/v2"
+	"net/http"
 	"time"
 )
 
-// RetryConfig 描述 Context 感知重试（docs/design/02 §3.3）。
-type RetryConfig struct {
-	// MaxAttempts 是总尝试次数（含首次），必须 >= 1；1 表示不重试。
-	MaxAttempts int
-	// BaseDelay 是首次重试的基础退避；MaxDelay 是退避上限（Full Jitter 在
-	// [0, min(MaxDelay, BaseDelay*2^attempt)] 内均匀取值，防惊群）。
-	BaseDelay time.Duration
-	MaxDelay  time.Duration
-	// IsRetryable 判断错误是否可重试；nil 表示所有错误可重试。
-	IsRetryable func(error) bool
-	// Idempotent 显式声明操作幂等——非幂等操作禁止重试，构造期报错。
-	Idempotent bool
+type RetryOption func(*retryCfg) error
+type retryCfg struct {
+	maxAttempts         int
+	baseDelay, maxDelay time.Duration
+	idempotent          bool
+	isRetryable         func(error) bool
+	onRetry             func(int, error, time.Duration)
 }
 
-// Retry 以指数退避 + Full Jitter 重试 fn，直到成功、次数用尽、错误不可重试
-// 或 ctx 取消。等待一律通过 select 监听 ctx.Done 与 timer.C，取消信号毫秒级
-// 生效，且每次 defer timer.Stop 防泄漏。
-func Retry(ctx context.Context, cfg RetryConfig, fn func(ctx context.Context, attempt int) error) error {
-	if ctx == nil {
-		return fmt.Errorf("resilience: Retry requires a non-nil context")
+func ropt(ok bool, msg string, fn func(*retryCfg)) RetryOption {
+	return func(c *retryCfg) error {
+		if !ok {
+			return errors.New(msg)
+		}
+		fn(c)
+		return nil
 	}
-	if cfg.MaxAttempts < 1 {
-		return fmt.Errorf("resilience: Retry MaxAttempts must be >= 1, got %d", cfg.MaxAttempts)
-	}
-	if !cfg.Idempotent {
-		return fmt.Errorf("resilience: retry requires Idempotent=true declaration (docs/design/02 §3.3)")
-	}
-	if cfg.BaseDelay <= 0 {
-		cfg.BaseDelay = 50 * time.Millisecond
-	}
-	if cfg.MaxDelay <= 0 {
-		cfg.MaxDelay = 2 * time.Second
-	}
-	if cfg.MaxDelay < cfg.BaseDelay {
-		cfg.MaxDelay = cfg.BaseDelay
-	}
+}
+func WithMaxAttempts(n int) RetryOption {
+	return ropt(n >= 1, "resilience: maxAttempts < 1", func(c *retryCfg) { c.maxAttempts = n })
+}
+func WithBaseDelay(d time.Duration) RetryOption {
+	return ropt(d >= 0, "resilience: baseDelay < 0", func(c *retryCfg) { c.baseDelay = d })
+}
+func WithMaxDelay(d time.Duration) RetryOption {
+	return ropt(d >= 0, "resilience: maxDelay < 0", func(c *retryCfg) { c.maxDelay = d })
+}
+func WithIdempotent(v bool) RetryOption {
+	return ropt(true, "", func(c *retryCfg) { c.idempotent = v })
+}
+func WithIsRetryable(fn func(error) bool) RetryOption {
+	return ropt(true, "", func(c *retryCfg) { c.isRetryable = fn })
+}
+func WithOnRetry(fn func(int, error, time.Duration)) RetryOption {
+	return ropt(true, "", func(c *retryCfg) { c.onRetry = fn })
+}
 
-	var lastErr error
-	for attempt := 1; attempt <= cfg.MaxAttempts; attempt++ {
+func parseRetry(opts []RetryOption) (retryCfg, error) {
+	c := retryCfg{maxAttempts: 1, baseDelay: 50 * time.Millisecond, maxDelay: 2 * time.Second}
+	for _, o := range opts {
+		if o == nil {
+			return c, errors.New("resilience: nil option")
+		}
+		if err := o(&c); err != nil {
+			return c, err
+		}
+	}
+	if !c.idempotent {
+		return c, errors.New("resilience: retry requires Idempotent=true")
+	}
+	return c, nil
+}
+
+func Retry(ctx context.Context, fn func(context.Context, int) error, opts ...RetryOption) error {
+	if ctx == nil {
+		return errors.New("resilience: nil context")
+	}
+	c, err := parseRetry(opts)
+	if err != nil {
+		return err
+	}
+	limit := min(c.baseDelay, c.maxDelay)
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		err := fn(ctx, attempt)
 		if err == nil {
 			return nil
@@ -53,29 +82,162 @@ func Retry(ctx context.Context, cfg RetryConfig, fn func(ctx context.Context, at
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		lastErr = err
-		if attempt == cfg.MaxAttempts {
-			break
-		}
-		if cfg.IsRetryable != nil && !cfg.IsRetryable(err) {
+		if attempt == c.maxAttempts || (c.isRetryable != nil && !c.isRetryable(err)) {
 			return err
 		}
-
-		// 指数退避 + Full Jitter：delay ∈ [0, cap)，cap 随尝试翻倍直至 MaxDelay。
-		cap := cfg.BaseDelay << uint(attempt-1)
-		if cap > cfg.MaxDelay {
-			cap = cfg.MaxDelay
+		var d time.Duration
+		if limit > 0 {
+			d = time.Duration(rand.Int64N(int64(limit)))
 		}
-		delay := time.Duration(rand.Int64N(int64(cap)))
-
-		timer := time.NewTimer(delay)
+		if c.onRetry != nil {
+			c.onRetry(attempt, err, d)
+		}
+		t := time.NewTimer(d)
 		select {
 		case <-ctx.Done():
-			timer.Stop()
+			t.Stop()
 			return ctx.Err()
-		case <-timer.C:
-			timer.Stop()
+		case <-t.C:
+		}
+		limit += min(limit, c.maxDelay-limit)
+	}
+}
+
+type OutboundOption func(*outboundRT) error
+
+func WithOutboundBreaker(b *CircuitBreaker) OutboundOption {
+	return func(rt *outboundRT) error { rt.breaker = b; return nil }
+}
+func WithAttemptTimeout(d time.Duration) OutboundOption {
+	return func(rt *outboundRT) error {
+		if d <= 0 {
+			return errors.New("resilience: attemptTimeout <= 0")
+		}
+		rt.attemptTimeout = d
+		return nil
+	}
+}
+func WithMinRemainingBudget(d time.Duration) OutboundOption {
+	return func(rt *outboundRT) error {
+		if d < 0 {
+			return errors.New("resilience: minRemainingBudget < 0")
+		}
+		rt.minBudget = d
+		return nil
+	}
+}
+func WithOutboundRetry(opts ...RetryOption) OutboundOption {
+	return func(rt *outboundRT) error {
+		c, err := parseRetry(opts)
+		rt.retryOpts, rt.isRetryable, rt.maxAttempts, rt.hasRetry = opts, c.isRetryable, c.maxAttempts, c.maxAttempts > 1
+		return err
+	}
+}
+
+type outboundRT struct {
+	base                      http.RoundTripper
+	breaker                   *CircuitBreaker
+	attemptTimeout, minBudget time.Duration
+	retryOpts                 []RetryOption
+	isRetryable               func(error) bool
+	maxAttempts               int
+	hasRetry                  bool
+}
+
+func OutboundRoundTripper(base http.RoundTripper, opts ...OutboundOption) (http.RoundTripper, error) {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	rt := &outboundRT{base: base}
+	for _, o := range opts {
+		if o == nil {
+			return nil, errors.New("resilience: nil option")
+		}
+		if err := o(rt); err != nil {
+			return nil, err
 		}
 	}
-	return lastErr
+	return rt, nil
+}
+
+var errRetryStatus = errors.New("resilience: retryable HTTP status")
+
+func (rt *outboundRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	if rt.minBudget > 0 {
+		if dl, ok := req.Context().Deadline(); ok && time.Until(dl) < rt.minBudget {
+			return nil, context.DeadlineExceeded
+		}
+	}
+	canRetry := rt.hasRetry && (req.Method == "GET" || req.Method == "HEAD" || req.Method == "OPTIONS" || req.Method == "PUT" || req.Method == "DELETE") && (req.Body == nil || req.GetBody != nil)
+	var resp *http.Response
+	exec := func(ctx context.Context, attempt int) error {
+		aCtx := ctx
+		var cancel context.CancelFunc
+		keep := false
+		if rt.attemptTimeout > 0 {
+			aCtx, cancel = context.WithTimeout(ctx, rt.attemptTimeout)
+			defer func() {
+				if !keep {
+					cancel()
+				}
+			}()
+		}
+		clone := req.Clone(aCtx)
+		if attempt > 1 && req.GetBody != nil {
+			b, err := req.GetBody()
+			if err != nil {
+				return err
+			}
+			clone.Body = b
+		}
+		var err error
+		statusRetry := false
+		do := func(c context.Context) error {
+			resp, err = rt.base.RoundTrip(clone.WithContext(c))
+			if err == nil && isRetryStatus(resp.StatusCode) {
+				statusRetry = true
+				return errRetryStatus
+			}
+			return err
+		}
+		if rt.breaker != nil {
+			err = rt.breaker.Execute(aCtx, do)
+		} else {
+			err = do(aCtx)
+		}
+		if statusRetry && errors.Is(err, errRetryStatus) {
+			wantsRetry := canRetry && attempt < rt.maxAttempts && (rt.isRetryable == nil || rt.isRetryable(errRetryStatus))
+			if wantsRetry {
+				if resp.Body != nil {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+					_ = resp.Body.Close()
+				}
+				resp = nil
+				return errRetryStatus
+			}
+			err = nil
+		}
+		if err == nil && cancel != nil && resp != nil && resp.Body != nil {
+			keep = true
+			resp.Body = cancelBody{ReadCloser: resp.Body, cancel: cancel}
+		}
+		return err
+	}
+	if !canRetry {
+		return resp, exec(req.Context(), 1)
+	}
+	return resp, Retry(req.Context(), exec, rt.retryOpts...)
+}
+
+func isRetryStatus(code int) bool { return code == 502 || code == 503 || code == 504 }
+
+type cancelBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b cancelBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
 }

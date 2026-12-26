@@ -5,10 +5,12 @@
 package migration
 
 import (
+	"context"
 	"strconv"
 	"sync"
 
-	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/core/contract"
+	"github.com/RunningShrimp/ggo/core/httpx"
 )
 
 // OrderStore 是最小订单存储：seq 编号 + 状态机（pending → cancelled）。
@@ -58,15 +60,20 @@ func (s *OrderStore) Create(owner, sku string, quantity int) *Order {
 		Owner:    owner,
 	}
 	s.orders[o.ID] = o
-	return o
+	cp := *o
+	return &cp
 }
 
-// Get 按编号取订单。
+// Get 按编号取订单快照，避免并发 Cancel 与调用方读写同一指针产生数据竞态。
 func (s *OrderStore) Get(id string) (*Order, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o, ok := s.orders[id]
-	return o, ok
+	if !ok {
+		return nil, false
+	}
+	cp := *o
+	return &cp, true
 }
 
 // Cancel 仅允许 pending → cancelled；返回是否生效。
@@ -106,18 +113,15 @@ type Module struct {
 // NewModule 绑定存储。
 func NewModule(store *OrderStore) *Module { return &Module{store: store} }
 
-// Name 实现 core.Module。
-func (m *Module) Name() string { return "migration" }
-
 // Routes 声明契约：create 201 / get 需登录 / cancel 需 order:cancel。
-func (m *Module) Routes(r *core.Router) {
-	v1 := r.Group("/v1")
-	core.Post(v1, "/orders", m.create,
-		core.RequirePerm("order:create"),
-		core.StatusCode(201),
+func (m *Module) Routes(s *httpx.Server) {
+	v1 := s.Group("/v1")
+	httpx.Post(v1, "/orders", m.create,
+		httpx.RequirePerm("order:create"),
+		httpx.SuccessStatus(201),
 	)
-	core.Get(v1, "/orders/{id}", m.get, core.RequireAuth())
-	core.Post(v1, "/orders/{id}/cancel", m.cancel, core.RequirePerm("order:cancel"))
+	httpx.Get(v1, "/orders/{id}", m.get, httpx.RequireAuth())
+	httpx.Post(v1, "/orders/{id}/cancel", m.cancel, httpx.RequirePerm("order:cancel"))
 }
 
 type CreateReq struct {
@@ -133,7 +137,7 @@ type CreateResp struct {
 }
 
 type ActionReq struct {
-	ID string `bind:"path:id" validate:"required"`
+	ID string `path:"id" validate:"required"`
 }
 
 type ActionResp struct {
@@ -141,35 +145,35 @@ type ActionResp struct {
 	Status string `json:"status"`
 }
 
-func (m *Module) create(c *core.Context, req *CreateReq) (*CreateResp, error) {
-	p, _ := c.Principal()
+func (m *Module) create(ctx context.Context, req CreateReq) (CreateResp, error) {
+	p, _ := contract.PrincipalFromContext(ctx)
 	o := m.store.Create(p.Subject, req.SKU, req.Quantity)
-	return &CreateResp{ID: o.ID, SKU: o.SKU, Quantity: o.Quantity, Status: o.Status}, nil
+	return CreateResp{ID: o.ID, SKU: o.SKU, Quantity: o.Quantity, Status: o.Status}, nil
 }
 
-func (m *Module) get(c *core.Context, req *ActionReq) (*ActionResp, error) {
-	p, _ := c.Principal()
+func (m *Module) get(ctx context.Context, req ActionReq) (ActionResp, error) {
+	p, _ := contract.PrincipalFromContext(ctx)
 	o, ok := m.store.Get(req.ID)
 	if !ok {
-		return nil, core.NewError(core.KindNotFound, CodeOrderNotFound, "order "+req.ID+" not found")
+		return ActionResp{}, contract.NewError(contract.KindNotFound, CodeOrderNotFound, "order "+req.ID+" not found")
 	}
 	if o.Owner != p.Subject {
-		return nil, core.NewError(core.KindForbidden, CodeNotOwned, "order "+req.ID+" is not owned by "+p.Subject)
+		return ActionResp{}, contract.NewError(contract.KindForbidden, CodeNotOwned, "order "+req.ID+" is not owned by "+p.Subject)
 	}
-	return &ActionResp{ID: o.ID, Status: o.Status}, nil
+	return ActionResp{ID: o.ID, Status: o.Status}, nil
 }
 
-func (m *Module) cancel(c *core.Context, req *ActionReq) (*ActionResp, error) {
-	p, _ := c.Principal()
+func (m *Module) cancel(ctx context.Context, req ActionReq) (ActionResp, error) {
+	p, _ := contract.PrincipalFromContext(ctx)
 	o, ok := m.store.Get(req.ID)
 	if !ok {
-		return nil, core.NewError(core.KindNotFound, CodeOrderNotFound, "order "+req.ID+" not found")
+		return ActionResp{}, contract.NewError(contract.KindNotFound, CodeOrderNotFound, "order "+req.ID+" not found")
 	}
 	if o.Owner != p.Subject {
-		return nil, core.NewError(core.KindForbidden, CodeNotOwned, "order "+req.ID+" is not owned by "+p.Subject)
+		return ActionResp{}, contract.NewError(contract.KindForbidden, CodeNotOwned, "order "+req.ID+" is not owned by "+p.Subject)
 	}
 	if !m.store.Cancel(req.ID) {
-		return nil, core.NewError(core.KindConflict, CodeInvalidState, "only pending orders can be cancelled")
+		return ActionResp{}, contract.NewError(contract.KindConflict, CodeInvalidState, "only pending orders can be cancelled")
 	}
-	return &ActionResp{ID: o.ID, Status: o.Status}, nil
+	return ActionResp{ID: o.ID, Status: StatusCancelled}, nil
 }

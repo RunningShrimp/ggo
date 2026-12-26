@@ -1,23 +1,29 @@
-// Command ggo is the framework gate CLI. Phase 2 contract (docs/
-// harness-and-boundaries.md §3): `ggo check --mode=diff --format=json`
-// enforces zero new drift; audit mode reports full debt. Exit codes:
-// 0 gate passed, 1 violations present, 2 usage or infra error.
+// Command ggo is the headless framework harness CLI.
+// Exit codes: 0 passed, 1 violations/failure, 2 usage/config error, 3 missing dependency.
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"time"
 
 	"github.com/RunningShrimp/ggo/analyzer"
+	"github.com/RunningShrimp/ggo/cmd/ggo/mcp"
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const version = "0.4.0"
+const version = "0.6.0-rc"
 
-func main() {
-	os.Exit(run(os.Args[1:]))
-}
+var pruneHintRe = regexp.MustCompile(`^(\S+)\s+(.+?)\s+\(owner ([^)]*)\): stale baseline`)
+
+func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
 	if len(args) == 0 {
@@ -25,14 +31,22 @@ func run(args []string) int {
 		return 2
 	}
 	switch args[0] {
+	case "new":
+		return cmdNew(args[1:])
+	case "gen":
+		return cmdGen(args[1:])
 	case "check":
 		return cmdCheck(args[1:])
 	case "map":
 		return cmdMap(args[1:])
 	case "docs":
 		return cmdDocs(args[1:])
+	case "sdk":
+		return cmdSDK(args[1:])
 	case "delta":
 		return cmdDelta(args[1:])
+	case "baseline":
+		return cmdBaseline(args[1:])
 	case "mcp":
 		return cmdMCP(args[1:])
 	case "version":
@@ -49,59 +63,36 @@ func run(args []string) int {
 }
 
 func cmdCheck(args []string) int {
-	fs := flag.NewFlagSet("ggo check", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	root := fs.String("root", ".", "project root to analyze")
-	mode := fs.String("mode", analyzer.ModeDiff, "gate mode: diff (changed files only) | audit (all files)")
-	base := fs.String("base", "HEAD", "git ref diff mode compares against")
-	format := fs.String("format", "text", "output format: text | json")
-	maxItems := fs.Int("max-items", 50, "maximum violations printed")
-	config := fs.String("config", "", "path to ggo.yaml (default: search upward from --root)")
-	if err := fs.Parse(args); err != nil {
+	fs := newFlags("ggo check")
+	root := fs.String("root", ".", "project root")
+	mode := fs.String("mode", analyzer.ModeDiff, "diff | audit")
+	base := fs.String("base", "HEAD", "git diff base")
+	format := fs.String("format", "text", "text | json")
+	maxItems := fs.Int("max-items", 50, "max violations printed")
+	config := fs.String("config", "", "path to ggo.json")
+	if fs.Parse(args) != nil || fs.NArg() > 0 || (*mode != analyzer.ModeDiff && *mode != analyzer.ModeAudit) || (*format != "text" && *format != "json") {
 		return 2
 	}
-	if fs.NArg() > 0 {
-		fmt.Fprintf(os.Stderr, "ggo check: unexpected positional arguments: %v\n", fs.Args())
-		return 2
-	}
-	if *mode != analyzer.ModeDiff && *mode != analyzer.ModeAudit {
-		fmt.Fprintf(os.Stderr, "ggo check: --mode must be diff|audit, got %q\n", *mode)
-		return 2
-	}
-	if *format != "text" && *format != "json" {
-		fmt.Fprintf(os.Stderr, "ggo check: --format must be text|json, got %q\n", *format)
-		return 2
-	}
-
-	rep, err := analyzer.Run(analyzer.Options{
-		Root:       *root,
-		Mode:       *mode,
-		DiffBase:   *base,
-		MaxItems:   *maxItems,
-		ConfigPath: *config,
-	})
+	rep, err := analyzer.Run(analyzer.Options{Root: *root, Mode: *mode, DiffBase: *base, MaxItems: *maxItems, ConfigPath: *config})
 	if err != nil {
 		if *format == "json" {
-			out := map[string]any{"tool": "ggo-analyzer", "mode": *mode, "passed": false, "error": err.Error()}
-			enc := json.NewEncoder(os.Stdout)
-			enc.SetIndent("", "  ")
-			_ = enc.Encode(out)
-		} else {
-			fmt.Fprintf(os.Stderr, "ggo check: %v\n", err)
-		}
-		return 2
-	}
-
-	switch *format {
-	case "json":
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(rep); err != nil {
-			fmt.Fprintf(os.Stderr, "ggo check: encode report: %v\n", err)
+			_ = writeJSON(map[string]any{"tool": "ggo-analyzer", "mode": *mode, "passed": false, "error": err.Error()}, false)
 			return 2
 		}
-	default:
-		printText(rep)
+		return failMsg("ggo check", err)
+	}
+	if *format == "json" {
+		if rc := writeJSON(rep, false); rc != 0 {
+			return rc
+		}
+	} else {
+		fmt.Printf("ggo %s (%s): passed=%v — %d violation(s)\n", rep.Tool, rep.Mode, rep.Passed, rep.Total)
+		for _, v := range rep.Violations {
+			fmt.Printf("  %s:%d:%d [%s/%s] %s\n", v.Path, v.Line, v.Column, v.Rule, v.Severity, v.Reason)
+		}
+		for _, h := range rep.PruneHints {
+			fmt.Printf("  prune: %s\n", h)
+		}
 	}
 	if rep.Passed {
 		return 0
@@ -109,46 +100,173 @@ func cmdCheck(args []string) int {
 	return 1
 }
 
-func printText(rep analyzer.Report) {
-	verdict := "PASS"
-	if !rep.Passed {
-		verdict = "FAIL"
+func cmdSDK(args []string) int {
+	if len(args) == 0 || args[0] != "gen" {
+		return failMsg("ggo sdk", fmt.Errorf("usage: ggo sdk gen --lang go|java|ts --spec FILE --out DIR"))
 	}
-	fmt.Printf("ggo %s (%s): %s — %d violation(s)\n", rep.Tool, rep.Mode, verdict, rep.Total)
-	for _, v := range rep.Violations {
-		fmt.Printf("  %s:%d:%d [%s/%s] %s\n", v.Path, v.Line, v.Column, v.Rule, v.Severity, v.Reason)
-		fmt.Printf("    | %s\n", v.Context)
-		if v.SuggestedFix != "" {
-			fmt.Printf("    fix: %s\n", v.SuggestedFix)
+	fs := newFlags("ggo sdk gen")
+	lang, spec, out, format := fs.String("lang", "", "go|java|ts"), fs.String("spec", "", "OpenAPI spec"), fs.String("out", "", "output dir"), fs.String("format", "text", "text|json")
+	if fs.Parse(args[1:]) != nil || fs.NArg() > 0 || *spec == "" || *out == "" {
+		return 2
+	}
+	var tool string
+	var toolArgs []string
+	switch *lang {
+	case "go":
+		tool, toolArgs = "oapi-codegen", []string{"-package", "sdk", "-generate", "types,client", "-o", filepath.Join(*out, "client.go"), *spec}
+	case "java":
+		tool, toolArgs = "openapi-generator", []string{"generate", "-g", "java", "-i", *spec, "-o", *out}
+	case "ts":
+		tool, toolArgs = "openapi-generator", []string{"generate", "-g", "typescript-fetch", "-i", *spec, "-o", *out}
+	default:
+		return failMsg("ggo sdk gen", fmt.Errorf("--lang must be go|java|ts, got %q", *lang))
+	}
+	if _, err := os.Stat(*spec); err != nil {
+		return failMsg("ggo sdk gen", err)
+	}
+	bin, err := exec.LookPath(tool)
+	if err != nil {
+		if *format == "json" {
+			_ = writeJSON(map[string]any{"tool": "ggo-sdk", "error": "missing external dependency", "dependency": tool}, false)
+		} else {
+			fmt.Fprintf(os.Stderr, "ggo sdk gen: %q not found in PATH\n", tool)
+		}
+		return 3
+	}
+	if err := os.MkdirAll(*out, 0o755); err != nil {
+		return failMsg("ggo sdk gen", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if output, err := exec.CommandContext(ctx, bin, toolArgs...).CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "ggo sdk gen: %s failed: %v\n%s\n", tool, err, output)
+		return 1
+	}
+	if *format == "json" {
+		return writeJSON(map[string]any{"tool": "ggo-sdk", "lang": *lang, "out": *out, "generator": tool}, false)
+	}
+	fmt.Printf("generated %s SDK in %s using %s\n", *lang, *out, tool)
+	return 0
+}
+
+func cmdBaseline(args []string) int {
+	if len(args) == 0 || args[0] != "prune" {
+		return failMsg("ggo baseline", fmt.Errorf("usage: ggo baseline prune [--root=DIR] [--config=FILE]"))
+	}
+	fs := newFlags("ggo baseline prune")
+	root, config, format := fs.String("root", ".", "project root"), fs.String("config", "", "ggo.json path"), fs.String("format", "text", "text|json")
+	if fs.Parse(args[1:]) != nil || fs.NArg() > 0 {
+		return 2
+	}
+	rootAbs, err := filepath.Abs(*root)
+	if err != nil {
+		return failMsg("ggo baseline prune", err)
+	}
+	cfgPath := *config
+	if cfgPath == "" {
+		cfgPath = filepath.Join(rootAbs, "ggo.json")
+	}
+	cfg, err := analyzer.LoadConfig(cfgPath)
+	if err != nil {
+		return failMsg("ggo baseline prune", err)
+	}
+	cfgDir := filepath.Dir(cfgPath)
+	base, err := analyzer.LoadBaseline(cfgDir, cfg.BaselinePath)
+	if err != nil {
+		return failMsg("ggo baseline prune", err)
+	}
+	rep, err := analyzer.Run(analyzer.Options{Root: rootAbs, Mode: analyzer.ModeAudit, ConfigPath: cfgPath, MaxItems: 100000})
+	if err != nil {
+		return failMsg("ggo baseline prune", err)
+	}
+	if slices.ContainsFunc(rep.Violations, func(v analyzer.Violation) bool { return v.Rule == "GOCOMPILE" }) {
+		fmt.Fprintln(os.Stderr, "ggo baseline prune: refusing to prune while GOCOMPILE errors exist")
+		return 1
+	}
+	stale := map[string]int{}
+	for _, hint := range rep.PruneHints {
+		if m := pruneHintRe.FindStringSubmatch(hint); len(m) == 4 {
+			stale[m[1]+"\x00"+m[2]+"\x00"+m[3]]++
 		}
 	}
-	if rep.Truncated {
-		fmt.Printf("  ... output truncated at %d items (total %d); raise --max-items to see more\n", len(rep.Violations), rep.Total)
+	now, kept, removed := time.Now(), []analyzer.BaselineEntry{}, 0
+	for _, e := range base.Entries {
+		exp, perr := time.Parse(time.RFC3339, e.ExpiresAt)
+		k := e.Rule + "\x00" + e.File + "\x00" + e.Owner
+		if perr == nil && !now.After(exp) && stale[k] > 0 {
+			stale[k]--
+			removed++
+			continue
+		}
+		kept = append(kept, e)
 	}
-	for _, h := range rep.PruneHints {
-		fmt.Printf("  prune: %s\n", h)
+	if removed > 0 && base.Path != "" {
+		target := base.Path
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(cfgDir, target)
+		}
+		if err := os.WriteFile(target, analyzer.BaselineJSON(kept), 0o644); err != nil {
+			return failMsg("ggo baseline prune", err)
+		}
 	}
+	if *format == "json" {
+		return writeJSON(map[string]any{"tool": "ggo-baseline", "removed": removed, "kept": len(kept)}, false)
+	}
+	fmt.Printf("pruned %d stale baseline entry(ies), kept %d\n", removed, len(kept))
+	return 0
+}
+
+func cmdMCP(args []string) int {
+	fs := newFlags("ggo mcp")
+	root, maxChars, timeout := fs.String("root", ".", "project root"), fs.Int("max-chars", 12000, "max chars"), fs.Int("test-timeout", 120, "test timeout seconds")
+	if fs.Parse(args) != nil || fs.NArg() > 0 {
+		return 2
+	}
+	srv, err := mcp.NewServer(mcp.WithRoot(*root), mcp.WithMaxChars(*maxChars), mcp.WithTestTimeout(*timeout))
+	if err != nil {
+		return failMsg("ggo mcp", err)
+	}
+	if err := srv.Run(context.Background(), &sdkmcp.StdioTransport{}); err != nil {
+		return failMsg("ggo mcp", err)
+	}
+	return 0
+}
+
+func writeJSON(v any, compact bool) int {
+	enc := json.NewEncoder(os.Stdout)
+	if !compact {
+		enc.SetIndent("", "  ")
+	}
+	if err := enc.Encode(v); err != nil {
+		return failMsg("ggo", err)
+	}
+	return 0
+}
+
+func newFlags(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	return fs
+}
+
+func failMsg(cmd string, err error) int {
+	fmt.Fprintf(os.Stderr, "%s: %v\n", cmd, err)
+	return 2
 }
 
 func usage() {
-	fmt.Print(`ggo — gGo framework gate CLI
-
+	fmt.Print(`ggo — gGo framework harness CLI
 Usage:
-  ggo check [flags]     run the analyzer gate
-  ggo map [flags]       render a compact route map from a snapshot
-  ggo docs llms [flags] render llms.txt from a snapshot
-  ggo delta [flags]    compare two contract snapshots
-  ggo version           print the CLI version
-  ggo help              this text
-
-Check flags:
-  --root DIR        project root to analyze (default ".")
-  --mode MODE       diff (changed files only, default) | audit (all files)
-  --base REF        git ref diff mode compares against (default HEAD)
-  --format FMT      text | json (default text)
-  --max-items N     maximum violations printed (default 50)
-  --config FILE     ggo.yaml override (default: search upward from --root)
-
-Exit codes: 0 gate passed, 1 violations found, 2 usage or infrastructure error.
+  ggo new <app> [flags]       scaffold Clean Arch starter project
+  ggo gen module <name>       generate vertical-slice module
+  ggo check [flags]           run analyzer gate (--config=ggo.json)
+  ggo map [flags]             AST route/auth/dep map (optional --snapshot)
+  ggo docs [flags]            emit openapi.json and llms.txt
+  ggo sdk gen [flags]         wrap oapi-codegen / openapi-generator
+  ggo delta [flags]           bidirectional OpenAPI 3.1.0 diff
+  ggo baseline prune [flags]  remove stale baseline entries
+  ggo mcp [flags]             run official MCP SDK stdio server
+  ggo version | help          print version or help
+Exit codes: 0 pass, 1 fail/diff, 2 usage/config, 3 missing dependency.
 `)
 }

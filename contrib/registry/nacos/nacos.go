@@ -1,0 +1,596 @@
+// Package nacosregistry adapts github.com/nacos-group/nacos-sdk-go/v2 to
+// core/spi.Registry, core/spi.Discovery, and core/host.Component with
+// Spring Cloud Alibaba metadata alignment.
+package nacosregistry
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net"
+	"net/url"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/spi"
+	"github.com/nacos-group/nacos-sdk-go/v2/clients"
+	"github.com/nacos-group/nacos-sdk-go/v2/common/constant"
+	"github.com/nacos-group/nacos-sdk-go/v2/model"
+	"github.com/nacos-group/nacos-sdk-go/v2/vo"
+)
+
+const (
+	defaultName        = "nacos-registry"
+	defaultGroup       = "DEFAULT_GROUP"
+	defaultCluster     = "DEFAULT"
+	defaultInitTimeout = 5 * time.Second
+)
+
+var (
+	_ spi.Registry   = (*Registry)(nil)
+	_ spi.Discovery  = (*Registry)(nil)
+	_ host.Component = (*Registry)(nil)
+	_ host.Starter   = (*Registry)(nil)
+	_ host.Stopper   = (*Registry)(nil)
+)
+
+// NamingClient is the minimal Nacos naming client contract satisfied by
+// github.com/nacos-group/nacos-sdk-go/v2/clients/naming_client.INamingClient.
+type NamingClient interface {
+	RegisterInstance(param vo.RegisterInstanceParam) (bool, error)
+	DeregisterInstance(param vo.DeregisterInstanceParam) (bool, error)
+	SelectInstances(param vo.SelectInstancesParam) ([]model.Instance, error)
+	Subscribe(param *vo.SubscribeParam) error
+	Unsubscribe(param *vo.SubscribeParam) error
+	CloseClient()
+}
+
+type namingClient = NamingClient
+
+// Option configures a Nacos Registry/Discovery adapter.
+type Option func(*config) error
+
+type config struct {
+	name          string
+	namespace     string
+	group         string
+	cluster       string
+	serverConfigs []constant.ServerConfig
+	clientConfig  *constant.ClientConfig
+	initTimeout   time.Duration
+	client        namingClient
+	clientFactory func() (namingClient, error)
+}
+
+func WithName(name string) Option {
+	return func(c *config) error {
+		if name == "" {
+			return errors.New("nacosregistry: name must be non-empty")
+		}
+		c.name = name
+		return nil
+	}
+}
+
+func WithNamespace(ns string) Option {
+	return func(c *config) error {
+		c.namespace = ns
+		return nil
+	}
+}
+
+func WithGroup(group string) Option {
+	return func(c *config) error {
+		if group == "" {
+			return errors.New("nacosregistry: group must be non-empty")
+		}
+		c.group = group
+		return nil
+	}
+}
+
+func WithCluster(cluster string) Option {
+	return func(c *config) error {
+		if cluster == "" {
+			return errors.New("nacosregistry: cluster must be non-empty")
+		}
+		c.cluster = cluster
+		return nil
+	}
+}
+
+func WithServerConfigs(cfgs []constant.ServerConfig) Option {
+	return func(c *config) error {
+		if len(cfgs) == 0 {
+			return errors.New("nacosregistry: serverConfigs must be non-empty")
+		}
+		c.serverConfigs = append([]constant.ServerConfig(nil), cfgs...)
+		return nil
+	}
+}
+
+func WithClientConfig(cfg constant.ClientConfig) Option {
+	return func(c *config) error {
+		cp := cfg
+		c.clientConfig = &cp
+		return nil
+	}
+}
+
+func WithInitTimeout(d time.Duration) Option {
+	return func(c *config) error {
+		if d <= 0 {
+			return errors.New("nacosregistry: init timeout must be positive")
+		}
+		c.initTimeout = d
+		return nil
+	}
+}
+
+// WithClient injects a custom NamingClient (for instrumentation or protocol drills).
+func WithClient(cl NamingClient) Option {
+	return withClient(cl)
+}
+
+func withClient(cl namingClient) Option {
+	return func(c *config) error {
+		if cl == nil {
+			return errors.New("nacosregistry: client must not be nil")
+		}
+		c.client = cl
+		return nil
+	}
+}
+
+func withClientFactory(fn func() (namingClient, error)) Option {
+	return func(c *config) error {
+		if fn == nil {
+			return errors.New("nacosregistry: client factory must not be nil")
+		}
+		c.clientFactory = fn
+		return nil
+	}
+}
+
+// Registry implements spi.Registry, spi.Discovery, and host.Component.
+type Registry struct {
+	cfg      config
+	mu       sync.Mutex
+	client   namingClient
+	stopped  bool
+	watchers []*nacosWatcher
+}
+
+// New constructs a validated Nacos Registry/Discovery adapter.
+func New(opts ...Option) (*Registry, error) {
+	cfg := config{
+		name:        defaultName,
+		group:       defaultGroup,
+		cluster:     defaultCluster,
+		initTimeout: defaultInitTimeout,
+	}
+	for _, opt := range opts {
+		if opt == nil {
+			return nil, errors.New("nacosregistry: nil option")
+		}
+		if err := opt(&cfg); err != nil {
+			return nil, err
+		}
+	}
+	return &Registry{cfg: cfg, client: cfg.client}, nil
+}
+
+func (r *Registry) Name() string { return r.cfg.name }
+
+func (r *Registry) OnStart(ctx context.Context) error {
+	_, err := r.ensureClient(ctx)
+	return err
+}
+
+func (r *Registry) OnStop(_ context.Context) error {
+	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		return nil
+	}
+	r.stopped = true
+	watchers := append([]*nacosWatcher(nil), r.watchers...)
+	r.watchers = nil
+	cl := r.client
+	r.mu.Unlock()
+
+	var errs []error
+	for _, w := range watchers {
+		if err := w.Stop(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if cl != nil {
+		cl.CloseClient()
+	}
+	return errors.Join(errs...)
+}
+
+func (r *Registry) Register(ctx context.Context, inst spi.ServiceInstance) error {
+	cl, err := r.ensureClient(ctx)
+	if err != nil {
+		return err
+	}
+	param, err := buildRegisterParam(inst, r.cfg)
+	if err != nil {
+		return err
+	}
+	ok, err := cl.RegisterInstance(param)
+	if err != nil {
+		return fmt.Errorf("nacosregistry: register %s: %w", inst.Name, err)
+	}
+	if !ok {
+		return fmt.Errorf("nacosregistry: register %s returned false", inst.Name)
+	}
+	return nil
+}
+
+func (r *Registry) Deregister(ctx context.Context, inst spi.ServiceInstance) error {
+	cl, err := r.ensureClient(ctx)
+	if err != nil {
+		return err
+	}
+	ip, port, _, err := parseEndpoint(inst.Endpoints)
+	if err != nil {
+		return err
+	}
+	group := inst.Group
+	if group == "" {
+		group = r.cfg.group
+	}
+	cluster := inst.Cluster
+	if cluster == "" {
+		cluster = r.cfg.cluster
+	}
+	ok, err := cl.DeregisterInstance(vo.DeregisterInstanceParam{
+		Ip:          ip,
+		Port:        port,
+		ServiceName: inst.Name,
+		GroupName:   group,
+		Cluster:     cluster,
+		Ephemeral:   inst.Ephemeral,
+	})
+	if err != nil {
+		return fmt.Errorf("nacosregistry: deregister %s: %w", inst.Name, err)
+	}
+	if !ok {
+		return fmt.Errorf("nacosregistry: deregister %s returned false", inst.Name)
+	}
+	return nil
+}
+
+func (r *Registry) Instances(ctx context.Context, service string) ([]spi.ServiceInstance, error) {
+	cl, err := r.ensureClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	list, err := cl.SelectInstances(vo.SelectInstancesParam{
+		ServiceName: service,
+		GroupName:   r.cfg.group,
+		HealthyOnly: true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("nacosregistry: select instances %s: %w", service, err)
+	}
+	out := make([]spi.ServiceInstance, 0, len(list))
+	for _, m := range list {
+		out = append(out, convertInstance(m, r.cfg.group, r.cfg.namespace))
+	}
+	return out, nil
+}
+
+func (r *Registry) Watch(ctx context.Context, service string) (spi.Watcher, error) {
+	cl, err := r.ensureClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	w := &nacosWatcher{
+		cl:        cl,
+		service:   service,
+		group:     r.cfg.group,
+		namespace: r.cfg.namespace,
+		ch:        make(chan []spi.ServiceInstance, 8),
+		done:      make(chan struct{}),
+	}
+	w.param = &vo.SubscribeParam{
+		ServiceName: service,
+		GroupName:   r.cfg.group,
+		SubscribeCallback: func(services []model.Instance, err error) {
+			if err != nil {
+				slog.WarnContext(ctx, "nacosregistry: subscribe callback error",
+					"service", service, "group", r.cfg.group, "error", err)
+				return
+			}
+			out := make([]spi.ServiceInstance, 0, len(services))
+			for _, m := range services {
+				if !m.Healthy || !m.Enable || m.Weight <= 0 {
+					continue
+				}
+				out = append(out, convertInstance(m, r.cfg.group, r.cfg.namespace))
+			}
+			w.push(out)
+		},
+	}
+
+	// Subscribe first, then re-read to eliminate the watch gap.
+	if err := cl.Subscribe(w.param); err != nil {
+		return nil, fmt.Errorf("nacosregistry: subscribe %s: %w", service, err)
+	}
+	if initial, err := r.Instances(ctx, service); err == nil {
+		w.push(initial)
+	}
+
+	r.mu.Lock()
+	r.watchers = append(r.watchers, w)
+	r.mu.Unlock()
+
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = w.Stop()
+		case <-w.done:
+		}
+	}()
+	return w, nil
+}
+
+type nacosWatcher struct {
+	cl        namingClient
+	service   string
+	group     string
+	namespace string
+	param     *vo.SubscribeParam
+	ch        chan []spi.ServiceInstance
+	done      chan struct{}
+	once      sync.Once
+}
+
+func (w *nacosWatcher) push(insts []spi.ServiceInstance) {
+	select {
+	case <-w.done:
+		return
+	case w.ch <- insts:
+	default:
+		// Replace stale unread snapshot with latest.
+		select {
+		case <-w.ch:
+		default:
+		}
+		select {
+		case w.ch <- insts:
+		case <-w.done:
+		}
+	}
+}
+
+func (w *nacosWatcher) Next() ([]spi.ServiceInstance, error) {
+	select {
+	case <-w.done:
+		return nil, errors.New("nacosregistry: watcher stopped")
+	case insts := <-w.ch:
+		return insts, nil
+	}
+}
+
+func (w *nacosWatcher) Stop() error {
+	var err error
+	w.once.Do(func() {
+		close(w.done)
+		if w.cl != nil && w.param != nil {
+			if uErr := w.cl.Unsubscribe(w.param); uErr != nil {
+				err = fmt.Errorf("nacosregistry: unsubscribe %s: %w", w.service, uErr)
+			}
+		}
+	})
+	return err
+}
+
+func buildRegisterParam(inst spi.ServiceInstance, defaults config) (vo.RegisterInstanceParam, error) {
+	if inst.Name == "" {
+		return vo.RegisterInstanceParam{}, errors.New("nacosregistry: instance name is required")
+	}
+	ip, port, proto, err := parseEndpoint(inst.Endpoints)
+	if err != nil {
+		return vo.RegisterInstanceParam{}, err
+	}
+	ns := inst.Namespace
+	if ns == "" {
+		ns = defaults.namespace
+	}
+	group := inst.Group
+	if group == "" {
+		group = defaults.group
+	}
+	cluster := inst.Cluster
+	if cluster == "" {
+		cluster = defaults.cluster
+	}
+	weight := inst.Weight
+	if weight <= 0 {
+		weight = 1.0
+	}
+	meta := make(map[string]string, len(inst.Metadata)+8)
+	maps.Copy(meta, inst.Metadata)
+	if _, ok := meta["preserved.register.source"]; !ok {
+		meta["preserved.register.source"] = "GGO"
+	}
+	if _, ok := meta["protocol"]; !ok && proto != "" {
+		meta["protocol"] = proto
+	}
+	if inst.Version != "" {
+		meta["version"] = inst.Version
+	}
+	meta["namespace"] = ns
+	meta["group"] = group
+	meta["cluster"] = cluster
+	meta["weight"] = strconv.FormatFloat(weight, 'f', -1, 64)
+	meta["ephemeral"] = strconv.FormatBool(inst.Ephemeral)
+
+	return vo.RegisterInstanceParam{
+		Ip:          ip,
+		Port:        port,
+		ServiceName: inst.Name,
+		GroupName:   group,
+		ClusterName: cluster,
+		Weight:      weight,
+		Enable:      true,
+		Healthy:     true,
+		Ephemeral:   inst.Ephemeral,
+		Metadata:    meta,
+	}, nil
+}
+
+func convertInstance(m model.Instance, defaultGroup, defaultNamespace string) spi.ServiceInstance {
+	meta := make(map[string]string, len(m.Metadata))
+	maps.Copy(meta, m.Metadata)
+	proto := meta["protocol"]
+	if proto == "" {
+		proto = "http"
+	}
+	ns := meta["namespace"]
+	if ns == "" {
+		ns = defaultNamespace
+	}
+	group := meta["group"]
+	if group == "" {
+		group = defaultGroup
+	}
+	return spi.ServiceInstance{
+		ID:        m.InstanceId,
+		Name:      m.ServiceName,
+		Namespace: ns,
+		Group:     group,
+		Cluster:   m.ClusterName,
+		Version:   meta["version"],
+		Endpoints: []string{fmt.Sprintf("%s://%s:%d", proto, m.Ip, m.Port)},
+		Weight:    m.Weight,
+		Ephemeral: m.Ephemeral,
+		Metadata:  meta,
+	}
+}
+
+func parseEndpoint(endpoints []string) (ip string, port uint64, proto string, err error) {
+	if len(endpoints) == 0 {
+		return "", 0, "", errors.New("nacosregistry: instance requires at least one endpoint")
+	}
+	raw := endpoints[0]
+	var hostPort string
+	if u, uErr := url.Parse(raw); uErr == nil && u.Host != "" {
+		proto = u.Scheme
+		hostPort = u.Host
+	} else {
+		hostPort = raw
+	}
+	h, pStr, splitErr := net.SplitHostPort(hostPort)
+	if splitErr != nil {
+		return "", 0, "", fmt.Errorf("nacosregistry: invalid endpoint %q: %w", raw, splitErr)
+	}
+	p, pErr := strconv.ParseUint(pStr, 10, 64)
+	if pErr != nil || p == 0 {
+		return "", 0, "", fmt.Errorf("nacosregistry: invalid port in endpoint %q", raw)
+	}
+	return h, p, proto, nil
+}
+
+func (r *Registry) ensureClient(ctx context.Context) (namingClient, error) {
+	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		return nil, errors.New("nacosregistry: registry stopped")
+	}
+	if r.client != nil {
+		cl := r.client
+		r.mu.Unlock()
+		return cl, nil
+	}
+	factory := r.cfg.clientFactory
+	r.mu.Unlock()
+
+	if factory == nil {
+		factory = func() (namingClient, error) {
+			cc := constant.ClientConfig{
+				NamespaceId:         r.cfg.namespace,
+				TimeoutMs:           uint64(r.cfg.initTimeout.Milliseconds()),
+				NotLoadCacheAtStart: true,
+			}
+			if r.cfg.clientConfig != nil {
+				cc = *r.cfg.clientConfig
+				if cc.NamespaceId == "" {
+					cc.NamespaceId = r.cfg.namespace
+				}
+			}
+			return clients.NewNamingClient(vo.NacosClientParam{
+				ClientConfig:  &cc,
+				ServerConfigs: r.cfg.serverConfigs,
+			})
+		}
+	}
+	initCtx, cancel := context.WithTimeout(ctx, r.cfg.initTimeout)
+	defer cancel()
+
+	type result struct {
+		cl  namingClient
+		err error
+	}
+	ch := make(chan result, 1)
+	var resMu sync.Mutex
+	abandoned := false
+	go func() {
+		cl, err := factory()
+		resMu.Lock()
+		if abandoned {
+			resMu.Unlock()
+			if cl != nil {
+				cl.CloseClient()
+			}
+			return
+		}
+		ch <- result{cl: cl, err: err}
+		resMu.Unlock()
+	}()
+
+	select {
+	case <-initCtx.Done():
+		resMu.Lock()
+		abandoned = true
+		var drained result
+		select {
+		case drained = <-ch:
+		default:
+		}
+		resMu.Unlock()
+		if drained.cl != nil {
+			drained.cl.CloseClient()
+		}
+		return nil, fmt.Errorf("nacosregistry: init timeout after %s: %w", r.cfg.initTimeout, initCtx.Err())
+	case res := <-ch:
+		if res.err != nil {
+			return nil, fmt.Errorf("nacosregistry: create client: %w", res.err)
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.stopped {
+			if res.cl != nil {
+				res.cl.CloseClient()
+			}
+			return nil, errors.New("nacosregistry: registry stopped during init")
+		}
+		if r.client != nil {
+			if res.cl != nil {
+				res.cl.CloseClient()
+			}
+			return r.client, nil
+		}
+		r.client = res.cl
+		return res.cl, nil
+	}
+}

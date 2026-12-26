@@ -1,605 +1,249 @@
+// Package mcp exposes the gGo harness over github.com/modelcontextprotocol/go-sdk/mcp.
 package mcp
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
-	"strconv"
+	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/RunningShrimp/ggo/analyzer"
+	"github.com/RunningShrimp/ggo/cmd/ggo/internal/contract"
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// toolDefinitions 返回 4 个工具的确定性 Schema。
-func toolDefinitions() []toolDef {
-	return []toolDef{
-		{
-			Name:        "ggo_project_map",
-			Description: "Deterministic JSON map of the gGo project tree (depth-limited, size-annotated). Use it to orient before edits.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"depth": map[string]any{"type": "integer", "minimum": 1, "maximum": 8, "description": "directory depth (default 3)"},
-				},
-			},
-		},
-		{
-			Name:        "ggo_endpoint_inspect",
-			Description: "AST scan of core.Get/Post/Put/Delete/Route registrations: method, pattern, auth policy, handler, file:line. Filter by substring.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"filter": map[string]any{"type": "string", "description": "substring match on pattern or handler (case-insensitive; empty = all)"},
-				},
-			},
-		},
-		{
-			Name:        "ggo_check_diff",
-			Description: "Run the gGo analyzer gate (diff vs git base). Returns JSON report: violations, passed flag. Non-zero exit => violations.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"mode": map[string]any{"type": "string", "enum": []string{"diff", "audit"}, "description": "gate mode (default diff)"},
-					"base": map[string]any{"type": "string", "description": "git ref (default HEAD)"},
-				},
-			},
-		},
-		{
-			Name:        "ggo_run_behavior_test",
-			Description: "Run `go test -race` on a package pattern inside this module and return truncated deterministic output.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"target": map[string]any{"type": "string", "description": "package pattern, e.g. ./core or ./examples/order"},
-				},
-				"required": []string{"target"},
-			},
-		},
-		{
-			Name:        "ggo_contract_snapshot",
-			Description: "Read a same-instance exported OpenAPI snapshot (written by the app own test via httptest) and list exact endpoint paths, auth scheme and required perms. Read-only: never executes the app or visits a running server. Reports stale snapshots (older than sources) and truncation explicitly instead of guessing.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"snapshot": map[string]any{"type": "string", "description": "path to the exported openapi.json snapshot"},
-				},
-				"required": []string{"snapshot"},
-			},
-		},
-	}
+type Options struct {
+	Root        string
+	MaxChars    int
+	TestTimeout int
 }
 
-// runTool 分发工具调用；错误以工具结果（isError）而非协议错误返回。
-func (s *Server) runTool(name string, args json.RawMessage) (string, error) {
-	var a struct {
-		Depth    int    `json:"depth"`
-		Filter   string `json:"filter"`
-		Mode     string `json:"mode"`
-		Base     string `json:"base"`
-		Target   string `json:"target"`
-		Snapshot string `json:"snapshot"`
-	}
-	if len(args) > 0 {
-		if err := json.Unmarshal(args, &a); err != nil {
-			return "", fmt.Errorf("invalid arguments: %w", err)
-		}
-	}
-	switch name {
-	case "ggo_project_map":
-		return s.projectMap(a.Depth)
-	case "ggo_endpoint_inspect":
-		return s.endpointInspect(a.Filter)
-	case "ggo_check_diff":
-		return s.checkDiff(a.Mode, a.Base)
-	case "ggo_run_behavior_test":
-		return s.runBehaviorTest(a.Target)
-	case "ggo_contract_snapshot":
-		return s.contractSnapshot(a.Snapshot)
-	default:
-		return "", fmt.Errorf("unknown tool %q", name)
-	}
-}
+type Option func(*Options) error
 
-type treeNode struct {
-	Name     string      `json:"name"`
-	Type     string      `json:"type"`
-	Size     int64       `json:"size,omitempty"`
-	Children []*treeNode `json:"children,omitempty"`
-}
-
-var skipDirs = map[string]bool{
-	".git": true, ".gocache": true, ".gomodcache": true, "testdata": true,
-	"node_modules": true, ".agent-teams": true, ".dsh-memory": true,
-}
-
-// projectMap 输出深度受限、大小标注的项目树 JSON。
-func (s *Server) projectMap(depth int) (string, error) {
-	if depth <= 0 {
-		depth = 3
-	}
-	if depth > 8 {
-		depth = 8
-	}
-	root := s.opts.Root
-	info, err := os.Stat(root)
-	if err != nil || !info.IsDir() {
-		return "", fmt.Errorf("root %q is not a directory", root)
-	}
-	tree := buildTree(root, filepath.Base(root), depth)
-	b, err := json.MarshalIndent(tree, "", " ")
-	if err != nil {
-		return "", err
-	}
-	return truncate(string(b), s.opts.MaxChars), nil
-}
-
-func buildTree(dir, name string, depth int) *treeNode {
-	node := &treeNode{Name: name, Type: "dir"}
-	if depth == 0 {
-		node.Children = []*treeNode{{Name: "…", Type: "truncated"}}
-		return node
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return node
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].IsDir() != entries[j].IsDir() {
-			return entries[i].IsDir()
+func WithRoot(dir string) Option {
+	return func(o *Options) error {
+		if strings.TrimSpace(dir) == "" {
+			return errors.New("root must not be empty")
 		}
-		return entries[i].Name() < entries[j].Name()
-	})
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".go") && strings.HasSuffix(e.Name(), "_test.go") && depth <= 2 {
-			continue // 深层树省略测试文件，控制 token 量
-		}
-		full := filepath.Join(dir, e.Name())
-		if e.IsDir() {
-			if skipDirs[e.Name()] {
-				continue
-			}
-			node.Children = append(node.Children, buildTree(full, e.Name(), depth-1))
-			continue
-		}
-		sz := int64(0)
-		if fi, err := e.Info(); err == nil {
-			sz = fi.Size()
-		}
-		node.Children = append(node.Children, &treeNode{Name: e.Name(), Type: "file", Size: sz})
-	}
-	return node
-}
-
-type endpoint struct {
-	Method     string `json:"method"`
-	Pattern    string `json:"pattern"`
-	Auth       string `json:"auth,omitempty"`
-	Handler    string `json:"handler,omitempty"`
-	File       string `json:"file"`
-	Line       int    `json:"line"`
-	Incomplete string `json:"incomplete,omitempty"`
-}
-
-// endpointInspect 用 go/ast 扫描 core.{Get,Post,Put,Delete,Route,Patch} 调用，
-// 抽取 (method, pattern, auth 策略, handler, file:line)。
-func (s *Server) endpointInspect(filter string) (string, error) {
-	var eps []endpoint
-	fset := token.NewFileSet()
-	root := s.opts.Root
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			if skipDirs[d.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		f, perr := parser.ParseFile(fset, path, nil, 0)
-		if perr != nil {
-			return nil
-		}
-		groups, dynamic := collectGroups(f)
-		ast.Inspect(f, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			sel := selFromFun(call.Fun)
-			if sel == nil {
-				return true
-			}
-			fn := sel.Sel.Name
-			if !isRouteFn(fn) {
-				return true
-			}
-			ep := endpoint{Method: strings.ToUpper(fn), File: relPath(root, path)}
-			// 以首个以 "/" 开头的字符串字面量实参为 pattern（对
-			// r.Get("/p", h, …) 与 core.Route("GET","/p",h,…) 均成立）。
-			patternIdx := -1
-			for i, arg := range call.Args {
-				if p := strLit(arg); strings.HasPrefix(p, "/") {
-					ep.Pattern = p
-					patternIdx = i
-					break
-				}
-			}
-			if patternIdx < 0 {
-				return true
-			}
-			if (fn == "Route" || fn == "Raw") && patternIdx > 0 {
-				// method 恒在 pattern 前一位实参：方法形态 r.Route("GET","/p",…)
-				// 在 Args[patternIdx-1]；包级 core.Raw(r,"GET","/p",h) 的 router
-				// 实参占 Args[0]，method 仍在 pattern 前一位。
-				ep.Method = strings.ToUpper(strLit(call.Args[patternIdx-1]))
-			}
-			if hi := patternIdx + 1; hi < len(call.Args) {
-				ep.Handler = exprString(call.Args[hi])
-			}
-			// 组前缀：仅当接收者是同文件字面量 Group 变量时拼接；动态前缀
-			// 不补猜，显式标注不完整（docs/roadmap-2027.md 契约的输入边界）。
-			if id, ok := sel.X.(*ast.Ident); ok {
-				if pfx, lit := groups[id.Name]; lit {
-					ep.Pattern = pathJoinPrefix(pfx, ep.Pattern)
-				} else if dynamic[id.Name] {
-					ep.Incomplete = "group prefix is dynamic; full path not inferable from AST"
-				}
-			}
-			ep.Auth = authString(call.Args[patternIdx+1:])
-			if filter == "" || strings.Contains(strings.ToLower(ep.Pattern+ep.Handler), strings.ToLower(filter)) {
-				ep.Line = fset.Position(call.Pos()).Line
-				eps = append(eps, ep)
-			}
-			return true
-		})
+		o.Root = dir
 		return nil
-	})
-	if err != nil {
-		return "", err
 	}
-	sort.Slice(eps, func(i, j int) bool {
-		if eps[i].File != eps[j].File {
-			return eps[i].File < eps[j].File
-		}
-		return eps[i].Line < eps[j].Line
-	})
-	b, _ := json.MarshalIndent(eps, "", " ")
-	return truncate(string(b), s.opts.MaxChars), nil
 }
-
-func isRouteFn(name string) bool {
-	switch name {
-	case "Get", "Post", "Put", "Delete", "Patch", "Route", "Raw":
-		return true
-	}
-	return false
-}
-
-func strLit(e ast.Expr) string {
-	bl, ok := e.(*ast.BasicLit)
-	if !ok || !strings.HasPrefix(bl.Value, "\"") {
-		return ""
-	}
-	v, err := strconv.Unquote(bl.Value)
-	if err != nil {
-		return ""
-	}
-	return v
-}
-
-func exprString(e ast.Expr) string {
-	switch v := e.(type) {
-	case *ast.Ident:
-		return v.Name
-	case *ast.SelectorExpr:
-		return exprString(v.X) + "." + v.Sel.Name
-	case *ast.CallExpr:
-		return exprString(v.Fun) + "(…)"
-	case *ast.BasicLit:
-		return v.Value
-	}
-	return ""
-}
-
-func relPath(root, path string) string {
-	r, err := filepath.Rel(root, path)
-	if err != nil {
-		return path
-	}
-	return filepath.ToSlash(r)
-}
-
-// selFromFun 解包显式泛型实例化（core.Route[T](…) 在 AST 里是
-// IndexExpr/IndexListExpr 包住 SelectorExpr），返回内层 SelectorExpr。
-func selFromFun(e ast.Expr) *ast.SelectorExpr {
-	switch v := e.(type) {
-	case *ast.SelectorExpr:
-		return v
-	case *ast.IndexExpr:
-		return selFromFun(v.X)
-	case *ast.IndexListExpr:
-		return selFromFun(v.X)
-	}
-	return nil
-}
-
-// collectGroups 收集同文件 r.Group("字面量") 形态：变量名→前缀与动态
-// 前缀集合；前缀非字面量时不推断，只登记 dynamic。
-func collectGroups(f *ast.File) (map[string]string, map[string]bool) {
-	groups := map[string]string{}
-	dynamic := map[string]bool{}
-	ast.Inspect(f, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || len(assign.Rhs) != 1 {
-			return true
+func WithMaxChars(n int) Option {
+	return func(o *Options) error {
+		if n <= 0 {
+			return errors.New("max-chars must be positive")
 		}
-		call, ok := assign.Rhs[0].(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		sel := selFromFun(call.Fun)
-		if sel == nil || sel.Sel.Name != "Group" || len(call.Args) == 0 {
-			return true
-		}
-		pfx := strLit(call.Args[0])
-		for _, lhs := range assign.Lhs {
-			if id, ok := lhs.(*ast.Ident); ok {
-				if pfx != "" {
-					groups[id.Name] = pfx
-				} else {
-					dynamic[id.Name] = true
-				}
-			}
-		}
-		return true
-	})
-	return groups, dynamic
-}
-
-// authString 从端点选项实参里无损提取策略名与权限字面量；
-// 非字面量实参显式标 dynamic，不补猜。
-func authString(args []ast.Expr) string {
-	for _, arg := range args {
-		call, ok := arg.(*ast.CallExpr)
-		if !ok {
-			continue
-		}
-		name := exprString(call.Fun)
-		if !strings.Contains(name, "Require") && !strings.Contains(name, "Public") && !strings.Contains(name, "Auth") {
-			continue
-		}
-		base := name
-		if i := strings.LastIndex(base, "."); i >= 0 {
-			base = base[i+1:]
-		}
-		if base == "Public" {
-			return "Public"
-		}
-		parts := make([]string, 0, len(call.Args))
-		dynamicArg := false
-		for _, a := range call.Args {
-			if s := strLit(a); s != "" {
-				parts = append(parts, s)
-			} else {
-				dynamicArg = true
-			}
-		}
-		if dynamicArg {
-			return base + "(<dynamic>)"
-		}
-		return base + "(" + strings.Join(parts, ",") + ")"
-	}
-	return ""
-}
-
-// pathJoinPrefix 拼接组前缀与路由 pattern（斜杠有无均可）。
-func pathJoinPrefix(prefix, pattern string) string {
-	if prefix == "" {
-		return pattern
-	}
-	if !strings.HasSuffix(prefix, "/") && !strings.HasPrefix(pattern, "/") {
-		return prefix + "/" + pattern
-	}
-	if strings.HasSuffix(prefix, "/") && strings.HasPrefix(pattern, "/") {
-		return prefix + pattern[1:]
-	}
-	return prefix + pattern
-}
-
-// checkDiff 复用 analyzer.Run 输出门禁 JSON。
-func (s *Server) checkDiff(mode, base string) (string, error) {
-	if mode == "" {
-		mode = analyzer.ModeDiff
-	}
-	if mode != analyzer.ModeDiff && mode != analyzer.ModeAudit {
-		return "", fmt.Errorf("mode must be diff|audit")
-	}
-	if base == "" {
-		base = "HEAD"
-	}
-	rep, err := analyzer.Run(analyzer.Options{
-		Root: s.opts.Root, Mode: mode, DiffBase: base,
-		MaxItems: 50, Now: time.Now(), ConfigPath: "",
-	})
-	if err != nil {
-		return "", err
-	}
-	b, _ := json.MarshalIndent(rep, "", " ")
-	return truncate(string(b), s.opts.MaxChars), nil
-}
-
-// runBehaviorTest 执行模块内 go test -race；目标必须在 root 内。
-func (s *Server) runBehaviorTest(target string) (string, error) {
-	if target == "" {
-		return "", fmt.Errorf("target is required")
-	}
-	if strings.Contains(target, "..") || filepath.IsAbs(target) {
-		return "", fmt.Errorf("target must be a module-relative pattern")
-	}
-	timeout := time.Duration(s.opts.TestTimeout) * time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "test", "-race", "-count=1", target)
-	cmd.Dir = s.opts.Root
-	cmd.Env = append(os.Environ(), "GOCACHE="+filepath.Join(s.opts.Root, ".gocache"))
-	out, err := cmd.CombinedOutput()
-	summary := fmt.Sprintf("$ go test -race -count=1 %s\nexit=%v\n\n%s",
-		target, exitString(err), truncate(string(out), s.opts.MaxChars))
-	return summary, nil
-}
-
-// contractSnapshot 读取应用自有测试经 httptest 导出的同一实例 OpenAPI
-// 快照（契约的输入边界：只读文件，不执行业务程序、不访问运行中的服务），
-// 映射完整路径与精确权限；快照早于源码时显式报 stale，不补猜。
-func (s *Server) contractSnapshot(snapshot string) (string, error) {
-	if snapshot == "" {
-		return "", fmt.Errorf("snapshot path is required")
-	}
-	b, err := os.ReadFile(snapshot)
-	if err != nil {
-		return "", fmt.Errorf("read snapshot: %w", err)
-	}
-	var doc struct {
-		Openapi string `json:"openapi"`
-		Info    struct {
-			Title   string `json:"title"`
-			Version string `json:"version"`
-		} `json:"info"`
-		Paths map[string]map[string]json.RawMessage `json:"paths"`
-	}
-	if err := json.Unmarshal(b, &doc); err != nil {
-		return "", fmt.Errorf("parse snapshot: %w", err)
-	}
-	out := struct {
-		Source    string          `json:"source"`
-		Openapi   string          `json:"openapi,omitempty"`
-		Title     string          `json:"title,omitempty"`
-		Version   string          `json:"version,omitempty"`
-		Stale     bool            `json:"stale"`
-		StaleNote string          `json:"stale_note,omitempty"`
-		Truncated bool            `json:"truncated"`
-		Endpoints []snapshotEntry `json:"endpoints"`
-	}{Source: snapshot, Openapi: doc.Openapi, Title: doc.Info.Title, Version: doc.Info.Version, Endpoints: []snapshotEntry{}}
-	for path, methods := range doc.Paths {
-		for m, raw := range methods {
-			if m == "parameters" || m == "summary" || m == "description" || strings.HasPrefix(m, "x-") {
-				continue
-			}
-			var op struct {
-				Security  []map[string]any `json:"security"`
-				Responses map[string]any   `json:"responses"`
-			}
-			_ = json.Unmarshal(raw, &op)
-			e := snapshotEntry{Method: strings.ToUpper(m), Path: path, Perms: []string{}}
-			if len(op.Security) == 1 {
-				for scheme, v := range op.Security[0] {
-					e.Scheme = scheme
-					if arr, ok := v.([]any); ok {
-						for _, p := range arr {
-							if ps, ok := p.(string); ok {
-								e.Perms = append(e.Perms, ps)
-							}
-						}
-					}
-				}
-				sort.Strings(e.Perms)
-			} else if len(op.Security) > 1 {
-				e.Incomplete = "multiple security requirements; cannot decide one scheme"
-			}
-			for code := range op.Responses {
-				e.SuccessCodes = append(e.SuccessCodes, code)
-			}
-			sort.Strings(e.SuccessCodes)
-			out.Endpoints = append(out.Endpoints, e)
-		}
-	}
-	sort.Slice(out.Endpoints, func(i, j int) bool {
-		if out.Endpoints[i].Path != out.Endpoints[j].Path {
-			return out.Endpoints[i].Path < out.Endpoints[j].Path
-		}
-		return out.Endpoints[i].Method < out.Endpoints[j].Method
-	})
-	if fi, err := os.Stat(snapshot); err == nil {
-		if newest, ok := newestSourceMod(s.opts.Root); ok && newest.After(fi.ModTime()) {
-			out.Stale = true
-			out.StaleNote = "snapshot is older than source files; treat the endpoint list as an expired summary (incomplete)"
-		}
-	}
-	b2, _ := json.MarshalIndent(out, "", " ")
-	res := string(b2)
-	if len(res) > s.opts.MaxChars {
-		out.Truncated = true
-		if b3, err := json.MarshalIndent(out, "", " "); err == nil {
-			res = string(b3)
-		}
-		res = truncate(res, s.opts.MaxChars)
-	}
-	return res, nil
-}
-
-type snapshotEntry struct {
-	Method       string   `json:"method"`
-	Path         string   `json:"path"`
-	Scheme       string   `json:"scheme,omitempty"`
-	Perms        []string `json:"perms,omitempty"`
-	SuccessCodes []string `json:"success_codes,omitempty"`
-	Incomplete   string   `json:"incomplete,omitempty"`
-}
-
-// newestSourceMod 返回 root 下最新 .go 源文件修改时间（测试数据目录除外）。
-func newestSourceMod(root string) (time.Time, bool) {
-	var newest time.Time
-	ok := false
-	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			switch d.Name() {
-			case ".git", "testdata", ".gomodcache", "node_modules":
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") {
-			return nil
-		}
-		if fi, err := d.Info(); err == nil && fi.ModTime().After(newest) {
-			newest = fi.ModTime()
-			ok = true
-		}
+		o.MaxChars = n
 		return nil
-	})
-	return newest, ok
+	}
+}
+func WithTestTimeout(sec int) Option {
+	return func(o *Options) error {
+		if sec <= 0 {
+			return errors.New("test-timeout must be positive")
+		}
+		o.TestTimeout = sec
+		return nil
+	}
 }
 
-func exitString(err error) string {
+type harness struct{ opts Options }
+
+func NewServer(opts ...Option) (*sdkmcp.Server, error) {
+	o := Options{Root: ".", MaxChars: 12000, TestTimeout: 120}
+	for _, fn := range opts {
+		if fn != nil {
+			if err := fn(&o); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if fi, err := os.Stat(o.Root); err != nil || !fi.IsDir() {
+		return nil, fmt.Errorf("root %q is not a directory", o.Root)
+	}
+	h := &harness{opts: o}
+	srv := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "ggo-harness", Version: "0.6.0-rc"}, nil)
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ggo_check", Description: "Run analyzer gate (diff|audit)."}, h.toolCheck)
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ggo_map", Description: "AST/types route, auth, error, and dep map."}, h.toolMap)
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ggo_delta", Description: "Bidirectional OpenAPI 3.1.0 diff under root."}, h.toolDelta)
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ggo_run_behavior_test", Description: "Run go test -race -count=1 <target>."}, h.toolTest)
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ggo_contract_snapshot", Description: "Read root-confined OpenAPI 3.1.0 snapshot."}, h.toolSnapshot)
+	return srv, nil
+}
+
+type checkIn struct {
+	Mode string `json:"mode,omitempty"`
+	Base string `json:"base,omitempty"`
+}
+type mapIn struct {
+	Module   string `json:"module,omitempty"`
+	Snapshot string `json:"snapshot,omitempty"`
+}
+type deltaIn struct {
+	Old string `json:"old"`
+	New string `json:"new"`
+}
+type testIn struct {
+	Target string `json:"target"`
+}
+type snapshotIn struct {
+	Snapshot string `json:"snapshot"`
+}
+
+type deltaOut struct {
+	Count     int                     `json:"count"`
+	Refused   bool                    `json:"refused"`
+	Truncated bool                    `json:"truncated,omitempty"`
+	Findings  []contract.DeltaFinding `json:"findings"`
+}
+type testOut struct {
+	Target    string `json:"target"`
+	ExitCode  int    `json:"exit_code"`
+	Passed    bool   `json:"passed"`
+	TimedOut  bool   `json:"timed_out,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Output    string `json:"output"`
+}
+type snapshotOut struct {
+	Source    string              `json:"source"`
+	OpenAPI   string              `json:"openapi"`
+	Title     string              `json:"title,omitempty"`
+	Version   string              `json:"version,omitempty"`
+	Stale     bool                `json:"stale"`
+	Truncated bool                `json:"truncated,omitempty"`
+	Total     int                 `json:"total"`
+	Endpoints []contract.Endpoint `json:"endpoints"`
+}
+
+func (h *harness) toolCheck(_ context.Context, _ *sdkmcp.CallToolRequest, in checkIn) (*sdkmcp.CallToolResult, analyzer.Report, error) {
+	if in.Mode == "" {
+		in.Mode = analyzer.ModeDiff
+	}
+	if in.Mode != analyzer.ModeDiff && in.Mode != analyzer.ModeAudit {
+		return nil, analyzer.Report{}, errors.New("mode must be diff|audit")
+	}
+	if in.Base == "" {
+		in.Base = "HEAD"
+	}
+	rep, err := analyzer.Run(analyzer.Options{Root: h.opts.Root, Mode: in.Mode, DiffBase: in.Base, MaxItems: 50, Now: time.Now()})
 	if err == nil {
-		return "0"
+		trimSlice(&rep.Violations, &rep.Truncated, &rep, h.opts.MaxChars)
 	}
-	if ee, ok := err.(*exec.ExitError); ok {
-		return fmt.Sprintf("%d", ee.ExitCode())
-	}
-	return "error: " + err.Error()
+	return nil, rep, err
 }
 
-// truncate 截断并标注省略量（所有文本输出的统一上限）。
-func truncate(s string, max int) string {
-	if len(s) <= max {
-		return s
+func (h *harness) toolMap(_ context.Context, _ *sdkmcp.CallToolRequest, in mapIn) (*sdkmcp.CallToolResult, contract.MapReport, error) {
+	rep, err := contract.Map(h.opts.Root, in.Module, in.Snapshot, h.opts.Root)
+	if err == nil {
+		trimSlice(&rep.Endpoints, &rep.Truncated, &rep, h.opts.MaxChars)
 	}
-	return s[:max] + fmt.Sprintf("\n… [truncated %d more chars]", len(s)-max)
+	return nil, rep, err
+}
+
+func (h *harness) toolDelta(_ context.Context, _ *sdkmcp.CallToolRequest, in deltaIn) (*sdkmcp.CallToolResult, deltaOut, error) {
+	fs, err := contract.Diff(in.Old, in.New, h.opts.Root)
+	if err != nil && !errors.Is(err, contract.ErrInputProblem) {
+		return nil, deltaOut{}, err
+	}
+	out := deltaOut{Count: len(fs), Refused: errors.Is(err, contract.ErrInputProblem), Findings: fs}
+	trimSlice(&out.Findings, &out.Truncated, &out, h.opts.MaxChars)
+	return nil, out, nil
+}
+
+var validTestTarget = regexp.MustCompile(`^\.(/[a-zA-Z0-9._-]+)*(/\.\.\.)?$`)
+
+func isValidTestTarget(target string) bool {
+	if !validTestTarget.MatchString(target) {
+		return false
+	}
+	parts := strings.Split(target, "/")
+	for i, p := range parts[1:] {
+		if p == "." || p == ".." || strings.HasPrefix(p, "-") || (strings.Contains(p, "...") && (p != "..." || i != len(parts)-2)) {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *harness) toolTest(ctx context.Context, _ *sdkmcp.CallToolRequest, in testIn) (*sdkmcp.CallToolResult, testOut, error) {
+	if !isValidTestTarget(in.Target) {
+		return nil, testOut{}, errors.New("target must be a module-relative pattern")
+	}
+	tctx, cancel := context.WithTimeout(ctx, time.Duration(h.opts.TestTimeout)*time.Second)
+	defer cancel()
+	// Do NOT pass "--" before target: `go test` stops package parsing at "--" and tests ".".
+	cmd := exec.CommandContext(tctx, "go", "test", "-race", "-count=1", in.Target)
+	cmd.Dir, cmd.WaitDelay = h.opts.Root, 2*time.Second
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
+	cmd.Env = os.Environ()
+	if os.Getenv("GOCACHE") == "" {
+		cmd.Env = append(cmd.Env, "GOCACHE="+filepath.Join(os.TempDir(), "ggo-mcp-gocache"))
+	}
+	raw, err := cmd.CombinedOutput()
+	out := testOut{Target: in.Target, Passed: err == nil, Output: string(raw)}
+	if tctx.Err() == context.DeadlineExceeded {
+		out.TimedOut, out.ExitCode = true, -1
+	} else if ee, ok := errors.AsType[*exec.ExitError](err); ok {
+		out.ExitCode = ee.ExitCode()
+	} else if err != nil {
+		out.ExitCode, out.Output = -1, out.Output+"\n"+err.Error()
+	}
+	if len(out.Output) > h.opts.MaxChars {
+		out.Output, out.Truncated = out.Output[:h.opts.MaxChars], true
+	}
+	if !out.Passed {
+		b, _ := json.Marshal(out)
+		return &sdkmcp.CallToolResult{IsError: true, Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: string(b)}}}, out, nil
+	}
+	return nil, out, nil
+}
+
+func (h *harness) toolSnapshot(_ context.Context, _ *sdkmcp.CallToolRequest, in snapshotIn) (*sdkmcp.CallToolResult, snapshotOut, error) {
+	doc, eps, fi, err := contract.Load(in.Snapshot, contract.LoadOptions{Root: h.opts.Root, AllowIncompleteAuth: true})
+	if err != nil {
+		return nil, snapshotOut{}, err
+	}
+	out := snapshotOut{Source: in.Snapshot, OpenAPI: doc.OpenAPI, Title: doc.Info.Title, Version: doc.Info.Version, Total: len(eps), Endpoints: eps}
+	_ = filepath.WalkDir(h.opts.Root, func(path string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == "testdata" || d.Name() == ".gomodcache" || d.Name() == ".gocache" || d.Name() == "node_modules") {
+			return filepath.SkipDir
+		}
+		if !d.IsDir() && strings.HasSuffix(path, ".go") {
+			if info, ie := d.Info(); ie == nil && info.ModTime().After(fi.ModTime()) {
+				out.Stale = true
+				return filepath.SkipAll
+			}
+		}
+		return nil
+	})
+	trimSlice(&out.Endpoints, &out.Truncated, &out, h.opts.MaxChars)
+	return nil, out, nil
+}
+
+func trimSlice[T any](items *[]T, truncated *bool, doc any, maxChars int) {
+	for maxChars > 0 && len(*items) > 0 {
+		if b, err := json.Marshal(doc); err == nil && len(b) <= maxChars {
+			return
+		}
+		*truncated = true
+		*items = (*items)[:len(*items)/2]
+	}
 }

@@ -98,6 +98,23 @@ func TestApplyBaselineExpiredResurfaces(t *testing.T) {
 	}
 }
 
+func TestApplyBaselineNeverSuppressesCompileErrors(t *testing.T) {
+	now := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	live := Violation{Rule: "GOCOMPILE", Severity: "error", Path: "broken.go", Line: 1, Context: "bad"}
+	fp := violationFingerprint("GOCOMPILE", "broken.go", "", live.Context)
+	base := Baseline{Entries: []BaselineEntry{{
+		Rule: "GOCOMPILE", File: "broken.go", Owner: "team-core", Reason: "must not work",
+		ExpiresAt: now.AddDate(1, 0, 0).Format(time.RFC3339), Fingerprint: fp,
+	}}}
+	res, err := applyBaseline([]Violation{live}, base, map[string]string{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.violations) != 1 || res.violations[0].Rule != "GOCOMPILE" {
+		t.Fatalf("GOCOMPILE must never be suppressed by baseline: %+v", res)
+	}
+}
+
 func TestLineSnippet(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.go")

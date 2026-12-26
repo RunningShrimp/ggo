@@ -1,0 +1,313 @@
+package nacosconfig
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/spi"
+	"github.com/nacos-group/nacos-sdk-go/v2/vo"
+)
+
+type fakeConfigClient struct {
+	mu       sync.Mutex
+	calls    []string
+	content  string
+	getErr   error
+	lstErr   error
+	onChange func(namespace, group, dataId, data string)
+	closed   bool
+	canceled int
+	getHook  func()
+}
+
+func (f *fakeConfigClient) GetConfig(param vo.ConfigParam) (string, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, "get")
+	hook := f.getHook
+	err := f.getErr
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	f.mu.Lock()
+	content := f.content
+	f.mu.Unlock()
+	return content, err
+}
+
+func (f *fakeConfigClient) ListenConfig(param vo.ConfigParam) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "listen")
+	if f.lstErr != nil {
+		return f.lstErr
+	}
+	f.onChange = param.OnChange
+	return nil
+}
+
+func (f *fakeConfigClient) CancelListenConfig(param vo.ConfigParam) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "cancel")
+	f.canceled++
+	f.onChange = nil
+	return nil
+}
+
+func (f *fakeConfigClient) CloseClient() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "close")
+	f.closed = true
+}
+
+func (f *fakeConfigClient) push(data string) {
+	f.mu.Lock()
+	fn := f.onChange
+	f.mu.Unlock()
+	if fn != nil {
+		fn("public", "DEFAULT_GROUP", "app.json", data)
+	}
+}
+
+func (f *fakeConfigClient) setContent(data string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.content = data
+}
+
+func (f *fakeConfigClient) callOrder() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp := make([]string, len(f.calls))
+	copy(cp, f.calls)
+	return cp
+}
+
+type sampleCfg struct {
+	Version  int64 `json:"version"`
+	MaxItems int   `json:"maxItems"`
+}
+
+func parseVersion(data []byte) (int64, error) {
+	var c sampleCfg
+	if err := json.Unmarshal(data, &c); err != nil {
+		return 0, err
+	}
+	return c.Version, nil
+}
+
+func validateCfg(data []byte) error {
+	var c sampleCfg
+	if err := json.Unmarshal(data, &c); err != nil {
+		return err
+	}
+	if c.MaxItems <= 0 {
+		return errors.New("maxItems must be positive")
+	}
+	return nil
+}
+
+func TestInterfaceCompliance(t *testing.T) {
+	var _ spi.ConfigSource = (*Source)(nil)
+	var _ host.Component = (*Source)(nil)
+	var _ host.Starter = (*Source)(nil)
+	var _ host.Stopper = (*Source)(nil)
+}
+
+func TestNewRejectsNilOptionAndMissingDataID(t *testing.T) {
+	if _, err := New(nil); err == nil {
+		t.Fatal("expected error for nil option")
+	}
+	if _, err := New(WithGroup("DEFAULT_GROUP")); err == nil {
+		t.Fatal("expected error for missing data ID")
+	}
+}
+
+func TestWatchSubscribeThenReReadAndHotReload(t *testing.T) {
+	fc := &fakeConfigClient{content: `{"version":1,"maxItems":100}`}
+	var mu sync.Mutex
+	var errs []error
+
+	src, err := New(
+		WithDataID("app.json"),
+		WithGroup("DEFAULT_GROUP"),
+		WithNamespace("public"),
+		WithFormat(spi.FormatJSON),
+		WithVersionParser(parseVersion),
+		WithValidator(validateCfg),
+		WithOnError(func(err error) {
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
+		}),
+		withClient(fc),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Verify ListenConfig runs BEFORE the re-read GetConfig.
+	ch, err := src.Watch(ctx)
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+
+	calls := fc.callOrder()
+	if len(calls) < 2 || calls[0] != "listen" || calls[1] != "get" {
+		t.Fatalf("expected subscribe-then-re-read order [listen get], got %v", calls)
+	}
+
+	ev1 := <-ch
+	if string(ev1.Data) != `{"version":1,"maxItems":100}` {
+		t.Fatalf("unexpected initial event: %s", ev1.Data)
+	}
+
+	// Valid update 100 -> 200 (version 2).
+	fc.push(`{"version":2,"maxItems":200}`)
+	ev2 := <-ch
+	if string(ev2.Data) != `{"version":2,"maxItems":200}` {
+		t.Fatalf("unexpected v2 event: %s", ev2.Data)
+	}
+
+	// Invalid update (-1, version 3) must be rejected while retaining v2 (200).
+	fc.push(`{"version":3,"maxItems":-1}`)
+	// Out-of-order stale version (version 1) must be rejected.
+	fc.push(`{"version":1,"maxItems":50}`)
+	// Empty payload after versioned snapshot must be rejected.
+	fc.push("")
+
+	select {
+	case unexpected := <-ch:
+		t.Fatalf("expected invalid/stale/empty updates to be rejected, got %s", unexpected.Data)
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	snap, err := src.Load(ctx)
+	if err != nil {
+		// Load calls GetConfig; ensure our cached snapshot via lastAccepted stays 200.
+		t.Fatalf("Load: %v", err)
+	}
+	// If server still serves v1, Load must retain v2 snapshot!
+	if string(snap.Data) != `{"version":2,"maxItems":200}` {
+		t.Fatalf("expected retained v2 snapshot, got %s", snap.Data)
+	}
+
+	// Rollback with higher monotonic version (version 4 -> 100) is accepted.
+	fc.push(`{"version":4,"maxItems":100}`)
+	ev4 := <-ch
+	if string(ev4.Data) != `{"version":4,"maxItems":100}` {
+		t.Fatalf("unexpected rollback event: %s", ev4.Data)
+	}
+
+	mu.Lock()
+	gotErrs := len(errs)
+	mu.Unlock()
+	if gotErrs < 3 {
+		t.Fatalf("expected >= 3 rejection errors (invalid, stale, empty), got %d", gotErrs)
+	}
+
+	if err := src.OnStop(context.Background()); err != nil {
+		t.Fatalf("OnStop: %v", err)
+	}
+	// Idempotent second OnStop.
+	if err := src.OnStop(context.Background()); err != nil {
+		t.Fatalf("second OnStop: %v", err)
+	}
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	if !fc.closed || fc.canceled != 1 {
+		t.Fatalf("expected closed=true and canceled=1, got closed=%v canceled=%d", fc.closed, fc.canceled)
+	}
+}
+
+func TestWatchRaceGapClosedByReRead(t *testing.T) {
+	fc := &fakeConfigClient{content: `{"version":1,"maxItems":100}`}
+	src, err := New(
+		WithDataID("app.json"),
+		WithVersionParser(parseVersion),
+		WithValidator(validateCfg),
+		withClient(fc),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	// Simulate update happening between ListenConfig and re-read GetConfig.
+	fc.getHook = func() {
+		fc.setContent(`{"version":2,"maxItems":200}`)
+	}
+	ch, err := src.Watch(context.Background())
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	defer func() { _ = src.OnStop(context.Background()) }()
+
+	ev := <-ch
+	if string(ev.Data) != `{"version":2,"maxItems":200}` {
+		t.Fatalf("expected re-read to pick up v2, got %s", ev.Data)
+	}
+}
+
+func TestInitTimeoutClosesLateClient(t *testing.T) {
+	release := make(chan struct{})
+	late := &fakeConfigClient{}
+	src, err := New(
+		WithDataID("app.json"),
+		WithInitTimeout(25*time.Millisecond),
+		withClientFactory(func() (configClient, error) {
+			<-release
+			return late, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := src.OnStart(context.Background()); err == nil {
+		t.Fatal("expected timeout error")
+	}
+	close(release)
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		late.mu.Lock()
+		closed := late.closed
+		late.mu.Unlock()
+		if closed {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("expected late client created after init timeout to be closed")
+}
+
+func TestSequenceVersionNumericBeyondNine(t *testing.T) {
+	fc := &fakeConfigClient{content: `{"n":1}`}
+	src, err := New(WithDataID("seq.json"), withClient(fc))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ch, err := src.Watch(context.Background())
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	defer func() { _ = src.OnStop(context.Background()) }()
+	<-ch
+	for i := 2; i <= 10; i++ {
+		fc.push(`{"n":` + string(rune('0'+(i%10))) + `,"i":` + time.Duration(i).String() + `}`)
+		ev := <-ch
+		if i == 9 && ev.Version != "9" {
+			t.Fatalf("expected version \"9\", got %q", ev.Version)
+		}
+		if i == 10 && ev.Version != "10" {
+			t.Fatalf("expected numeric version \"10\", got %q", ev.Version)
+		}
+	}
+}

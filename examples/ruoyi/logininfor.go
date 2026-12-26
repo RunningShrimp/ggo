@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
-	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/core/contract"
+	"github.com/RunningShrimp/ggo/core/httpx"
 	"github.com/RunningShrimp/ggo/kit/jobs"
 )
 
@@ -30,21 +32,20 @@ type LoginLogEnqueuer interface {
 	EnqueueLoginLog(ctx context.Context, e LoginLogR)
 }
 
-// loginLogQueue 基于 kit/jobs Worker 的异步登录日志队列（背压有界，停机排空）。
+// loginLogQueue 基于 kit/jobs Pool 的异步登录日志队列（背压有界，停机排空）。
 type loginLogQueue struct {
-	worker *jobs.Worker
-	db     *sql.DB
+	pool *jobs.Pool
+	db   *sql.DB
 }
 
-// newLoginLogQueue 构造 Worker 并注册落库 handler。
+// newLoginLogQueue 构造 Pool 并注册落库 handler。
 func newLoginLogQueue(db *sql.DB) (*loginLogQueue, error) {
-	w, err := jobs.NewWorker(jobs.WithConcurrency(2), jobs.WithQueueSize(256))
+	p, err := jobs.NewPool(jobs.WithName("jobs.logininfor"), jobs.WithConcurrency(2), jobs.WithQueueSize(256))
 	if err != nil {
 		return nil, err
 	}
-	w.NameValue = "jobs.logininfor" // 与 operlog 队列区分（core 模块名必须唯一）
-	q := &loginLogQueue{worker: w, db: db}
-	if err := w.Register("logininfor", q.writeOne); err != nil {
+	q := &loginLogQueue{pool: p, db: db}
+	if err := p.Register("logininfor", q.writeOne); err != nil {
 		return nil, err
 	}
 	return q, nil
@@ -52,13 +53,17 @@ func newLoginLogQueue(db *sql.DB) (*loginLogQueue, error) {
 
 // EnqueueLoginLog 投递一条登录日志（写入失败不影响登录主链路）。
 func (q *loginLogQueue) EnqueueLoginLog(ctx context.Context, e LoginLogR) {
-	_ = q.worker.Enqueue(ctx, jobs.Job{Type: "logininfor", Payload: e})
+	raw, err := json.Marshal(e)
+	if err != nil {
+		return
+	}
+	_ = q.pool.Enqueue(ctx, jobs.Job{Type: "logininfor", Payload: raw})
 }
 
 // writeOne 单条落库（参数化写入；失败仅记队列错误）。
 func (q *loginLogQueue) writeOne(ctx context.Context, job jobs.Job) error {
-	e, ok := job.Payload.(LoginLogR)
-	if !ok {
+	var e LoginLogR
+	if err := json.Unmarshal(job.Payload, &e); err != nil {
 		return nil
 	}
 	_, err := q.db.ExecContext(ctx,
@@ -125,15 +130,15 @@ type LogininforR struct {
 
 // LogininforListReq 查询参数：分页 + 筛选 + RuoYi 日期范围（params[beginTime]/params[endTime]）+ 排序。
 type LogininforListReq struct {
-	pageReq
-	UserName   string `json:"-" bind:"query:userName"`
-	IPAddr     string `json:"-" bind:"query:ipaddr"`
-	Status     string `json:"-" bind:"query:status"`
-	Location   string `json:"-" bind:"query:loginLocation"`
-	BeginTime  string `json:"-" bind:"query:params[beginTime]"`
-	EndTime    string `json:"-" bind:"query:params[endTime]"`
-	OrderByCol string `json:"-" bind:"query:orderByColumn"`
-	IsAsc      string `json:"-" bind:"query:isAsc"`
+	PageReq
+	UserName   string `json:"-" query:"userName"`
+	IPAddr     string `json:"-" query:"ipaddr"`
+	Status     string `json:"-" query:"status"`
+	Location   string `json:"-" query:"loginLocation"`
+	BeginTime  string `json:"-" query:"params[beginTime]"`
+	EndTime    string `json:"-" query:"params[endTime]"`
+	OrderByCol string `json:"-" query:"orderByColumn"`
+	IsAsc      string `json:"-" query:"isAsc"`
 }
 
 // timeRange 把 RuoYi 的 'yyyy-MM-dd' 日期串折叠为闭区间秒级时间范围（end 含当天全天）。
@@ -178,7 +183,7 @@ func logininforOrder(col, isAsc string) string {
 }
 
 // listLogininfors 端点：分页列表（筛选 userName/ipaddr/status/loginLocation/时间范围 + 排序）。
-func (s *Store) listLogininfors(c *core.Context, req *LogininforListReq) (*TableR[LogininforR], error) {
+func (s *Store) listLogininfors(ctx context.Context, req LogininforListReq) (TableR[LogininforR], error) {
 	args := []any{}
 	where := " WHERE 1=1" +
 		clause("user_name", req.UserName, &args) +
@@ -188,7 +193,7 @@ func (s *Store) listLogininfors(c *core.Context, req *LogininforListReq) (*Table
 	if req.BeginTime != "" || req.EndTime != "" {
 		lo, hi, ok := timeRange(req.BeginTime, req.EndTime)
 		if !ok {
-			return nil, core.NewError(core.KindInvalidArgument, "", "时间范围格式应为 yyyy-MM-dd")
+			return TableR[LogininforR]{}, contract.NewError(contract.KindInvalidArgument, "", "时间范围格式应为 yyyy-MM-dd")
 		}
 		if req.BeginTime != "" {
 			where += " AND login_time >= ?"
@@ -200,70 +205,70 @@ func (s *Store) listLogininfors(c *core.Context, req *LogininforListReq) (*Table
 		}
 	}
 	var total int64
-	if err := s.db.QueryRowContext(c.Context(), "SELECT COUNT(1) FROM sys_logininfor"+where, args...).Scan(&total); err != nil {
-		return nil, fmt.Errorf("ruoyi: count logininfors: %w", err)
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(1) FROM sys_logininfor"+where, args...).Scan(&total); err != nil {
+		return TableR[LogininforR]{}, fmt.Errorf("ruoyi: count logininfors: %w", err)
 	}
 	args = append(args, req.PageSize, req.offset())
-	rows, err := s.db.QueryContext(c.Context(),
+	rows, err := s.db.QueryContext(ctx,
 		`SELECT info_id, user_name, ipaddr, login_location, browser, os, status, msg, login_time
 		 FROM sys_logininfor`+where+logininforOrder(req.OrderByCol, req.IsAsc)+` LIMIT ? OFFSET ?`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("ruoyi: list logininfors: %w", err)
+		return TableR[LogininforR]{}, fmt.Errorf("ruoyi: list logininfors: %w", err)
 	}
 	defer rows.Close()
 	list := []LogininforR{}
 	for rows.Next() {
 		var l LogininforR
 		if err := rows.Scan(&l.InfoID, &l.UserName, &l.IPAddr, &l.LoginLocation, &l.Browser, &l.OS, &l.Status, &l.Msg, &l.LoginTime); err != nil {
-			return nil, fmt.Errorf("ruoyi: scan logininfor: %w", err)
+			return TableR[LogininforR]{}, fmt.Errorf("ruoyi: scan logininfor: %w", err)
 		}
 		list = append(list, l)
 	}
-	return tableR(total, rowsOrEmpty(list)), rows.Err()
+	return *tableR(total, rowsOrEmpty(list)), rows.Err()
 }
 
 // LogininforDelReq 逗号分隔的 infoId 列表（与若依一致：DELETE /monitor/logininfor/{infoIds} 传 "1,2,3"）。
 type LogininforDelReq struct {
-	InfoIDs string `bind:"path:infoIds" validate:"required"`
+	InfoIDs string `path:"infoIds" validate:"required"`
 }
 
 // delLogininfors 端点：按逗号分隔 infoId 批量物理删除。
-func (s *Store) delLogininfors(c *core.Context, req *LogininforDelReq) (*R, error) {
+func (s *Store) delLogininfors(ctx context.Context, req LogininforDelReq) (R, error) {
 	ids, err := parseIntList(req.InfoIDs)
 	if err != nil {
-		return nil, core.NewError(core.KindInvalidArgument, "", "删除登录日志参数错误，ID 列表格式应为 '1,2,3'")
+		return R{}, contract.NewError(contract.KindInvalidArgument, "", "删除登录日志参数错误，ID 列表格式应为 '1,2,3'")
 	}
 	for _, id := range ids {
-		if _, err := s.db.ExecContext(c.Context(), `DELETE FROM sys_logininfor WHERE info_id = ?`, id); err != nil {
-			return nil, fmt.Errorf("ruoyi: delete logininfor: %w", err)
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM sys_logininfor WHERE info_id = ?`, id); err != nil {
+			return R{}, fmt.Errorf("ruoyi: delete logininfor: %w", err)
 		}
 	}
-	return rc(), nil
+	return *rc(), nil
 }
 
 // cleanLogininfors 端点：清空全部登录日志。
-func (s *Store) cleanLogininfors(c *core.Context, req *struct{}) (*R, error) {
-	if _, err := s.db.ExecContext(c.Context(), `DELETE FROM sys_logininfor`); err != nil {
-		return nil, fmt.Errorf("ruoyi: clean logininfors: %w", err)
+func (s *Store) cleanLogininfors(ctx context.Context, _ httpx.Empty) (R, error) {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM sys_logininfor`); err != nil {
+		return R{}, fmt.Errorf("ruoyi: clean logininfors: %w", err)
 	}
-	return rc(), nil
+	return *rc(), nil
 }
 
 // UnlockReq 解锁目标用户名（RuoYi 前端为 GET /monitor/logininfor/unlock/{userName}）。
 type UnlockReq struct {
-	UserName string `bind:"path:userName" validate:"required"`
+	UserName string `path:"userName" validate:"required"`
 }
 
 // unlockLogininfor 端点：校验用户存在后返回成功（本实现无 Redis 重试锁缓存，
 // 解锁语义等价于「确认该账号未被误锁」，不删日志、不改用户状态）。
-func (s *Store) unlockLogininfor(c *core.Context, req *UnlockReq) (*R, error) {
+func (s *Store) unlockLogininfor(ctx context.Context, req UnlockReq) (R, error) {
 	var n int64
-	if err := s.db.QueryRowContext(c.Context(),
+	if err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(1) FROM sys_user WHERE user_name = ? AND del_flag = '0'`, req.UserName).Scan(&n); err != nil {
-		return nil, fmt.Errorf("ruoyi: unlock check: %w", err)
+		return R{}, fmt.Errorf("ruoyi: unlock check: %w", err)
 	}
 	if n == 0 {
-		return nil, errUserNotFound
+		return R{}, errUserNotFound
 	}
-	return rc(), nil
+	return *rc(), nil
 }

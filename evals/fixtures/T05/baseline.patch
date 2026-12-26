@@ -1,5 +1,5 @@
 diff --git a/examples/order/repo.go b/examples/order/repo.go
-index 226ff82..f1da4e6 100644
+index 45c0a8a..0242ef0 100644
 --- a/examples/order/repo.go
 +++ b/examples/order/repo.go
 @@ -5,7 +5,6 @@ package main
@@ -12,18 +12,18 @@ index 226ff82..f1da4e6 100644
  
 @@ -22,7 +21,6 @@ type Order struct {
  
- // OrderRepo 是进程内演示仓储；生产实现替换为 SQL/NoSQL 时接口不变。
+ // OrderRepo 按值存储订单。锁外只传递快照，所有权和租户在保存后不可变。
  type OrderRepo struct {
 -	mu   sync.RWMutex
  	seq  atomic.Uint64
- 	byID map[string]*Order
+ 	byID map[string]Order
  }
-@@ -34,23 +32,17 @@ func NewOrderRepo() *OrderRepo {
+@@ -34,15 +32,11 @@ func NewOrderRepo() *OrderRepo {
  func (r *OrderRepo) Save(o *Order) string {
  	id := fmt.Sprintf("ord-%06d", r.seq.Add(1))
  	o.ID = id
 -	r.mu.Lock()
- 	r.byID[id] = o
+ 	r.byID[id] = *o
 -	r.mu.Unlock()
  	return id
  }
@@ -32,17 +32,18 @@ index 226ff82..f1da4e6 100644
 -	r.mu.RLock()
 -	defer r.mu.RUnlock()
  	o, ok := r.byID[id]
- 	return o, ok
- }
+ 	if !ok {
+ 		return nil, false
+@@ -52,8 +46,6 @@ func (r *OrderRepo) Get(id string) (*Order, bool) {
  
- // List 返回 owner 的全部订单（all=true 时返回全部，供 order:admin 使用）。
- func (r *OrderRepo) List(ownerID string, all bool) []*Order {
+ // List 只按主体初筛，租户和订单状态由服务层裁决。
+ func (r *OrderRepo) List(ownerID string, all bool) []Order {
 -	r.mu.RLock()
 -	defer r.mu.RUnlock()
- 	out := make([]*Order, 0, len(r.byID))
+ 	var out []Order
  	for _, o := range r.byID {
  		if !all && o.OwnerID != ownerID {
-@@ -63,8 +55,6 @@ func (r *OrderRepo) List(ownerID string, all bool) []*Order {
+@@ -66,8 +58,6 @@ func (r *OrderRepo) List(ownerID string, all bool) []Order {
  
  // UpdateStatus 在锁内完成状态迁移裁决，返回 false 表示当前状态不允许迁移。
  func (r *OrderRepo) UpdateStatus(id, from, to string) bool {
@@ -51,7 +52,7 @@ index 226ff82..f1da4e6 100644
  	o, ok := r.byID[id]
  	if !ok || o.Status != from {
  		return false
-@@ -74,7 +64,5 @@ func (r *OrderRepo) UpdateStatus(id, from, to string) bool {
+@@ -78,7 +68,5 @@ func (r *OrderRepo) UpdateStatus(id, from, to string) bool {
  }
  
  func (r *OrderRepo) Len() int {

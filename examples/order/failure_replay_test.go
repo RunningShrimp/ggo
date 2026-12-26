@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/RunningShrimp/ggo/kit/data"
 	"github.com/RunningShrimp/ggo/kit/data/sqltx"
 	_ "modernc.org/sqlite"
@@ -21,9 +22,10 @@ import (
 const replaySchema = "CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, balance INTEGER NOT NULL)"
 
 // replayLedger 打开临时 SQLite 账本（alice=100）并绑定 TxManager。
-func replayLedger(t *testing.T) (data.TxManager, *sql.DB) {
+func replayLedger(t *testing.T) (spi.TxManager, *sql.DB) {
 	t.Helper()
 	bundle, err := data.NewDB(
+		context.Background(),
 		data.WithDriver("sqlite"),
 		data.WithDSN("file:"+filepath.Join(t.TempDir(), "ledger.db")+"?_pragma=busy_timeout(10000)"),
 		data.WithMaxOpenConns(2),
@@ -34,17 +36,18 @@ func replayLedger(t *testing.T) (data.TxManager, *sql.DB) {
 	if err != nil {
 		t.Fatalf("open ledger: %v", err)
 	}
-	if _, err := bundle.DB.ExecContext(context.Background(), replaySchema); err != nil {
+	t.Cleanup(func() { _ = bundle.OnStop(context.Background()) })
+	if _, err := bundle.SQL().ExecContext(context.Background(), replaySchema); err != nil {
 		t.Fatalf("schema: %v", err)
 	}
-	if _, err := bundle.DB.ExecContext(context.Background(), "INSERT INTO accounts (id, balance) VALUES (?, ?)", "alice", 100); err != nil {
+	if _, err := bundle.SQL().ExecContext(context.Background(), "INSERT INTO accounts (id, balance) VALUES (?, ?)", "alice", 100); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	txm, err := data.NewTxManager(data.WithDB(bundle.DB))
+	txm, err := data.NewTxManager(data.WithDB(bundle.SQL()))
 	if err != nil {
 		t.Fatalf("tx manager: %v", err)
 	}
-	return txm, bundle.DB
+	return txm, bundle.SQL()
 }
 
 func replayBalance(t *testing.T, db *sql.DB, id string) int {

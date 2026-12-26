@@ -1,0 +1,81 @@
+# gGo 架构宪法（Architecture Constitution）
+
+本宪法是 gGo v0.5 / v1.0 重构与长期演进的最高约束，效力高于具体规格、设计文档与实现偏好。所有 `REQ-*` 规格与 `T*.*` 任务默认继承全部条款。
+
+---
+
+## 1. 九条不可违背工程铁律（P1–P9）
+
+| 编号 | 铁律 | 可机械验证的验收口径 |
+|---|---|---|
+| **P1** | **`core/` 零第三方依赖** | 在仓库外新建独立临时 Go 模块执行 `go get github.com/RunningShrimp/ggo/core` 后，`go list -m all` 除自身与 `core` 模块外含 **0 个外部模块**。 |
+| **P2** | **禁用 `func init()` 与可变包级依赖** | `GGO003` 扫描全仓库生产与测试包（不再局限于 `internal/modules/*`），拦截 `init()` 以及 `*sql.DB`、`*pgxpool.Pool`、`*gorm.DB`、`*sqlx.DB`、`*http.Client`、`*grpc.ClientConn`、redis client、可变包级 `map` 等依赖；唯一允许的测试桩豁免须写成 `// ggo:allow GGO003 <reason>`。 |
+| **P3** | **统一带校验函数选项构造器** | 全部带校验的构造器（无论是否 `New*` 前缀）均使用返回 `error` 的选项（`type Option func(*cfg) error`），构造期防御 `nil` option；**禁止保留无人接收的僵尸导出 `*Config` 结构体**。 |
+| **P4** | **显式鉴权与最小暴露面** | 全部业务端点（含 `Raw`）必须显式声明 `Public()`、`RequireAuth()` 或 `RequirePerm(...)`；鉴权通过后 `Principal` 必写入 `r.Context()` 供 `Raw` 与后置中间件读取；业务监听口**默认不挂载** `/docs`、`/docs/openapi.json` 及明细 `/readyz`。 |
+| **P5** | **错误单一处理原则** | 下层以 `%w` 包装返回，边界单次记日志并映射响应，**禁止既记日志又返回，也禁止静默吞错**；`GGO002` 不再豁免 `core/` 且完整识别 `fmt.Errorf("%w")`、`errors.Join` 与命名返回值。 |
+| **P6** | **安全优先于微优化** | **禁止在 `core/` 使用无形式化安全证明的 `unsafe.Pointer` 类型强转**；结构体绑定与校验计划在启动期单遍编译（安全 `reflect.Value.FieldByIndex` + 预计算闭包），热路径禁止重复 Tag 解析与未缓存反射（OpenAPI 文档在启动期预构建只读缓存）。 |
+| **P7** | **一切资源有界且可取消** | 每个 goroutine 必须有显式退出信号（`ctx`/close channel）、结构化等待归属（`WaitGroup`/`errgroup`）与 `recover()` 边界；所有队列、连接池、缓存、指标标签基数、HTTP 读写超时与健康探针并发必须配置上限并共享停机截止时间。 |
+| **P8** | **默认安全（Fail-Closed）** | HS256 密钥 ≥32 字节、RSA ≥2048 位且 `e>=3` 为奇数、强制校验 `exp`、禁对称/非对称混用、JWKS 强制 HTTPS 与禁重定向；输入校验遇未知/畸形规则启动必失败；默认输出安全响应头；JSON 端点校验 `Content-Type`；CLI/MCP 外部命令必须严格正则白名单 + `--` 隔离，文件读取必须经 `os.Root` 限域。 |
+| **P9** | **每一行代码都是负担** | **删除优先（Deletion-First）**：变更前先评估删除旧路径、复用标准库、组合已有能力或委托成熟外部 `contrib/*` 模块。**禁止假减法**：净成本 = 框架生产代码 + 必要测试 + 生成物 + 转嫁业务方的样板胶水。**禁止在 `kit/` 手写 RFC 协议/加密轮子**（YAML、JWT/JWKS/OIDC、Prometheus、OTel、MCP 传输层统一封装成熟 OSS SDK）。 |
+
+---
+
+## 2. Multi-Module `go.work` 依赖拓扑
+
+彻底废除单一根目录 `go.mod`，采用工作区多模块严格单向隔离：
+
+```mermaid
+flowchart LR
+    CORE["core/<br/>(go.mod: 0 外部依赖)"]
+    KIT["kit/<br/>(go.mod: core + stdlib)"]
+    CONTRIB["contrib/<cat>/<name>/<br/>(各自独立 go.mod)"]
+    TESTKIT["testkit/<br/>(go.mod: core + stdlib)"]
+    ANALYZER["analyzer/<br/>(go.mod: x/tools 隔离)"]
+    CMD["cmd/ggo/<br/>(go.mod: analyzer + mcp go-sdk)"]
+    EX["examples/<br/>(独立 go.mod: sqlite/crypto 隔离)"]
+
+    KIT --> CORE
+    CONTRIB --> CORE
+    CONTRIB -.可选适配.-> KIT
+    TESTKIT --> CORE
+    CMD --> ANALYZER
+    EX --> CORE
+    EX --> KIT
+    EX -.按需引入.-> CONTRIB
+```
+
+### 硬性依赖边界规则
+1. `core/` 只允许导入 Go 标准库（最低版本 Go `1.26.0`），内部划分为 `core/host`、`core/contract`、`core/spi`、`core/httpx` 四个低耦合子包。
+2. `kit/` 只允许导入 `core/` 与 Go 标准库，且各 `kit` 子包之间**禁止横向依赖**。
+3. `contrib/<category>/<name>/` 每个适配器拥有独立 `go.mod` 与独立版本生命周期，依赖成熟社区 SDK，绝不回流污染 `core/` 或 `kit/`。
+4. `testkit/`、`analyzer/`、`cmd/ggo/` 属于开发/CI 期工具层（Harness），严禁进入任何生产运行时依赖图。
+5. 业务模块 `internal/modules/<domain>/{domain,app}` 禁止导入 `contrib/*`、数据库驱动、网络 SDK 或其他模块的内部实现包（由 `GGO001` 机械强制）。
+
+---
+
+## 3. 逐包非测试 Go 代码量硬预算（LOC Ceiling）
+
+统计口径：Git 跟踪的非测试 `.go` 文件物理行（含空行与注释），排除 `testdata/` 与 `evals/`。经 Stage 1/2 裁决（Ruling S1-9 / S1-10 / S1-11 / S2-6）如实修订：原 `5,500` 行目标仅按“删除旧轮子”估算，未充分计入 v0.5/v0.6 净增的 6 阶段 `host` 生命周期、统一 `spi` 契约、分片限流、熔断器与出站预算 `OutboundRoundTripper`、`Dynamic[T]` 热更新、安全 `reflect` 编译引擎、`cmd/ggo` AST/Types `map`、递归 `delta`、`new`/`gen`/`sdk` 脚手架与官方 MCP Go SDK 重写。仓库另行移除了 `examples/ruoyi/ui`（−28,428 行）与 `evals/results-v2`（−260 个跟踪文件）。
+
+| 模块 / 层级 | v0.4 候选实测 | Stage 0 实测 | 最终硬预算上限 | 净增减（vs v0.4） | v0.6-rc 实测 | 主要结构性来源 |
+|---|---:|---:|---:|---:|---:|---|
+| `core/` | 3,074 | 3,223 | **2,800** *(Ruling S1-9)* | −9.8% | **2,774** | 删旧 `unsafe` 引擎与 OpenAPI，净增 `contract`/`spi`/`host` 6 阶段内核与安全 `httpx` |
+| `kit/` | 3,319 | 3,639 | **2,300** *(Ruling S1-11)* | −30.8% | **2,298** | 删 4 个残轮与 11 个僵尸 Config，净增 `Dynamic[T]`、`OutboundRoundTripper`、熔断器与 `Pool` |
+| `analyzer/` | 2,632 | 2,626 | **1,100** | −58.3% | **1,097** | 删除死代码 `impact.go`、合并双遍加载、`ggo.json` 替代第 2 YAML 解析器、统一指令解析 |
+| `cmd/ggo/` | 1,587 | 1,690 | **1,500** *(Ruling S2-6)* | −8.6% | **1,450** | 合并 3 套快照加载器、删失真 AST 扫描、改用官方 MCP Go SDK，并新增 `map`/`delta`/`new`/`gen`/`sdk`/`baseline prune` |
+| `testkit/` | 551 | 551 | **350** | −36.5% | **350** | 删除孤儿 `clock.go`、精简 `assert.go` 冗余逻辑 |
+| **Stage 1 四模块** | **9,576** | **10,039** | **6,550** *(Ruling S1-10/11)* | **−31.9%** | **6,519** | `core + kit + analyzer + testkit`（vs Stage 0 −35.1%） |
+| **框架五模块合计** | **11,163** | **11,729** | **8,050** *(Ruling S2-6)* | **−28.6%** | **7,969** | **零删测试、零压排版、零转嫁样板**（vs Stage 0 −32.1%） |
+
+> 若单次提交导致某模块超出上限，必须先删减等价复杂度或提交书面架构豁免说明并由项目负责人裁决。
+
+---
+
+## 4. 明确不做清单（Explicit Non-Goals）
+
+1. **不自研协议栈**：不自研 HTTP/1/2/3、gRPC、WebSocket、MQTT、Kafka、Redis 协议解析器。
+2. **不内置运行时反射 DI 容器**：拒绝类似运行时容器黑盒绑定；统一显式构造注入（大型项目可自选编译期 `wire`）。
+3. **不强绑定单一 ORM 或迁移工具**：通过 `spi.TxManager` 兼容 `database/sql`、`sqlc`、`pgx`、`GORM`、`Ent`。
+4. **不引入专有业务 DSL 或魔法代码生成**：保持 100% 惯用 Go；脚手架仅生成可读、可直接修改的标准 Go 文件。
+5. **不在框架仓库维护第三方大型前端源码**：`examples/ruoyi/ui`（28,428 行）不计入框架能力，须移出并改为版本化离线拉取方案。
+6. **不向领域层泄漏传输层或 SDK 类型**：`domain/` 与 `app/` 包不依赖 `httpx`、`grpc`、`nacos-sdk-go` 或具体数据库驱动。

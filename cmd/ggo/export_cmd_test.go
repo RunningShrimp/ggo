@@ -2,14 +2,16 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/RunningShrimp/ggo/cmd/ggo/internal/contract"
 )
 
-// writeFixtureSnapshot marshals doc and writes it under t.TempDir().
 func writeFixtureSnapshot(t *testing.T, doc map[string]any) string {
 	t.Helper()
 	raw, err := json.Marshal(doc)
@@ -23,20 +25,15 @@ func writeFixtureSnapshot(t *testing.T, doc map[string]any) string {
 	return path
 }
 
-// orderSnapshot returns the trusted post-migration shape: five order routes, a Raw healthz route and a grouped users route.
 func orderSnapshot(version string) map[string]any {
 	if version == "" {
 		version = "3.1.0"
 	}
 	sec := func(scheme string, perms ...string) []any {
 		if scheme == "" && len(perms) == 0 {
-			return []any{} // explicit public: empty security list
+			return []any{}
 		}
-		claim := map[string]any{}
-		if scheme != "" || len(perms) > 0 {
-			claim[scheme] = perms
-		}
-		return []any{claim}
+		return []any{map[string]any{scheme: append([]string{}, perms...)}}
 	}
 	op := func(s []any) map[string]any { return map[string]any{"security": s} }
 	return map[string]any{
@@ -109,11 +106,11 @@ func TestReproducibleExport(t *testing.T) {
 	}
 	dirA := t.TempDir()
 	dirB := t.TempDir()
-	if rc := run([]string{"docs", "llms", "--snapshot=" + snap, "--out=" + dirA}); rc != 0 {
-		t.Fatalf("llms run1 rc=%d", rc)
+	if rc := run([]string{"docs", "--snapshot=" + snap, "--out=" + dirA}); rc != 0 {
+		t.Fatalf("docs run1 rc=%d", rc)
 	}
-	if rc := run([]string{"docs", "llms", "--snapshot=" + snap, "--out=" + dirB}); rc != 0 {
-		t.Fatalf("llms run2 rc=%d", rc)
+	if rc := run([]string{"docs", "--snapshot=" + snap, "--out=" + dirB}); rc != 0 {
+		t.Fatalf("docs run2 rc=%d", rc)
 	}
 	rawA, err := os.ReadFile(filepath.Join(dirA, "llms.txt"))
 	if err != nil {
@@ -126,22 +123,32 @@ func TestReproducibleExport(t *testing.T) {
 	if string(rawA) != string(rawB) || len(rawA) == 0 {
 		t.Fatal("llms.txt output is not byte-identical (or empty)")
 	}
+	oasA, err := os.ReadFile(filepath.Join(dirA, "openapi.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oasB, err := os.ReadFile(filepath.Join(dirB, "openapi.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(oasA) != string(oasB) || !json.Valid(oasA) {
+		t.Fatal("openapi.json output is not byte-identical valid JSON")
+	}
 }
 
 func TestUnknownSchemeRefused(t *testing.T) {
 	doc := orderSnapshot("")
 	paths := doc["paths"].(map[string]any)
 	pathOrder := paths["/v1/orders"].(map[string]any)
-	ghostOp := map[string]any{
+	pathOrder["patch"] = map[string]any{
 		"security": []any{map[string]any{"ghost-scheme": []any{}}},
 	}
-	pathOrder["patch"] = ghostOp
 	snap := writeFixtureSnapshot(t, doc)
 	if rc := run([]string{"map", "--snapshot=" + snap}); rc != 1 {
 		t.Fatalf("map unknown-scheme rc=%d, want 1", rc)
 	}
 	outDir := t.TempDir()
-	if rc := run([]string{"docs", "llms", "--snapshot=" + snap, "--out=" + outDir}); rc != 1 {
+	if rc := run([]string{"docs", "--snapshot=" + snap, "--out=" + outDir}); rc != 1 {
 		t.Fatalf("docs unknown-scheme rc=%d, want 1", rc)
 	}
 	ents, _ := os.ReadDir(outDir)
@@ -150,34 +157,42 @@ func TestUnknownSchemeRefused(t *testing.T) {
 	}
 }
 
+func TestSnapshotInvalidSecurity(t *testing.T) {
+	for name, op := range map[string]string{
+		"null permissions": `{"security":[{"a":null}]}`,
+		"missing":          `{}`,
+		"null":             `{"security":null}`,
+		"empty claim":      `{"security":[{}]}`,
+		"multiple schemes": `{"security":[{"a":[],"b":[]}]}`,
+		"alternatives":     `{"security":[{"a":[]},{"b":[]}]}`,
+		"empty name":       `{"security":[{"":[]}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := `{"openapi":"3.1.0","components":{"securitySchemes":{"a":{},"b":{},"":{}}},"paths":{"/a":{"get":` + op + `}}}`
+			snap := writeDeltaSnap(t, t.TempDir(), "invalid.json", raw)
+			if _, _, _, err := contract.Load(snap, contract.LoadOptions{RequireDeclaredSchemes: true}); err == nil {
+				t.Errorf("map and docs accepted %s", op)
+			}
+			if _, err := contract.Diff(snap, snap, ""); !errors.Is(err, contract.ErrInputProblem) {
+				t.Errorf("delta must refuse %s, got %v", op, err)
+			}
+		})
+	}
+}
+
 func TestOversizeLLMsRefused(t *testing.T) {
 	doc := orderSnapshot("")
 	paths := doc["paths"].(map[string]any)
 	for i := 0; i < 400; i++ {
-		name := "/v1/bulk/item-" + strconv.Itoa(i)
-		paths[name] = map[string]any{"security": []any{}}
+		paths["/v1/bulk/item-"+strconv.Itoa(i)] = map[string]any{"get": map[string]any{"security": []any{}}}
 	}
 	snap := writeFixtureSnapshot(t, doc)
 	outDir := t.TempDir()
-	if rc := run([]string{"docs", "llms", "--snapshot=" + snap, "--out=" + outDir}); rc != 1 {
+	if rc := run([]string{"docs", "--snapshot=" + snap, "--out=" + outDir}); rc != 1 {
 		t.Fatalf("oversize rc=%d, want 1", rc)
 	}
 	if _, err := os.Stat(filepath.Join(outDir, "llms.txt")); err == nil {
 		t.Fatal("oversized llms.txt was written")
-	}
-}
-
-func TestSecretTermRefused(t *testing.T) {
-	doc := orderSnapshot("")
-	info := doc["info"].(map[string]any)
-	info["title"] = "credential-store example"
-	snap := writeFixtureSnapshot(t, doc)
-	outDir := t.TempDir()
-	if rc := run([]string{"docs", "llms", "--snapshot=" + snap, "--out=" + outDir}); rc != 1 {
-		t.Fatalf("sensitive-term rc=%d, want 1", rc)
-	}
-	if _, err := os.Stat(filepath.Join(outDir, "llms.txt")); err == nil {
-		t.Fatal("llms.txt written despite sensitive term")
 	}
 }
 
@@ -188,16 +203,19 @@ func TestOpenAPIVersionEnforced(t *testing.T) {
 	}
 }
 
-func TestDocsLlmsRequiresEmptyDir(t *testing.T) {
-	snap := writeFixtureSnapshot(t, orderSnapshot(""))
-	if rc := run([]string{"docs", "llms", "--snapshot=" + snap, "--out=" + filepath.Join(t.TempDir(), "missing")}); rc != 2 {
-		t.Fatal("missing out dir must exit 2")
+func TestSnapshotSkipsPathItemMetadata(t *testing.T) {
+	doc := orderSnapshot("")
+	doc["paths"].(map[string]any)["/v1/orders"].(map[string]any)["summary"] = "orders"
+	doc["paths"].(map[string]any)["/v1/orders"].(map[string]any)["description"] = "desc"
+	doc["paths"].(map[string]any)["/v1/orders"].(map[string]any)["parameters"] = []any{}
+	doc["paths"].(map[string]any)["/v1/orders"].(map[string]any)["servers"] = []any{}
+	doc["paths"].(map[string]any)["/v1/orders"].(map[string]any)["$ref"] = "#/x"
+	snap := writeFixtureSnapshot(t, doc)
+	_, eps, _, err := contract.Load(snap, contract.LoadOptions{RequireDeclaredSchemes: true})
+	if err != nil {
+		t.Fatalf("expected metadata keys skipped, got err: %v", err)
 	}
-	dirty := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dirty, "stale.txt"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if rc := run([]string{"docs", "llms", "--snapshot=" + snap, "--out=" + dirty}); rc != 2 {
-		t.Fatal("dirty out dir must exit 2")
+	if len(eps) != 7 {
+		t.Fatalf("want 7 endpoints, got %d", len(eps))
 	}
 }

@@ -2,38 +2,49 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"log/slog"
+	"net/http"
 	"os"
 	"time"
 
-	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/httpx"
 )
 
-// moduleFunc 是函数式 core.Module 适配器。
-type moduleFunc struct {
-	name   string
-	routes func(*core.Router)
-}
-
-func (m moduleFunc) Name() string          { return m.name }
-func (m moduleFunc) Routes(r *core.Router) { m.routes(r) }
-
-// dbHealthModule 把 data.DBBundle 的健康探针挂为模块（readyz 自动发现 HealthChecker）。
+// dbHealthModule 把 kit/data.DB 的健康探针与关闭钩子挂为 host.Component。
 type dbHealthModule struct {
 	name string
-	hc   core.HealthChecker
+	hc   host.HealthChecker
+	stop host.Stopper
 }
 
 func (m dbHealthModule) Name() string                     { return m.name }
-func (m dbHealthModule) Routes(_ *core.Router)            {}
 func (m dbHealthModule) Health(ctx context.Context) error { return m.hc.Health(ctx) }
+func (m dbHealthModule) OnStop(ctx context.Context) error {
+	if m.stop == nil {
+		return nil
+	}
+	return m.stop.OnStop(ctx)
+}
+
+func registerReadyz(s *httpx.Server, hr *host.HealthRunner) {
+	s.Raw(http.MethodGet, "/readyz", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rep := hr.Check(r.Context())
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if rep.Status != "ok" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		_ = json.NewEncoder(w).Encode(rep)
+	}), httpx.Public())
+}
 
 func main() {
 	var (
 		addr   = flag.String("addr", ":8080", "监听地址")
 		dsn    = flag.String("db", "ruoyi.db", "SQLite 数据库文件")
-		secret = flag.String("jwt-secret", os.Getenv("RUOYI_JWT_SECRET"), "HS256 签名密钥（>=16 字节；必填，或 --demo 使用内置演示密钥）")
+		secret = flag.String("jwt-secret", os.Getenv("RUOYI_JWT_SECRET"), "HS256 签名密钥（>=32 字节；必填，或 --demo 使用内置演示密钥）")
 		demo   = flag.Bool("demo", false, "演示模式：未提供密钥时使用内置演示密钥（仅供本地演示，禁止用于生产）")
 	)
 	flag.Parse()
@@ -49,23 +60,23 @@ func main() {
 		slog.Error("ruoyi: init db", "err", err)
 		os.Exit(1)
 	}
-	queue, err := newOperLogQueue(bundle.DB)
+	queue, err := newOperLogQueue(bundle.SQL())
 	if err != nil {
 		slog.Error("ruoyi: init operlog queue", "err", err)
 		os.Exit(1)
 	}
-	loginLogQ, err := newLoginLogQueue(bundle.DB)
+	loginLogQ, err := newLoginLogQueue(bundle.SQL())
 	if err != nil {
 		slog.Error("ruoyi: init loginlog queue", "err", err)
 		os.Exit(1)
 	}
-	store, err := NewStore(WithDB(bundle.DB), WithLogs(queue))
+	store, err := NewStore(WithDB(bundle.SQL()), WithLogs(queue))
 	if err != nil {
 		slog.Error("ruoyi: init store", "err", err)
 		os.Exit(1)
 	}
 	authSvc, err := NewAuthService(
-		WithAuthDB(bundle.DB),
+		WithAuthDB(bundle.SQL()),
 		WithSecret([]byte(*secret)),
 		WithIssuer("ruoyi-ggo"),
 		WithAudience("ruoyi-web"),
@@ -81,29 +92,41 @@ func main() {
 		slog.Error("ruoyi: init jwt verifier", "err", err)
 		os.Exit(1)
 	}
-
-	app, err := core.NewApp(
-		core.WithAddr(*addr),
-		core.WithServiceInfo("gGo-RuoYi", "1.0.0"),
-		core.WithResponseEnvelope(false),
-		core.WithAuthVerifier(verifier),
-		core.WithSecuritySchemes(core.SecurityScheme{Name: "ruoyi-jwt", Type: "http", Scheme: "bearer", BearerFormat: "JWT", Description: "登录 /login 获取 token 后调用：请求头 Authorization: Bearer <token>"}),
-		core.WithStrictAuth(false),
-		core.WithErrorMapper(errorMapper),
-		core.WithModules(
-			store.module(authSvc),
-			dbHealthModule{name: "sqlite", hc: bundle.Health},
-			queue.worker,
-			loginLogQ.worker,
-		),
-		core.WithMiddleware(operLogMiddleware(queue)),
+	dbComp := dbHealthModule{name: "sqlite", hc: bundle, stop: bundle}
+	hr, err := host.NewHealthRunner(host.WithHealthComponents(dbComp))
+	if err != nil {
+		slog.Error("ruoyi: init health runner", "err", err)
+		os.Exit(1)
+	}
+	srv, err := httpx.New(
+		httpx.WithName("gGo-RuoYi"),
+		httpx.WithAddr(*addr),
+		httpx.WithAuthVerifier(verifier),
+		httpx.WithErrorMapper(errorMapper),
+		httpx.WithMiddleware(requestMetaMiddleware, operLogMiddleware(queue)),
+		httpx.WithPostAuthMiddleware(operLogPrincipalMiddleware),
 	)
 	if err != nil {
-		slog.Error("ruoyi: build app", "err", err)
+		slog.Error("ruoyi: build server", "err", err)
+		os.Exit(1)
+	}
+	store.registerRoutes(srv, authSvc)
+	registerReadyz(srv, hr)
+	if err := srv.Build(); err != nil {
+		slog.Error("ruoyi: build routes", "err", err)
+		os.Exit(1)
+	}
+	h, err := host.New(
+		host.WithHealthRunner(hr),
+		host.WithComponents(dbComp),
+		host.WithTransports(srv, queue.pool, loginLogQ.pool),
+	)
+	if err != nil {
+		slog.Error("ruoyi: build host", "err", err)
 		os.Exit(1)
 	}
 	slog.Info("ruoyi: listening", "addr", *addr)
-	if err := app.Run(context.Background()); err != nil {
+	if err := h.Run(context.Background()); err != nil {
 		slog.Error("ruoyi: run", "err", err)
 		os.Exit(1)
 	}

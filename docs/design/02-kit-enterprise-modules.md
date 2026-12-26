@@ -146,14 +146,14 @@ type TxManager interface {
 	// WithinTx 在事务边界内执行 fn：
 	// - 若 fn 返回 nil 则提交；
 	// - 若 fn 返回 error 或发生 panic，则自动回滚（panic 回滚后继续上抛给 Recover 边界）；
-	// - 若 ctx 中已存在外层事务，默认复用外层事务（或按选项开启 Savepoint）。
+	// - 同池嵌套默认复用或显式开启 Savepoint，跨池嵌套在回调前报错。
 	WithinTx(ctx context.Context, fn func(ctx context.Context) error, opts ...TxOption) error
 }
 ```
 
 内部传递机制：
 - `kit/data/sqltx` 使用未导出类型 `type sqlTxKey struct{}` 将 `*sql.Tx` 注入 `ctx`；
-- Repository 层通过 `exec := sqltx.Executor(ctx, r.db)` 一行获取当前执行器（若在事务内返回 `*sql.Tx`，否则返回 `*sql.DB`），无缝兼容原生 `database/sql`、`pgx` 与 `sqlc` 生成代码。
+- Repository 层通过 `exec := sqltx.Executor(ctx, r.db)` 一行获取当前执行器（同池返回 `*sql.Tx`，其他池直接使用传入的 `*sql.DB`，其写入独立提交），无缝兼容原生 `database/sql`、`pgx` 与 `sqlc` 生成代码。
 - 同理提供 `kit/data/gormtx` 适配器，使 GORM 用户享受完全一致的领域层零侵入体验。
 
 ### 5.2 连接池有界强制校验

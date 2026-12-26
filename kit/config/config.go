@@ -1,483 +1,576 @@
-// Package config 提供强类型分层配置加载与脱敏引擎（docs/design/02 §1）。
-// 层级从低到高：struct default 标签 → 基础文件 → 环境差异文件 → 环境变量
-// 覆盖 → secretfile 挂载；校验复用 core validate 标签语法子集，启动期
-// 一次性报告全部错误。禁止包级全局单例。
+// Package config provides typed JSON, env, and secretfile loading with Dynamic[T] hot reload.
 package config
 
 import (
+	"bytes"
+	"context"
+	"encoding"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode"
+
+	"github.com/RunningShrimp/ggo/core/spi"
 )
 
-// Option 是 Load 的构造选项。
 type Option func(*loader) error
 
 type loader struct {
-	file         string
-	env          string
-	envPrefix    string
-	allowMissing bool
+	file, env, prefix, secretRoot string
+	allowMissing                  bool
+	src                           spi.ConfigSource
+	validator                     func(any) error
 }
 
-// WithFile 指定基础配置文件（.json / .yaml / .yml）。
-func WithFile(path string) Option {
+func opt(ok bool, msg string, fn func(*loader)) Option {
 	return func(l *loader) error {
-		if path == "" {
-			return fmt.Errorf("config: empty file path")
+		if !ok {
+			return errors.New(msg)
 		}
-		l.file = path
+		fn(l)
 		return nil
 	}
 }
 
-// WithEnv 指定环境差异文件 config.<env>.<ext>（与基础文件同目录）。
-func WithEnv(env string) Option {
-	return func(l *loader) error {
-		if env == "" {
-			return fmt.Errorf("config: empty env name")
-		}
-		l.env = env
-		return nil
-	}
+func WithFile(p string) Option {
+	return opt(p != "", "config: empty file", func(l *loader) { l.file = p })
+}
+func WithEnv(e string) Option {
+	return opt(e != "" && safeEnv(e), "config: bad env", func(l *loader) { l.env = e })
+}
+func WithEnvPrefix(p string) Option {
+	return opt(p != "", "config: empty prefix", func(l *loader) { l.prefix = p })
+}
+func WithSecretRoot(d string) Option {
+	return opt(d != "", "config: empty secret root", func(l *loader) { l.secretRoot = d })
+}
+func WithAllowMissingFile() Option { return opt(true, "", func(l *loader) { l.allowMissing = true }) }
+func WithSource(s spi.ConfigSource) Option {
+	return opt(s != nil, "config: nil source", func(l *loader) { l.src = s })
+}
+func WithValidator(fn func(any) error) Option {
+	return opt(fn != nil, "config: nil validator", func(l *loader) { l.validator = fn })
 }
 
-// WithEnvPrefix 指定环境变量前缀（嵌套路径映射：APP_DB_MAX_OPEN_CONNS）。
-func WithEnvPrefix(prefix string) Option {
-	return func(l *loader) error {
-		if prefix == "" {
-			return fmt.Errorf("config: empty env prefix")
-		}
-		l.envPrefix = prefix
-		return nil
-	}
-}
-
-// WithAllowMissingFile 允许文件不存在（CI/本地开发便利）。
-func WithAllowMissingFile() Option {
-	return func(l *loader) error {
-		l.allowMissing = true
-		return nil
-	}
-}
-
-// Load 加载、合并、校验并返回强类型配置；任一必填缺失或范围越界直接报错。
-func Load[T any](opts ...Option) (*T, error) {
+func newLoader(opts []Option) (*loader, error) {
 	l := &loader{}
 	for _, o := range opts {
+		if o == nil {
+			return nil, errors.New("config: nil option")
+		}
 		if err := o(l); err != nil {
 			return nil, err
 		}
 	}
-	cfg := new(T)
-	applyDefaults(cfg)
+	return l, nil
+}
 
-	if l.file != "" {
-		data, err := os.ReadFile(l.file) //nolint:gosec // 路径由调用方显式给定
+func Load[T any](opts ...Option) (*T, error) {
+	l, err := newLoader(opts)
+	if err != nil {
+		return nil, err
+	}
+	var data []byte
+	if l.src != nil {
+		ev, err := l.src.Load(context.Background())
 		if err != nil {
-			if l.allowMissing && errors.Is(err, os.ErrNotExist) {
-				data = nil
-			} else {
-				return nil, fmt.Errorf("config: read %s: %w", l.file, err)
-			}
+			return nil, fmt.Errorf("config: source %s: %w", l.src.Name(), err)
 		}
-		if data != nil {
-			tree, err := parseTree(l.file, data)
-			if err != nil {
-				return nil, err
+		if ev.Format != spi.FormatUnknown && ev.Format != spi.FormatJSON {
+			return nil, fmt.Errorf("config: unsupported format %d", ev.Format)
+		}
+		data = ev.Data
+	}
+	return build[T](l, data)
+}
+
+func build[T any](l *loader, override []byte) (*T, error) {
+	cfg := new(T)
+	rv := reflect.ValueOf(cfg).Elem()
+	err := walk(rv, "", func(f reflect.StructField, fv reflect.Value, _ string) error {
+		if def := f.Tag.Get("default"); def != "" {
+			return setScalar(fv, def, f.Name)
+		}
+		return nil
+	})
+	for _, path := range jsonFiles(l) {
+		if err != nil {
+			break
+		}
+		b, rerr := os.ReadFile(path) //nolint:gosec // caller-supplied path
+		if rerr != nil {
+			if (!l.allowMissing && path == l.file) || !errors.Is(rerr, os.ErrNotExist) {
+				err = fmt.Errorf("config: read %s: %w", path, rerr)
 			}
-			if err := mergeTree(cfg, tree); err != nil {
-				return nil, err
-			}
+		} else {
+			err = applyJSON(rv, b)
 		}
 	}
-	if l.env != "" && l.file != "" {
-		envPath := envDiffPath(l.file, l.env)
-		data, err := os.ReadFile(envPath) //nolint:gosec // 同上
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("config: read %s: %w", envPath, err)
-		}
-		if err == nil {
-			tree, err := parseTree(envPath, data)
-			if err != nil {
-				return nil, err
-			}
-			if err := mergeTree(cfg, tree); err != nil {
-				return nil, err
-			}
-		}
+	if err == nil && len(override) > 0 {
+		err = applyJSON(rv, override)
 	}
-	if err := applyEnv(cfg, l.envPrefix); err != nil {
+	if err == nil {
+		p := ""
+		if l.prefix != "" {
+			p = strings.ToUpper(strings.TrimSuffix(l.prefix, "_")) + "_"
+		}
+		err = walk(rv, "", func(f reflect.StructField, fv reflect.Value, path string) error {
+			if p != "" {
+				if val, ok := os.LookupEnv(p + strings.ToUpper(path)); ok {
+					if e := setScalar(fv, val, f.Name); e != nil {
+						return e
+					}
+				}
+			}
+			if raw := f.Tag.Get("secretfile"); raw != "" {
+				if fv.Kind() != reflect.String {
+					return fmt.Errorf("config: secretfile %s requires string", f.Name)
+				}
+				b, rerr := readSecret(l.secretRoot, os.ExpandEnv(raw))
+				if rerr != nil {
+					return fmt.Errorf("config: secretfile %s: %w", f.Name, rerr)
+				}
+				fv.SetString(strings.TrimRight(string(b), "\n\r"))
+			}
+			return nil
+		})
+	}
+	if err != nil {
 		return nil, err
 	}
-	if err := applySecretFiles(cfg); err != nil {
-		return nil, err
+	if v, ok := any(cfg).(interface{ Validate() error }); ok {
+		if err := v.Validate(); err != nil {
+			return nil, fmt.Errorf("config: validate: %w", err)
+		}
 	}
-	if err := validateConfig(cfg); err != nil {
-		return nil, err
+	if l.validator != nil {
+		if err := l.validator(cfg); err != nil {
+			return nil, fmt.Errorf("config: validate: %w", err)
+		}
 	}
 	return cfg, nil
 }
 
-// envDiffPath 推导环境差异文件路径并防御目录穿越（env 名只允许字母数字-_）。
-func envDiffPath(base, env string) string {
-	for _, c := range env {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
-			return ""
-		}
+func jsonFiles(l *loader) []string {
+	if l.file == "" {
+		return nil
 	}
-	ext := filepath.Ext(base)
-	stem := strings.TrimSuffix(base, ext)
-	return stem + "." + env + ext
+	if l.env == "" {
+		return []string{l.file}
+	}
+	ext := filepath.Ext(l.file)
+	return []string{l.file, strings.TrimSuffix(l.file, ext) + "." + l.env + ext}
 }
 
-// Redact 返回安全可日志打印的配置快照；secret:"true"/mask:"true" 字段替换。
-func Redact[T any](cfg *T) map[string]any {
-	out := make(map[string]any)
-	redactValue(reflect.ValueOf(cfg).Elem(), out)
+type Dynamic[T any] struct {
+	cur     atomic.Pointer[T]
+	mu      sync.Mutex
+	version string
+}
+
+func (d *Dynamic[T]) Get() *T { return d.cur.Load() }
+
+func Watch[T any](ctx context.Context, src spi.ConfigSource, onErr func(error), opts ...Option) (*Dynamic[T], error) {
+	if ctx == nil || src == nil {
+		return nil, errors.New("config: Watch requires ctx and src")
+	}
+	l, err := newLoader(opts)
+	if err != nil {
+		return nil, err
+	}
+	ev, err := src.Load(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("config: load %s: %w", src.Name(), err)
+	}
+	if ev.Format != spi.FormatUnknown && ev.Format != spi.FormatJSON {
+		return nil, fmt.Errorf("config: unsupported format %d", ev.Format)
+	}
+	initCfg, err := build[T](l, ev.Data)
+	if err != nil {
+		return nil, err
+	}
+	d := &Dynamic[T]{version: ev.Version}
+	d.cur.Store(initCfg)
+	ch, err := src.Watch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if ch == nil {
+		return d, nil
+	}
+	go d.loop(ctx, ch, l, onErr)
+	return d, nil
+}
+
+func (d *Dynamic[T]) loop(ctx context.Context, ch <-chan spi.ConfigEvent, l *loader, onErr func(error)) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			d.handle(ev, l, onErr)
+		}
+	}
+}
+
+func (d *Dynamic[T]) handle(ev spi.ConfigEvent, l *loader, onErr func(error)) {
+	var uerr error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				uerr = fmt.Errorf("config: reload panic: %v", r)
+				slog.Error("config: reload panic", "panic", r)
+			}
+		}()
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if !versionNewer(ev.Version, d.version) {
+			uerr = fmt.Errorf("config: out-of-order version %q", ev.Version)
+		} else if ev.Format != spi.FormatUnknown && ev.Format != spi.FormatJSON {
+			uerr = fmt.Errorf("config: unsupported format %d", ev.Format)
+		} else if next, err := build[T](l, ev.Data); err != nil {
+			uerr = err
+		} else {
+			d.version = ev.Version
+			d.cur.Store(next)
+		}
+	}()
+	if uerr != nil && onErr != nil {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("config: onErr panic", "panic", r)
+			}
+		}()
+		onErr(uerr)
+	}
+}
+
+func versionNewer(next, cur string) bool {
+	if cur == "" {
+		return true
+	}
+	if next == "" {
+		return false
+	}
+	if a, b := parseVer(next), parseVer(cur); a != nil && b != nil {
+		return slices.Compare(a, b) > 0
+	}
+	return next > cur
+}
+
+func parseVer(s string) []uint64 {
+	parts := strings.Split(strings.TrimPrefix(s, "v"), ".")
+	out := make([]uint64, len(parts))
+	for i, p := range parts {
+		n, err := strconv.ParseUint(p, 10, 64)
+		if err != nil {
+			return nil
+		}
+		out[i] = n
+	}
+	for len(out) > 1 && out[len(out)-1] == 0 {
+		out = out[:len(out)-1]
+	}
 	return out
 }
 
-const redacted = "***REDACTED***"
+type visitKey struct {
+	ptr  uintptr
+	kind reflect.Kind
+}
 
-func redactValue(v reflect.Value, out map[string]any) {
+func Redact[T any](v *T) map[string]any {
+	if v == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(v).Elem()
+	if rv.Kind() != reflect.Struct {
+		return nil
+	}
+	out, _ := redact(rv, map[visitKey]bool{}).(map[string]any)
+	if out == nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+func hasTextMarshaler(v reflect.Value) bool {
+	tm := reflect.TypeFor[encoding.TextMarshaler]()
+	return v.Type().Implements(tm) || (v.CanAddr() && v.Addr().Type().Implements(tm))
+}
+
+func redact(v reflect.Value, seen map[visitKey]bool) any {
+	if !v.IsValid() {
+		return nil
+	}
 	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			return nil
+		}
+		if v.Kind() == reflect.Pointer {
+			vk := visitKey{v.Pointer(), reflect.Pointer}
+			if seen[vk] {
+				return "<cycle>"
+			}
+			seen[vk] = true
+			defer delete(seen, vk)
+		}
+		return redact(v.Elem(), seen)
 	case reflect.Struct:
-		t := v.Type()
-		for i := 0; i < t.NumField(); i++ {
-			f := t.Field(i)
+		if hasTextMarshaler(v) {
+			return v.Interface()
+		}
+		out, exported := map[string]any{}, 0
+		for i := range v.Type().NumField() {
+			f, fv := v.Type().Field(i), v.Field(i)
 			if !f.IsExported() {
 				continue
 			}
-			key := jsonName(f)
-			if isSecret(f) {
-				out[key] = redacted
-				continue
+			exported++
+			if f.Anonymous {
+				if sub, ok := redact(fv, seen).(map[string]any); ok {
+					for k, val := range sub {
+						out[k] = val
+					}
+					continue
+				}
 			}
-			fv := v.Field(i)
-			if fv.Kind() == reflect.Struct {
-				nested := make(map[string]any)
-				redactValue(fv, nested)
-				out[key] = nested
-				continue
+			if f.Tag.Get("secret") == "true" || f.Tag.Get("mask") == "true" || f.Tag.Get("secretfile") != "" {
+				out[jsonName(f)] = "***REDACTED***"
+			} else {
+				out[jsonName(f)] = redact(fv, seen)
 			}
-			out[key] = fv.Interface()
 		}
-	}
-}
-
-func isSecret(f reflect.StructField) bool {
-	return f.Tag.Get("secret") == "true" || f.Tag.Get("mask") == "true" ||
-		f.Tag.Get("secretfile") != ""
-}
-
-// jsonName 取字段键名：json tag → yaml tag → 字段名小写。
-// 同一个键用于配置文件合并、Redact 与 applyEnv 的环境变量名，三者必须同口径。
-// 只写 yaml tag 的结构体若回退到字段名小写，多单词字段会丢下划线
-// （HMACSecret → HMACSECRET），与部署文档里的 ORDERKIT_JWT_HMAC_SECRET 对不上。
-func jsonName(f reflect.StructField) string {
-	if name := tagName(f.Tag.Get("json")); name != "" {
-		return name
-	}
-	if name := tagName(f.Tag.Get("yaml")); name != "" {
-		return name
-	}
-	return strings.ToLower(f.Name)
-}
-
-func tagName(tag string) string {
-	if tag == "" || tag == "-" {
-		return ""
-	}
-	if idx := strings.Index(tag, ","); idx >= 0 {
-		tag = tag[:idx]
-	}
-	return tag
-}
-
-// applyDefaults 填充 default:"..." 编译期安全默认值。
-func applyDefaults(cfg any) {
-	v := reflect.ValueOf(cfg)
-	if v.Kind() != reflect.Pointer {
-		return
-	}
-	walkStruct(v.Elem(), func(f reflect.StructField, fv reflect.Value) {
-		def, ok := f.Tag.Lookup("default")
-		if !ok || def == "" {
-			return
+		if exported == 0 {
+			return v.Interface()
 		}
-		setScalar(fv, def)
-	})
+		return out
+	case reflect.Slice, reflect.Array:
+		if v.Kind() == reflect.Slice && !v.IsNil() && v.Len() > 0 {
+			vk := visitKey{v.Pointer(), reflect.Slice}
+			if seen[vk] {
+				return "<cycle>"
+			}
+			seen[vk] = true
+			defer delete(seen, vk)
+		}
+		out := make([]any, v.Len())
+		for i := range v.Len() {
+			out[i] = redact(v.Index(i), seen)
+		}
+		return out
+	case reflect.Map:
+		if v.IsNil() {
+			return nil
+		}
+		vk := visitKey{v.Pointer(), reflect.Map}
+		if seen[vk] {
+			return "<cycle>"
+		}
+		seen[vk] = true
+		defer delete(seen, vk)
+		out := make(map[string]any, v.Len())
+		for it := v.MapRange(); it.Next(); {
+			out[fmt.Sprint(it.Key().Interface())] = redact(it.Value(), seen)
+		}
+		return out
+	default:
+		return v.Interface()
+	}
 }
 
-// walkStruct 深度遍历导出字段；fn 在每个可设置叶子上调用。
-func walkStruct(v reflect.Value, fn func(reflect.StructField, reflect.Value)) {
-	t := v.Type()
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
+func applyJSON(v reflect.Value, data []byte) error {
+	var tree map[string]any
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&tree); err != nil {
+		return fmt.Errorf("config: parse json: %w", err)
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		if err == nil {
+			return errors.New("config: trailing json data")
+		}
+		return fmt.Errorf("config: trailing json data: %w", err)
+	}
+	fixDurations(v, tree)
+	b, err := json.Marshal(tree)
+	if err != nil {
+		return err
+	}
+	d2 := json.NewDecoder(bytes.NewReader(b))
+	d2.DisallowUnknownFields()
+	return d2.Decode(v.Addr().Interface())
+}
+
+func fixDurations(v reflect.Value, node map[string]any) {
+	for i := range v.Type().NumField() {
+		f, fv := v.Type().Field(i), v.Field(i)
 		if !f.IsExported() {
 			continue
 		}
-		fv := v.Field(i)
-		if fv.Kind() == reflect.Struct && f.Anonymous {
-			walkStruct(fv, fn)
+		if f.Anonymous && fv.Kind() == reflect.Struct {
+			fixDurations(fv, node)
 			continue
 		}
-		if fv.Kind() == reflect.Struct && fv.Type().NumField() > 0 {
-			walkStruct(fv, fn)
+		raw, ok := node[jsonName(f)]
+		if !ok {
 			continue
 		}
-		fn(f, fv)
+		if fv.Type() == reflect.TypeFor[time.Duration]() {
+			if s, ok := raw.(string); ok {
+				if d, err := time.ParseDuration(s); err == nil {
+					node[jsonName(f)] = int64(d)
+				}
+			}
+		} else if sub, ok := raw.(map[string]any); ok && fv.Kind() == reflect.Struct && !isText(fv) {
+			fixDurations(fv, sub)
+		}
 	}
 }
 
-// mergeTree 把解析树合入结构体（只覆盖文件中出现的键）。
-func mergeTree(cfg any, tree map[string]any) error {
-	var merge func(v reflect.Value, node map[string]any, path string) error
-	merge = func(v reflect.Value, node map[string]any, path string) error {
-		if v.Kind() != reflect.Struct {
-			return fmt.Errorf("config: cannot merge into non-struct at %q", path)
-		}
-		t := v.Type()
-		for i := 0; i < t.NumField(); i++ {
-			f := t.Field(i)
-			if !f.IsExported() {
-				continue
-			}
-			key := jsonName(f)
-			raw, ok := node[key]
-			if !ok {
-				continue
-			}
-			fv := v.Field(i)
-			fpath := path + "." + key
-			switch fv.Kind() {
-			case reflect.Struct:
-				sub, ok := raw.(map[string]any)
-				if !ok {
-					return fmt.Errorf("config: %s: expected object", fpath)
-				}
-				if err := merge(fv, sub, fpath); err != nil {
-					return err
-				}
-			case reflect.Slice:
-				rawList, ok := raw.([]any)
-				if !ok {
-					pl, ok2 := raw.(*[]any)
-					if !ok2 {
-						return fmt.Errorf("config: %s: expected list", fpath)
-					}
-					rawList = *pl
-				}
-				items := rawList
-				out := reflect.MakeSlice(fv.Type(), len(items), len(items))
-				for j, item := range items {
-					if err := setFromAny(out.Index(j), item, fmt.Sprintf("%s[%d]", fpath, j)); err != nil {
-						return err
-					}
-				}
-				fv.Set(out)
-			default:
-				if err := setFromAny(fv, raw, fpath); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+func readSecret(rootDir, path string) ([]byte, error) {
+	if rootDir == "" {
+		return nil, errors.New("WithSecretRoot is required for secretfile")
 	}
-	return merge(reflect.ValueOf(cfg).Elem(), tree, "$")
+	if path == "" {
+		return nil, errors.New("empty path")
+	}
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, 64*1024+1))
+	if err == nil && len(b) > 64*1024 {
+		return nil, errors.New("secret exceeds 64KiB")
+	}
+	return b, err
 }
 
-// setFromAny 把解析值写入字段（类型收窄 + 明确报错）。
-func setFromAny(fv reflect.Value, raw any, path string) error {
-	switch fv.Kind() {
-	case reflect.String:
-		s, ok := raw.(string)
-		if !ok {
-			return fmt.Errorf("config: %s: want string, got %T", path, raw)
+func walk(v reflect.Value, path string, fn func(reflect.StructField, reflect.Value, string) error) error {
+	for i := range v.Type().NumField() {
+		f, fv := v.Type().Field(i), v.Field(i)
+		if !f.IsExported() {
+			continue
 		}
-		fv.SetString(s)
-	case reflect.Bool:
-		b, ok := raw.(bool)
-		if !ok {
-			return fmt.Errorf("config: %s: want bool, got %T", path, raw)
+		if f.Anonymous && fv.Kind() == reflect.Struct {
+			if err := walk(fv, path, fn); err != nil {
+				return err
+			}
+			continue
 		}
-		fv.SetBool(b)
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		n, ok := toInt(raw)
-		if !ok {
-			return fmt.Errorf("config: %s: want int, got %T", path, raw)
+		seg := camelToSnake(jsonName(f))
+		if path != "" {
+			seg = path + "_" + seg
 		}
-		fv.SetInt(n)
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		n, ok := toInt(raw)
-		if !ok || n < 0 {
-			return fmt.Errorf("config: %s: want uint, got %T", path, raw)
+		if fv.Kind() == reflect.Struct && fv.Type().NumField() > 0 && !isText(fv) {
+			if err := walk(fv, seg, fn); err != nil {
+				return err
+			}
+			continue
 		}
-		fv.SetUint(uint64(n))
-	case reflect.Float32, reflect.Float64:
-		f, ok := toFloat(raw)
-		if !ok {
-			return fmt.Errorf("config: %s: want float, got %T", path, raw)
+		if err := fn(f, fv, seg); err != nil {
+			return err
 		}
-		fv.SetFloat(f)
-	default:
-		return fmt.Errorf("config: %s: unsupported field kind %s", path, fv.Kind())
 	}
 	return nil
 }
 
-func toInt(raw any) (int64, bool) {
-	switch v := raw.(type) {
-	case int:
-		return int64(v), true
-	case int64:
-		return v, true
-	case float64:
-		if v == float64(int64(v)) {
-			return int64(v), true
-		}
-	case string:
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-			return n, true
-		}
-	}
-	return 0, false
+func isText(fv reflect.Value) bool {
+	return fv.CanAddr() && fv.Addr().Type().Implements(reflect.TypeFor[encoding.TextUnmarshaler]())
 }
 
-func toFloat(raw any) (float64, bool) {
-	switch v := raw.(type) {
-	case float64:
-		return v, true
-	case int:
-		return float64(v), true
-	case int64:
-		return float64(v), true
-	case string:
-		if f, err := strconv.ParseFloat(v, 64); err == nil {
-			return f, true
+func setScalar(fv reflect.Value, s, name string) error {
+	if fv.Type() == reflect.TypeFor[time.Duration]() {
+		d, err := time.ParseDuration(s)
+		if err != nil {
+			return fmt.Errorf("config: %s: %w", name, err)
 		}
+		fv.SetInt(int64(d))
+		return nil
 	}
-	return 0, false
-}
-
-// setScalar 按字符串设置标量字段（default/env 共用）。
-func setScalar(fv reflect.Value, s string) {
+	if isText(fv) {
+		return fv.Addr().Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(s))
+	}
+	var err error
 	switch fv.Kind() {
 	case reflect.String:
 		fv.SetString(s)
 	case reflect.Bool:
-		if b, err := strconv.ParseBool(s); err == nil {
+		var b bool
+		if b, err = strconv.ParseBool(s); err == nil {
 			fv.SetBool(b)
 		}
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		var n int64
+		if n, err = strconv.ParseInt(s, 10, fv.Type().Bits()); err == nil {
 			fv.SetInt(n)
 		}
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		if n, err := strconv.ParseUint(s, 10, 64); err == nil {
+		var n uint64
+		if n, err = strconv.ParseUint(s, 10, fv.Type().Bits()); err == nil {
 			fv.SetUint(n)
 		}
 	case reflect.Float32, reflect.Float64:
-		if f, err := strconv.ParseFloat(s, 64); err == nil {
+		var f float64
+		if f, err = strconv.ParseFloat(s, fv.Type().Bits()); err == nil {
 			fv.SetFloat(f)
 		}
+	default:
+		return fmt.Errorf("config: %s: unsupported kind %s", name, fv.Kind())
 	}
+	if err != nil {
+		return fmt.Errorf("config: %s: %w", name, err)
+	}
+	return nil
 }
 
-// applyEnv 按前缀 + 嵌套下划线映射覆盖（只覆盖显式设置的变量）。
-// 嵌套段与 camelCase 字段名均转 SNAKE_CASE：APP_DB_MAX_OPEN_CONN。
-func applyEnv(cfg any, prefix string) error {
-	if prefix == "" {
-		return nil
-	}
-	prefix = strings.ToUpper(prefix)
-	if !strings.HasSuffix(prefix, "_") {
-		prefix += "_"
-	}
-	var walk func(v reflect.Value, path string) error
-	walk = func(v reflect.Value, path string) error {
-		t := v.Type()
-		for i := 0; i < t.NumField(); i++ {
-			f := t.Field(i)
-			if !f.IsExported() {
-				continue
-			}
-			fv := v.Field(i)
-			seg := camelToSnake(jsonName(f))
-			fpath := seg
-			if path != "" {
-				fpath = path + "_" + seg
-			}
-			if fv.Kind() == reflect.Struct && fv.Type().NumField() > 0 {
-				if err := walk(fv, fpath); err != nil {
-					return err
-				}
-				continue
-			}
-			name := prefix + strings.ToUpper(fpath)
-			if val, ok := os.LookupEnv(name); ok {
-				setScalar(fv, val)
-			}
+func jsonName(f reflect.StructField) string {
+	for _, k := range []string{"json", "yaml"} {
+		if n, _, _ := strings.Cut(f.Tag.Get(k), ","); n != "" && n != "-" {
+			return n
 		}
-		return nil
 	}
-	return walk(reflect.ValueOf(cfg).Elem(), "")
+	return f.Name
 }
 
-// camelToSnake 把 maxOpenConn 转成 max_open_conn。
 func camelToSnake(s string) string {
+	r := []rune(s)
 	var b strings.Builder
-	for i, c := range s {
-		if c >= 'A' && c <= 'Z' {
-			if i > 0 {
+	for i, c := range r {
+		if unicode.IsUpper(c) {
+			if i > 0 && (unicode.IsLower(r[i-1]) || unicode.IsDigit(r[i-1]) || (i+1 < len(r) && unicode.IsLower(r[i+1]))) {
 				b.WriteByte('_')
 			}
-			b.WriteRune(c - 'A' + 'a')
-			continue
+			c = unicode.ToLower(c)
 		}
 		b.WriteRune(c)
 	}
 	return b.String()
 }
 
-// applySecretFiles 读取 secretfile 标签指定的挂载文件内容到 string 字段。
-func applySecretFiles(cfg any) error {
-	var walk func(v reflect.Value) error
-	walk = func(v reflect.Value) error {
-		t := v.Type()
-		for i := 0; i < t.NumField(); i++ {
-			f := t.Field(i)
-			if !f.IsExported() {
-				continue
-			}
-			fv := v.Field(i)
-			if fv.Kind() == reflect.Struct && fv.Type().NumField() > 0 {
-				if err := walk(fv); err != nil {
-					return err
-				}
-				continue
-			}
-			if raw := f.Tag.Get("secretfile"); raw != "" {
-				if fv.Kind() != reflect.String {
-					return fmt.Errorf("config: secretfile on non-string field %s", f.Name)
-				}
-				path := os.ExpandEnv(raw)
-				if path == "" {
-					return fmt.Errorf("config: secretfile path for %s resolved to empty", f.Name)
-				}
-				data, err := os.ReadFile(path) //nolint:gosec // 挂载路径由部署方声明
-				if err != nil {
-					return fmt.Errorf("config: read secret %s: %w", path, err)
-				}
-				fv.SetString(strings.TrimRight(string(data), "\n\r"))
-			}
-		}
-		return nil
-	}
-	return walk(reflect.ValueOf(cfg).Elem())
+func safeEnv(env string) bool {
+	return strings.IndexFunc(env, func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_')
+	}) == -1
 }

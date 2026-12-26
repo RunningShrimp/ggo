@@ -36,7 +36,7 @@ func TestGetRouters(t *testing.T) {
 
 	var routers []RouteNode
 	ta.Get("/getRouters").Header("Authorization", "Bearer "+token).Do().
-		AssertStatus(200).Decode(&routers)
+		AssertStatus(200).DecodeEnvelope("data", &routers)
 	if len(routers) == 0 {
 		t.Fatalf("getRouters empty: %+v", routers)
 	}
@@ -218,7 +218,7 @@ func TestMenuDeptTreeSelects(t *testing.T) {
 
 	var menuTree []*TreeNode
 	ta.Get("/system/menu/treeselect").Header("Authorization", "Bearer "+token).Do().
-		AssertStatus(200).Decode(&menuTree)
+		AssertStatus(200).DecodeEnvelope("data", &menuTree)
 	if len(menuTree) == 0 || menuTree[0].ID != 1 || menuTree[0].Label != "系统管理" || len(menuTree[0].Children) == 0 {
 		t.Fatalf("menu treeselect: %+v", menuTree)
 	}
@@ -250,14 +250,14 @@ func TestDeptTreeSelectAndExclude(t *testing.T) {
 
 	var tree []*TreeNode
 	ta.Get("/system/dept/treeselect").Header("Authorization", "Bearer "+token).Do().
-		AssertStatus(200).Decode(&tree)
+		AssertStatus(200).DecodeEnvelope("data", &tree)
 	if len(tree) == 0 || tree[0].ID != 100 || len(tree[0].Children) == 0 {
 		t.Fatalf("dept treeselect: %+v", tree)
 	}
 
 	var list []DeptR
 	ta.Get("/system/dept/list/exclude/101").Header("Authorization", "Bearer "+token).Do().
-		AssertStatus(200).Decode(&list)
+		AssertStatus(200).DecodeEnvelope("data", &list)
 	has101, has100 := false, false
 	for _, d := range list {
 		switch d.DeptID {
@@ -279,7 +279,7 @@ func TestDictAuxEndpoints(t *testing.T) {
 
 	var opts []DictTypeR
 	ta.Get("/system/dict/type/optionselect").Header("Authorization", "Bearer "+token).Do().
-		AssertStatus(200).Decode(&opts)
+		AssertStatus(200).DecodeEnvelope("data", &opts)
 	if len(opts) != 3 {
 		t.Fatalf("dict type optionselect: %+v", opts)
 	}
@@ -295,7 +295,7 @@ func TestDictAuxEndpoints(t *testing.T) {
 	// 前端下拉（GET /system/dict/data/type/{dictType}）。
 	var selects []DictDataR
 	ta.Get("/system/dict/data/type/sys_user_sex").Header("Authorization", "Bearer "+token).Do().
-		AssertStatus(200).Decode(&selects)
+		AssertStatus(200).DecodeEnvelope("data", &selects)
 	if len(selects) != 3 || selects[0].DictValue == "" {
 		t.Fatalf("dict data type: %+v", selects)
 	}
@@ -309,7 +309,7 @@ func TestDictAuxEndpoints(t *testing.T) {
 		t.Fatalf("add dict data: %+v", r)
 	}
 	ta.Get("/system/dict/data/type/sys_user_sex").Header("Authorization", "Bearer "+token).Do().
-		AssertStatus(200).Decode(&selects)
+		AssertStatus(200).DecodeEnvelope("data", &selects)
 	if len(selects) != 4 {
 		t.Fatalf("dict data after add: %d", len(selects))
 	}
@@ -317,7 +317,7 @@ func TestDictAuxEndpoints(t *testing.T) {
 		"dictCode": 1, "dictSort": 1, "dictLabel": "男改", "dictValue": "0", "dictType": "sys_user_sex",
 	}).Header("Authorization", "Bearer "+token).Do().AssertStatus(200).Decode(&r)
 	ta.Get("/system/dict/data/type/sys_user_sex").Header("Authorization", "Bearer "+token).Do().
-		AssertStatus(200).Decode(&selects)
+		AssertStatus(200).DecodeEnvelope("data", &selects)
 	if selects[0].DictLabel != "男改" {
 		t.Fatalf("dict data after edit: %+v", selects[0])
 	}
@@ -329,7 +329,7 @@ func TestDictAuxEndpoints(t *testing.T) {
 	// 详情 + 缓存刷新。
 	var one DictDataR
 	ta.Get("/system/dict/data/1").Header("Authorization", "Bearer "+token).Do().
-		AssertStatus(200).Decode(&one)
+		AssertStatus(200).DecodeEnvelope("data", &one)
 	if one.DictCode != 1 {
 		t.Fatalf("get dict data: %+v", one)
 	}
@@ -350,7 +350,7 @@ func TestPostCRUDAndAssignmentGuard(t *testing.T) {
 	}
 	var one PostR
 	ta.Get("/system/post/2").Header("Authorization", "Bearer "+token).Do().
-		AssertStatus(200).Decode(&one)
+		AssertStatus(200).DecodeEnvelope("data", &one)
 	if one.PostID != 2 {
 		t.Fatalf("get post: %+v", one)
 	}
@@ -393,7 +393,7 @@ func TestNoticeCRUD(t *testing.T) {
 	}
 	var one NoticeR
 	ta.Get("/system/notice/1").Header("Authorization", "Bearer "+token).Do().
-		AssertStatus(200).Decode(&one)
+		AssertStatus(200).DecodeEnvelope("data", &one)
 	if one.NoticeID != 1 || one.NoticeTitle == "" {
 		t.Fatalf("get notice: %+v", one)
 	}
@@ -412,7 +412,7 @@ func TestNoticeCRUD(t *testing.T) {
 		t.Fatalf("edit notice: %+v", r)
 	}
 	ta.Get("/system/notice/1").Header("Authorization", "Bearer "+token).Do().
-		AssertStatus(200).Decode(&one)
+		AssertStatus(200).DecodeEnvelope("data", &one)
 	if one.NoticeTitle != "公告一号改" {
 		t.Fatalf("notice after edit: %+v", one)
 	}

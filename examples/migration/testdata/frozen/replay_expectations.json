@@ -73,7 +73,7 @@
           "method": "POST", "path": "/v1/orders",
           "subject": "alice", "perms": ["order:create"],
           "body": {"sku": "sku-book", "quantity": 0},
-          "expect": {"status": 400, "code": "INVALID_ARGUMENT"}
+          "expect": {"status": 422, "code": "VALIDATION_FAILED"}
         }
       ],
       "effect": {"orders": 0, "last_status": ""}

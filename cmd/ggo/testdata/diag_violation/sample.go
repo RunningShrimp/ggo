@@ -4,7 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/core/httpx"
 )
 
 func F(err error) error {
@@ -15,6 +15,6 @@ func F(err error) error {
 	return nil
 }
 
-func G(r *core.Router, h http.Handler) {
-	core.Raw(r, "GET", "/test", h)
+func G(r httpx.Router, h http.Handler) {
+	r.Raw("GET", "/test", h)
 }

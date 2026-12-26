@@ -1,0 +1,351 @@
+package nacosregistry
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/spi"
+	"github.com/nacos-group/nacos-sdk-go/v2/model"
+	"github.com/nacos-group/nacos-sdk-go/v2/vo"
+)
+
+type fakeNamingClient struct {
+	mu           sync.Mutex
+	registered   []vo.RegisterInstanceParam
+	deregistered []vo.DeregisterInstanceParam
+	instances    []model.Instance
+	regOK        bool
+	regErr       error
+	deregOK      bool
+	deregErr     error
+	subCB        func(services []model.Instance, err error)
+	unsubCount   int
+	closed       bool
+	calls        []string
+}
+
+func (f *fakeNamingClient) RegisterInstance(param vo.RegisterInstanceParam) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "register")
+	f.registered = append(f.registered, param)
+	return f.regOK, f.regErr
+}
+
+func (f *fakeNamingClient) DeregisterInstance(param vo.DeregisterInstanceParam) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "deregister")
+	f.deregistered = append(f.deregistered, param)
+	return f.deregOK, f.deregErr
+}
+
+func (f *fakeNamingClient) SelectInstances(param vo.SelectInstancesParam) ([]model.Instance, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "select")
+	cp := make([]model.Instance, len(f.instances))
+	copy(cp, f.instances)
+	return cp, nil
+}
+
+func (f *fakeNamingClient) Subscribe(param *vo.SubscribeParam) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "subscribe")
+	f.subCB = param.SubscribeCallback
+	return nil
+}
+
+func (f *fakeNamingClient) Unsubscribe(param *vo.SubscribeParam) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "unsubscribe")
+	f.unsubCount++
+	f.subCB = nil
+	return nil
+}
+
+func (f *fakeNamingClient) CloseClient() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "close")
+	f.closed = true
+}
+
+func (f *fakeNamingClient) pushInstances(insts []model.Instance) {
+	f.mu.Lock()
+	cb := f.subCB
+	f.instances = insts
+	f.mu.Unlock()
+	if cb != nil {
+		cb(insts, nil)
+	}
+}
+
+func TestInterfaceCompliance(t *testing.T) {
+	var _ spi.Registry = (*Registry)(nil)
+	var _ spi.Discovery = (*Registry)(nil)
+	var _ host.Component = (*Registry)(nil)
+	var _ host.Starter = (*Registry)(nil)
+	var _ host.Stopper = (*Registry)(nil)
+}
+
+func TestNewRejectsNilOption(t *testing.T) {
+	if _, err := New(nil); err == nil {
+		t.Fatal("expected error for nil option")
+	}
+}
+
+func TestSpringCloudAlibabaMetadataAlignment(t *testing.T) {
+	fc := &fakeNamingClient{regOK: true, deregOK: true}
+	reg, err := New(
+		WithNamespace("prod"),
+		WithGroup("ORDER_GROUP"),
+		WithCluster("zone-a"),
+		withClient(fc),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	inst := spi.ServiceInstance{
+		ID:        "order-1",
+		Name:      "order-svc",
+		Version:   "v1.2.3",
+		Endpoints: []string{"http://10.0.0.5:8080", "grpc://10.0.0.5:9090"},
+		Weight:    2.5,
+		Ephemeral: true,
+		Metadata: map[string]string{
+			"preserved.register.source": "SPRING_CLOUD",
+			"zone":                      "cn-hangzhou",
+		},
+	}
+
+	if err := reg.Register(context.Background(), inst); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if len(fc.registered) != 1 {
+		t.Fatalf("expected 1 register call, got %d", len(fc.registered))
+	}
+	got := fc.registered[0]
+	if got.Ip != "10.0.0.5" || got.Port != 8080 {
+		t.Fatalf("unexpected ip:port %s:%d", got.Ip, got.Port)
+	}
+	if got.ServiceName != "order-svc" || got.GroupName != "ORDER_GROUP" || got.ClusterName != "zone-a" {
+		t.Fatalf("unexpected naming params: %+v", got)
+	}
+	if got.Weight != 2.5 || !got.Ephemeral || !got.Enable || !got.Healthy {
+		t.Fatalf("unexpected flags: %+v", got)
+	}
+	for k, want := range map[string]string{
+		"preserved.register.source": "SPRING_CLOUD",
+		"protocol":                  "http",
+		"version":                   "v1.2.3",
+		"namespace":                 "prod",
+		"group":                     "ORDER_GROUP",
+		"cluster":                   "zone-a",
+		"ephemeral":                 "true",
+		"zone":                      "cn-hangzhou",
+	} {
+		if got.Metadata[k] != want {
+			t.Fatalf("metadata[%q] = %q, want %q", k, got.Metadata[k], want)
+		}
+	}
+
+	// Simulate Spring Cloud Alibaba instance returned by Nacos discovery.
+	fc.instances = []model.Instance{{
+		InstanceId:  "java-1",
+		ServiceName: "ORDER_GROUP@@order-svc",
+		Ip:          "10.0.0.9",
+		Port:        8081,
+		Weight:      1.0,
+		ClusterName: "zone-b",
+		Ephemeral:   true,
+		Healthy:     true,
+		Enable:      true,
+		Metadata: map[string]string{
+			"preserved.register.source": "SPRING_CLOUD",
+			"protocol":                  "http",
+			"version":                   "2.0.0",
+		},
+	}}
+
+	list, err := reg.Instances(context.Background(), "order-svc")
+	if err != nil {
+		t.Fatalf("Instances: %v", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("expected 1 instance, got %d", len(list))
+	}
+	if list[0].Namespace != "prod" || list[0].Group != "ORDER_GROUP" || list[0].Cluster != "zone-b" {
+		t.Fatalf("unexpected round-trip instance: %+v", list[0])
+	}
+	if list[0].Version != "2.0.0" || len(list[0].Endpoints) != 1 || list[0].Endpoints[0] != "http://10.0.0.9:8081" {
+		t.Fatalf("unexpected version/endpoints: %+v", list[0])
+	}
+}
+
+func TestRegisterFailClosedAndHostLifecycle(t *testing.T) {
+	fc := &fakeNamingClient{regOK: false, regErr: errors.New("nacos down"), deregOK: true}
+	reg, err := New(withClient(fc))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := reg.Register(context.Background(), spi.ServiceInstance{
+		Name:      "svc",
+		Endpoints: []string{"http://127.0.0.1:8080"},
+	}); err == nil {
+		t.Fatal("expected Register to fail closed on error")
+	}
+
+	// Host 6-phase integration: register succeeds, deregister runs before OnStop.
+	fc2 := &fakeNamingClient{regOK: true, deregOK: true}
+	reg2, err := New(withClient(fc2))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	h, err := host.New(
+		host.WithComponents(reg2),
+		host.WithRegistry(reg2, spi.ServiceInstance{
+			Name:      "order-svc",
+			Endpoints: []string{"http://127.0.0.1:18080"},
+		}),
+		host.WithDrainDelay(0),
+	)
+	if err != nil {
+		t.Fatalf("host.New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+	}()
+	if err := h.Run(ctx); err != nil {
+		t.Fatalf("host.Run: %v", err)
+	}
+	calls := fc2.calls
+	if len(calls) < 3 || calls[0] != "register" || calls[1] != "deregister" || calls[2] != "close" {
+		t.Fatalf("expected [register deregister close], got %v", calls)
+	}
+}
+
+func TestWatcherSubscribesThenReReadsAndStops(t *testing.T) {
+	fc := &fakeNamingClient{
+		regOK:   true,
+		deregOK: true,
+		instances: []model.Instance{{
+			Ip: "10.0.0.1", Port: 8080, Weight: 1, Healthy: true, Enable: true,
+			Metadata: map[string]string{"protocol": "http"},
+		}},
+	}
+	reg, err := New(withClient(fc))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	w, err := reg.Watch(context.Background(), "order-svc")
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	if fc.calls[0] != "subscribe" || fc.calls[1] != "select" {
+		t.Fatalf("expected subscribe-then-re-read, got %v", fc.calls)
+	}
+
+	snap1, err := w.Next()
+	if err != nil || len(snap1) != 1 || snap1[0].Endpoints[0] != "http://10.0.0.1:8080" {
+		t.Fatalf("unexpected snap1: %v %+v", err, snap1)
+	}
+	fc.pushInstances([]model.Instance{
+		{Ip: "10.0.0.1", Port: 8080, Weight: 1, Healthy: true, Enable: true},
+		{Ip: "10.0.0.2", Port: 8080, Weight: 1, Healthy: true, Enable: true},
+	})
+	snap2, err := w.Next()
+	if err != nil || len(snap2) != 2 {
+		t.Fatalf("unexpected snap2: %v %+v", err, snap2)
+	}
+	if err := w.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if err := w.Stop(); err != nil {
+		t.Fatalf("second Stop: %v", err)
+	}
+	if fc.unsubCount != 1 {
+		t.Fatalf("expected 1 unsubscribe, got %d", fc.unsubCount)
+	}
+}
+
+func TestSubscribeCallbackErrorRetainsAndFiltersUnhealthy(t *testing.T) {
+	fc := &fakeNamingClient{
+		regOK:   true,
+		deregOK: true,
+		instances: []model.Instance{
+			{Ip: "10.0.0.1", Port: 8080, Weight: 1, Healthy: true, Enable: true},
+		},
+	}
+	reg, err := New(withClient(fc))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	w, err := reg.Watch(context.Background(), "order-svc")
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	defer func() { _ = w.Stop() }()
+	_, _ = w.Next() // initial healthy snapshot
+
+	// Callback error must NOT emit an empty slice / wipe healthy snapshot.
+	fc.mu.Lock()
+	cb := fc.subCB
+	fc.mu.Unlock()
+	cb(nil, errors.New("transient nacos error"))
+
+	// Push mix of healthy, unhealthy, disabled, zero-weight instances.
+	cb([]model.Instance{
+		{Ip: "10.0.0.2", Port: 8080, Weight: 1, Healthy: true, Enable: true},
+		{Ip: "10.0.0.3", Port: 8080, Weight: 1, Healthy: false, Enable: true},
+		{Ip: "10.0.0.4", Port: 8080, Weight: 1, Healthy: true, Enable: false},
+		{Ip: "10.0.0.5", Port: 8080, Weight: 0, Healthy: true, Enable: true},
+	}, nil)
+
+	snap, err := w.Next()
+	if err != nil {
+		t.Fatalf("Next: %v", err)
+	}
+	if len(snap) != 1 || snap[0].Endpoints[0] != "http://10.0.0.2:8080" {
+		t.Fatalf("expected only healthy enabled weighted instance 10.0.0.2, got %+v", snap)
+	}
+}
+
+func TestInitTimeoutClosesLateNamingClient(t *testing.T) {
+	release := make(chan struct{})
+	late := &fakeNamingClient{}
+	reg, err := New(
+		WithInitTimeout(25*time.Millisecond),
+		withClientFactory(func() (namingClient, error) {
+			<-release
+			return late, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := reg.OnStart(context.Background()); err == nil {
+		t.Fatal("expected init timeout error")
+	}
+	close(release)
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		late.mu.Lock()
+		closed := late.closed
+		late.mu.Unlock()
+		if closed {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("expected late naming client created after init timeout to be closed")
+}

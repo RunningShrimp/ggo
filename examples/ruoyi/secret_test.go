@@ -28,8 +28,8 @@ func TestRuoYiJWTSecretPolicy(t *testing.T) {
 			if err == nil {
 				t.Fatalf("demo=%v: expected error for short explicit secret, got secret %q", demo, got)
 			}
-			if !strings.Contains(err.Error(), "16") {
-				t.Fatalf("demo=%v: error should mention the 16-byte minimum, got: %v", demo, err)
+			if !strings.Contains(err.Error(), "32") {
+				t.Fatalf("demo=%v: error should mention the 32-byte minimum, got: %v", demo, err)
 			}
 		}
 	})
@@ -52,8 +52,8 @@ func TestRuoYiJWTSecretPolicy(t *testing.T) {
 		if got != demoJWTSecret {
 			t.Fatalf("expected built-in demo secret, got %q", got)
 		}
-		if len(got) < 16 {
-			t.Fatalf("demo secret shorter than 16 bytes")
+		if len(got) < 32 {
+			t.Fatalf("demo secret shorter than 32 bytes")
 		}
 	})
 }
