@@ -7,6 +7,7 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -74,26 +75,52 @@ func NewServer(opts Options, out io.Writer) *Server {
 	return &Server{opts: opts, out: out}
 }
 
+const maxRequestLineBytes = 4 << 20 // 4 MiB
+
+// readLine reads a single '\n'-terminated line up to limit bytes. If a line
+// exceeds limit, the remainder is discarded up to '\n' (or EOF/error) and
+// tooLong is reported true so Serve never buffers unbounded input.
+func readLine(br *bufio.Reader, limit int) (line []byte, tooLong bool, err error) {
+	for {
+		frag, rerr := br.ReadSlice('\n')
+		if !tooLong {
+			if len(line)+len(frag) > limit {
+				tooLong = true
+				line = nil
+			} else {
+				line = append(line, frag...)
+			}
+		}
+		if rerr == bufio.ErrBufferFull {
+			continue
+		}
+		return line, tooLong, rerr
+	}
+}
+
 // Serve 从 in 逐行读 JSON-RPC 请求直到 EOF；返回读循环错误（EOF 视为正常结束）。
 func (s *Server) Serve(in io.Reader) error {
 	br := bufio.NewReader(in)
-	dec := json.NewDecoder(br)
 	for {
-		var req request
-		if err := dec.Decode(&req); err != nil {
-			if err == io.EOF {
-				return nil
-			}
-			// 坏 JSON：回 parse error（id=null）后继续。
+		line, tooLong, err := readLine(br, maxRequestLineBytes)
+		if err != nil && err != io.EOF {
+			return err
+		}
+		if tooLong {
 			s.write(response{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
-			continue
+		} else if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+			var req request
+			if uerr := json.Unmarshal(trimmed, &req); uerr != nil {
+				// 坏 JSON：回 parse error（id=null）后继续。
+				s.write(response{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
+			} else if req.Method != "" {
+				if resp := s.dispatch(req); resp != nil {
+					s.write(*resp)
+				}
+			}
 		}
-		if req.Method == "" {
-			continue
-		}
-		resp := s.dispatch(req)
-		if resp != nil {
-			s.write(*resp)
+		if err == io.EOF {
+			return nil
 		}
 	}
 }

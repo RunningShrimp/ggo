@@ -217,7 +217,7 @@ func TestContractSnapshotRepoSnapshot(t *testing.T) {
 	if _, err := os.Stat(snap); err != nil {
 		t.Skipf("post-migration snapshot not exported yet: %v", err)
 	}
-	resp := roundtrip(t, "..", []string{
+	resp := roundtrip(t, repoRoot, []string{
 		fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ggo_contract_snapshot","arguments":{"snapshot":%q}}}`, snap),
 	})
 	result := resp[0]["result"].(map[string]any)

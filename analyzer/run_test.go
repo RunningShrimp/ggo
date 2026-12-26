@@ -3,9 +3,11 @@ package analyzer
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestRunModuleBoundaries(t *testing.T) {
@@ -96,5 +98,106 @@ func TestRunTruncationPreservesVerdict(t *testing.T) {
 	}
 	if rep.Passed || !rep.Truncated || rep.Total != 2 || len(rep.Violations) != 1 || rep.Violations[0].Severity != "warn" {
 		t.Fatalf("a warning must not hide a later error: %+v", rep)
+	}
+}
+
+func TestChangedFilesRejectsGitOption(t *testing.T) {
+	root := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(root, "a.go"), []byte("package a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "a.go")
+	runGit("commit", "-m", "init")
+
+	pwn := filepath.Join(t.TempDir(), "pwn")
+	for _, base := range []string{"--output=" + pwn, " --output=" + pwn, "-h"} {
+		if _, err := ChangedFiles(root, base); err == nil {
+			t.Fatalf("expected base %q to be rejected", base)
+		}
+		if _, err := os.Stat(pwn); !os.IsNotExist(err) {
+			t.Fatalf("git option injection created %s (err=%v)", pwn, err)
+		}
+	}
+}
+
+func TestDiffModeNeverDropsCompileErrors(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	root := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	write("go.mod", "module example.org/shop\n\ngo 1.24\n")
+	write("broken.go", "package shop\nfunc broken() { _ = undefinedSymbol }\n")
+	write("clean.go", "package shop\nfunc clean() int { return 1 }\n")
+	write("internal/modules/order/legacy.go", "package order\nfunc init() {}\n")
+
+	// Add a valid baseline entry for the unchanged legacy file so diff mode
+	// must NOT emit a false PruneHint when filtering to changed files.
+	legacySnippet := lineSnippet(filepath.Join(root, "internal/modules/order/legacy.go"), 2)
+	entry := BaselineEntry{
+		Rule:        "GGO003",
+		File:        "internal/modules/order/legacy.go",
+		Owner:       "owner",
+		Reason:      "legacy init",
+		ExpiresAt:   time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339),
+		Fingerprint: violationFingerprint("GGO003", "internal/modules/order/legacy.go", "init", legacySnippet),
+	}
+	if err := os.WriteFile(filepath.Join(root, ".ggo-baseline.json"), BaselineJSON([]BaselineEntry{entry}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runGit("init")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Test")
+	runGit("add", ".")
+	runGit("commit", "-m", "init")
+
+	// Modify only clean.go; broken.go and legacy.go remain untouched.
+	write("clean.go", "package shop\nfunc clean() int { return 2 }\n")
+
+	rep, err := Run(Options{Root: root, Mode: ModeDiff, DiffBase: "HEAD", Now: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Passed {
+		t.Fatalf("diff mode must fail when an unchanged file has a compile error: %+v", rep)
+	}
+	foundCompile := false
+	for _, v := range rep.Violations {
+		if v.Rule == "GOCOMPILE" {
+			foundCompile = true
+			break
+		}
+	}
+	if !foundCompile {
+		t.Fatalf("expected GOCOMPILE violation in diff mode report, got %+v", rep)
+	}
+	if len(rep.PruneHints) != 0 {
+		t.Fatalf("unchanged baseline entry must not produce prune hints in diff mode: %+v", rep.PruneHints)
 	}
 }

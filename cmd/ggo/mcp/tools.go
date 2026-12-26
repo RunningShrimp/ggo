@@ -7,10 +7,12 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -442,17 +444,42 @@ func (s *Server) checkDiff(mode, base string) (string, error) {
 	return truncate(string(b), s.opts.MaxChars), nil
 }
 
+var validTestTarget = regexp.MustCompile(`^\.(/[a-zA-Z0-9._-]+)*(/\.\.\.)?$`)
+
+func isValidTestTarget(target string) bool {
+	if !validTestTarget.MatchString(target) {
+		return false
+	}
+	parts := strings.Split(target, "/")
+	for i, p := range parts {
+		if i == 0 {
+			continue
+		}
+		if p == "." || p == ".." {
+			return false
+		}
+		if p == "..." && i != len(parts)-1 {
+			return false
+		}
+	}
+	return true
+}
+
 // runBehaviorTest 执行模块内 go test -race；目标必须在 root 内。
 func (s *Server) runBehaviorTest(target string) (string, error) {
 	if target == "" {
 		return "", fmt.Errorf("target is required")
 	}
-	if strings.Contains(target, "..") || filepath.IsAbs(target) {
+	if !isValidTestTarget(target) {
 		return "", fmt.Errorf("target must be a module-relative pattern")
 	}
 	timeout := time.Duration(s.opts.TestTimeout) * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	// Note: do NOT pass "--" before target; `go test` treats "--" as ending
+	// flag+package parsing and forwards subsequent args to the test binary,
+	// silently testing ".". isValidTestTarget already enforces leading "."
+	// (strictly "." or "./..."), so target can never be parsed as a flag.
 	cmd := exec.CommandContext(ctx, "go", "test", "-race", "-count=1", target)
 	cmd.Dir = s.opts.Root
 	cmd.Env = append(os.Environ(), "GOCACHE="+filepath.Join(s.opts.Root, ".gocache"))
@@ -462,6 +489,8 @@ func (s *Server) runBehaviorTest(target string) (string, error) {
 	return summary, nil
 }
 
+const maxSnapshotBytes = 8 << 20 // 8 MiB
+
 // contractSnapshot 读取应用自有测试经 httptest 导出的同一实例 OpenAPI
 // 快照（契约的输入边界：只读文件，不执行业务程序、不访问运行中的服务），
 // 映射完整路径与精确权限；快照早于源码时显式报 stale，不补猜。
@@ -469,9 +498,49 @@ func (s *Server) contractSnapshot(snapshot string) (string, error) {
 	if snapshot == "" {
 		return "", fmt.Errorf("snapshot path is required")
 	}
-	b, err := os.ReadFile(snapshot)
+	rootAbs, err := filepath.Abs(s.opts.Root)
+	if err != nil {
+		return "", fmt.Errorf("resolve root: %w", err)
+	}
+	var rel string
+	if filepath.IsAbs(snapshot) {
+		r, err := filepath.Rel(rootAbs, filepath.Clean(snapshot))
+		if err != nil || !filepath.IsLocal(r) {
+			return "", fmt.Errorf("snapshot path must stay within root")
+		}
+		rel = r
+	} else {
+		rel = filepath.Clean(snapshot)
+		if !filepath.IsLocal(rel) {
+			return "", fmt.Errorf("snapshot path must stay within root")
+		}
+	}
+	root, err := os.OpenRoot(rootAbs)
+	if err != nil {
+		return "", fmt.Errorf("open root: %w", err)
+	}
+	defer root.Close()
+	f, err := root.Open(rel)
 	if err != nil {
 		return "", fmt.Errorf("read snapshot: %w", err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", fmt.Errorf("stat snapshot: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("snapshot must be a regular file")
+	}
+	if fi.Size() > maxSnapshotBytes {
+		return "", fmt.Errorf("snapshot exceeds maximum size of %d bytes", maxSnapshotBytes)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxSnapshotBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("read snapshot: %w", err)
+	}
+	if len(b) > maxSnapshotBytes {
+		return "", fmt.Errorf("snapshot exceeds maximum size of %d bytes", maxSnapshotBytes)
 	}
 	var doc struct {
 		Openapi string `json:"openapi"`
@@ -526,11 +595,9 @@ func (s *Server) contractSnapshot(snapshot string) (string, error) {
 		}
 		return out.Endpoints[i].Method < out.Endpoints[j].Method
 	})
-	if fi, err := os.Stat(snapshot); err == nil {
-		if newest, ok := newestSourceMod(s.opts.Root); ok && newest.After(fi.ModTime()) {
-			out.Stale = true
-			out.StaleNote = "snapshot is older than source files; treat the endpoint list as an expired summary (incomplete)"
-		}
+	if newest, ok := newestSourceMod(s.opts.Root); ok && newest.After(fi.ModTime()) {
+		out.Stale = true
+		out.StaleNote = "snapshot is older than source files; treat the endpoint list as an expired summary (incomplete)"
 	}
 	b2, _ := json.MarshalIndent(out, "", " ")
 	res := string(b2)

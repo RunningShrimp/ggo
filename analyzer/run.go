@@ -75,16 +75,6 @@ func Run(opt Options) (Report, error) {
 		return Report{}, err
 	}
 
-	if opt.Mode == ModeDiff {
-		filtered := all[:0]
-		for _, v := range all {
-			if changed[v.Path] {
-				filtered = append(filtered, v)
-			}
-		}
-		all = filtered
-	}
-
 	base, err := LoadBaseline(rootAbs, cfg.BaselinePath)
 	if err != nil {
 		return Report{}, err
@@ -94,6 +84,15 @@ func Run(opt Options) (Report, error) {
 		return Report{}, err
 	}
 	violations := res.violations
+	if opt.Mode == ModeDiff {
+		filtered := violations[:0]
+		for _, v := range violations {
+			if v.Rule == "GOCOMPILE" || changed[v.Path] {
+				filtered = append(filtered, v)
+			}
+		}
+		violations = filtered
+	}
 
 	sort.SliceStable(violations, func(i, j int) bool {
 		a, b := violations[i], violations[j]
@@ -301,12 +300,16 @@ func relTo(root, path string) string {
 // untracked-but-not-ignored files. Exit code 128 ("not a git repo") becomes
 // an error so diff mode fails loudly instead of silently auditing.
 func ChangedFiles(root, base string) (map[string]bool, error) {
+	base = strings.TrimSpace(base)
 	if base == "" {
 		base = "HEAD"
 	}
+	if strings.HasPrefix(base, "-") {
+		return nil, fmt.Errorf("invalid diff base %q: must not start with '-'", base)
+	}
 	changed := map[string]bool{}
 	collect := func(args ...string) error {
-		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		cmd := exec.Command("git", append([]string{"-C", root, "-c", "core.quotepath=false"}, args...)...)
 		out, err := cmd.Output()
 		if err != nil {
 			var ee *exec.ExitError
@@ -322,7 +325,7 @@ func ChangedFiles(root, base string) (map[string]bool, error) {
 		}
 		return nil
 	}
-	if err := collect("diff", "--relative", "--name-only", "--diff-filter=ACMR", base); err != nil {
+	if err := collect("diff", "--relative", "--name-only", "--diff-filter=ACMR", base, "--"); err != nil {
 		return nil, err
 	}
 	if err := collect("ls-files", "--others", "--exclude-standard"); err != nil {
