@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -442,7 +443,8 @@ func (v *hs256Verifier) Verify(_ context.Context, r *http.Request) (contract.Pri
 	if len(parts) != 3 {
 		return unauth("malformed token")
 	}
-	hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	strictB64 := base64.RawURLEncoding.Strict()
+	hdrBytes, err := strictB64.DecodeString(parts[0])
 	if err != nil {
 		return unauth("invalid token header")
 	}
@@ -452,7 +454,7 @@ func (v *hs256Verifier) Verify(_ context.Context, r *http.Request) (contract.Pri
 	if json.Unmarshal(hdrBytes, &hdr) != nil || hdr.Alg != "HS256" {
 		return unauth("unsupported algorithm")
 	}
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	sig, err := strictB64.DecodeString(parts[2])
 	if err != nil {
 		return unauth("invalid signature")
 	}
@@ -461,7 +463,7 @@ func (v *hs256Verifier) Verify(_ context.Context, r *http.Request) (contract.Pri
 	if subtle.ConstantTimeCompare(sig, mac.Sum(nil)) != 1 {
 		return unauth("signature mismatch")
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	raw, err := strictB64.DecodeString(parts[1])
 	if err != nil {
 		return unauth("invalid claims")
 	}
@@ -469,9 +471,17 @@ func (v *hs256Verifier) Verify(_ context.Context, r *http.Request) (contract.Pri
 	if json.Unmarshal(raw, &claims) != nil {
 		return unauth("invalid claims")
 	}
-	expF, _ := claims["exp"].(float64)
-	if int64(expF) <= 0 || time.Now().Unix() >= int64(expF) {
+	const maxSafeInt = float64(1 << 53)
+	expF, expOK := claims["exp"].(float64)
+	now := time.Now().Unix()
+	if !expOK || math.IsNaN(expF) || math.IsInf(expF, 0) || expF <= 0 || expF >= maxSafeInt || now >= int64(expF) {
 		return unauth("token expired")
+	}
+	if nbfRaw, exists := claims["nbf"]; exists {
+		nbfF, nbfOK := nbfRaw.(float64)
+		if !nbfOK || math.IsNaN(nbfF) || math.IsInf(nbfF, 0) || nbfF < 0 || nbfF >= maxSafeInt || now < int64(nbfF) {
+			return unauth("token not yet valid")
+		}
 	}
 	if iss, _ := claims["iss"].(string); v.issuer != "" && iss != v.issuer {
 		return unauth("invalid issuer")

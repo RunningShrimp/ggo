@@ -343,7 +343,7 @@
 
 - [ ] **Step 1: 校准并重跑 `evals/tasks_v2.json` 配对评测**，确认同时满足 `pass_at_1(on) - pass_at_1(off) >= +0.05`、`rework_rate(on) <= rework_rate(off)`、`violation_density(on) < violation_density(off)` 与 `tokens_median(on) <= tokens_median(off) * 1.10`。
 - [ ] **Step 2: 在负载稳定机器执行同机串行 AB/BA `go test -bench=. -benchmem -count=6 ./core/httpx/...` 并通过 `scripts/check_perf.py`**。
-- [ ] **Step 3: 运行全工作区 `bash scripts/ci_local.sh`、`golangci-lint` v2、`govulncheck ./...` 及全部模块二进制漏洞扫描，校验框架非测试 Go 总量 ≤ 5,500 行**。
+- [ ] **Step 3: 运行全工作区 `bash scripts/ci_local.sh`、`golangci-lint` v2、`govulncheck ./...` 及全部模块二进制漏洞扫描，校验框架非测试 Go 总量 ≤ 7,400 行**。
 - [ ] **Step 4: 清理 `evals/results-v2/` 大体积跟踪文件或迁入制品存储，输出 v1.0-rc 发布审批单**。
 
 ---

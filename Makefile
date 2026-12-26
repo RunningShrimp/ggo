@@ -25,7 +25,7 @@ bench:
 
 ## audit: run ggo static analysis audit across go.work modules
 audit:
-	@set -e; bin="$$(mktemp -t ggo-audit)"; trap 'rm -f "$$bin"' EXIT; \
+	@set -e; bin="$$(mktemp "$${TMPDIR:-/tmp}/ggo-audit.XXXXXX")"; trap 'rm -f "$$bin"' EXIT; \
 	(cd cmd/ggo && $(GO) build -o "$$bin" .); \
 	for d in $(MODULES); do echo "--- audit $$d ---"; "$$bin" check --mode=audit --format=json --root "$$d"; done
 

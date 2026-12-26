@@ -70,7 +70,7 @@ func (m *entryMetrics) middleware(next http.Handler) http.Handler {
 		sw := &statusCapture{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
 		route := routeTemplate(r)
-		if route == "" {
+		if route != "/v1/orders" {
 			return
 		}
 		if r.Method == http.MethodGet && sw.status >= 200 && sw.status < 300 {

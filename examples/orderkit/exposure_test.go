@@ -201,9 +201,12 @@ func TestExposureDemoHeaderRejected(t *testing.T) {
 	}
 }
 
-// TestExposureEntryMetrics 证明生产装配记录入口计数与版本。
+// TestExposureEntryMetrics 证明生产装配记录入口计数与版本，且健康探针不混入 /v1/orders 指标。
 func TestExposureEntryMetrics(t *testing.T) {
 	business, _, metrics := exposureFixtures(t)
+	if code, _ := getExposure(t, business.URL+"/healthz"); code != http.StatusOK {
+		t.Fatalf("GET /healthz: got %d want 200", code)
+	}
 	if code, _ := getExposure(t, business.URL+"/v1/orders"); code != http.StatusOK {
 		t.Fatalf("GET /v1/orders: got %d want 200", code)
 	}
