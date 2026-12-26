@@ -37,86 +37,85 @@ type EndpointMeta struct {
 
 // Server implements host.Transport (RoleEntry) and http.Handler over Go 1.22+ ServeMux.
 type Server struct {
-	name           string
-	addr           string
-	logger         *slog.Logger
-	maxBodyBytes   int64
-	timeout        time.Duration
-	docsEnabled    bool
-	docsHandler    http.Handler
-	respCodec      spi.ResponseCodec
-	errCodec       spi.ErrorCodec
-	errorMapper    contract.ErrorMapper
-	traceExtractor spi.TraceExtractor
-	verifier       contract.AuthVerifier
-	namedAuth      map[string]contract.AuthVerifier
-	preAuthMws     []Middleware
-	postAuthMws    []Middleware
-	endpoints      []*endpoint
-	buildErrs      []error
-	methods        map[string]struct{}
-	mux            *http.ServeMux
-	handler        http.Handler
-	once           sync.Once
-	buildErr       error
-	mu             sync.Mutex
-	ln             net.Listener
-	srv            *http.Server
+	name, addr              string
+	logger                  *slog.Logger
+	maxBodyBytes            int64
+	timeout                 time.Duration
+	docsEnabled             bool
+	docsHandler             http.Handler
+	respCodec               spi.ResponseCodec
+	errCodec                spi.ErrorCodec
+	errorMapper             contract.ErrorMapper
+	traceExtractor          spi.TraceExtractor
+	verifier                contract.AuthVerifier
+	namedAuth               map[string]contract.AuthVerifier
+	preAuthMws, postAuthMws []Middleware
+	endpoints               []*endpoint
+	buildErrs               []error
+	methods                 map[string]struct{}
+	mux                     *http.ServeMux
+	handler                 http.Handler
+	once                    sync.Once
+	buildErr                error
+	mu                      sync.Mutex
+	ln                      net.Listener
+	srv                     *http.Server
 }
 
 type Option func(*Server) error
 
-func srvOpt(fn func(*Server) error) Option {
-	return func(s *Server) error { return fn(s) }
-}
-
-func WithName(v string) Option {
-	return srvOpt(func(s *Server) error {
+func withNonEmpty(label string, v string, set func(*Server)) Option {
+	return func(s *Server) error {
 		if v == "" {
-			return errors.New("httpx: WithName requires non-empty name")
+			return fmt.Errorf("httpx: %s requires non-empty value", label)
 		}
-		s.name = v
+		set(s)
 		return nil
-	})
+	}
 }
-func WithAddr(v string) Option {
-	return srvOpt(func(s *Server) error {
-		if v == "" {
-			return errors.New("httpx: WithAddr requires non-empty addr")
+func withNonNil(label string, v any, set func(*Server)) Option {
+	return func(s *Server) error {
+		if contract.IsNil(v) {
+			return fmt.Errorf("httpx: %s requires non-nil value", label)
 		}
-		s.addr = v
+		set(s)
 		return nil
-	})
+	}
 }
+func WithName(v string) Option { return withNonEmpty("WithName", v, func(s *Server) { s.name = v }) }
+func WithAddr(v string) Option { return withNonEmpty("WithAddr", v, func(s *Server) { s.addr = v }) }
 func WithLogger(l *slog.Logger) Option {
-	return srvOpt(func(s *Server) error {
-		if l == nil {
-			return errors.New("httpx: WithLogger requires non-nil logger")
-		}
-		s.logger = l
-		return nil
-	})
+	return withNonNil("WithLogger", l, func(s *Server) { s.logger = l })
+}
+func WithResponseCodec(c spi.ResponseCodec) Option {
+	return withNonNil("WithResponseCodec", c, func(s *Server) { s.respCodec = c })
+}
+func WithErrorCodec(c spi.ErrorCodec) Option {
+	return withNonNil("WithErrorCodec", c, func(s *Server) { s.errCodec = c })
+}
+func WithDocsHandler(h http.Handler) Option {
+	return withNonNil("WithDocsHandler", h, func(s *Server) { s.docsHandler = h })
 }
 func WithMaxBodyBytes(n int64) Option {
-	return srvOpt(func(s *Server) error {
+	return func(s *Server) error {
 		if n <= 0 {
 			return errors.New("httpx: WithMaxBodyBytes must be positive")
 		}
 		s.maxBodyBytes = n
 		return nil
-	})
+	}
 }
 func WithTimeout(d time.Duration) Option {
-	return srvOpt(func(s *Server) error {
+	return func(s *Server) error {
 		if d < time.Millisecond {
 			return errors.New("httpx: WithTimeout must be >= 1ms")
 		}
 		s.timeout = d
 		return nil
-	})
+	}
 }
 func WithAuthVerifier(v contract.AuthVerifier) Option {
-	return srvOpt(func(s *Server) error {
+	return func(s *Server) error {
 		if contract.IsNil(v) {
 			return errors.New("httpx: WithAuthVerifier requires non-nil verifier")
 		}
@@ -125,10 +124,10 @@ func WithAuthVerifier(v contract.AuthVerifier) Option {
 		}
 		s.verifier = v
 		return nil
-	})
+	}
 }
 func WithAuthScheme(scheme contract.AuthScheme, v contract.AuthVerifier) Option {
-	return srvOpt(func(s *Server) error {
+	return func(s *Server) error {
 		if s.verifier != nil {
 			return errors.New("httpx: WithAuthScheme conflicts with WithAuthVerifier")
 		}
@@ -136,49 +135,22 @@ func WithAuthScheme(scheme contract.AuthScheme, v contract.AuthVerifier) Option 
 			s.namedAuth = map[string]contract.AuthVerifier{}
 		}
 		return contract.RegisterAuthScheme(s.namedAuth, scheme, v)
-	})
-}
-func WithResponseCodec(c spi.ResponseCodec) Option {
-	return srvOpt(func(s *Server) error {
-		if contract.IsNil(c) {
-			return errors.New("httpx: WithResponseCodec requires non-nil codec")
-		}
-		s.respCodec = c
-		return nil
-	})
-}
-func WithErrorCodec(c spi.ErrorCodec) Option {
-	return srvOpt(func(s *Server) error {
-		if contract.IsNil(c) {
-			return errors.New("httpx: WithErrorCodec requires non-nil codec")
-		}
-		s.errCodec = c
-		return nil
-	})
+	}
 }
 func WithErrorMapper(m contract.ErrorMapper) Option {
-	return srvOpt(func(s *Server) error { s.errorMapper = m; return nil })
+	return func(s *Server) error { s.errorMapper = m; return nil }
 }
 func WithTraceExtractor(fn spi.TraceExtractor) Option {
-	return srvOpt(func(s *Server) error { s.traceExtractor = fn; return nil })
+	return func(s *Server) error { s.traceExtractor = fn; return nil }
 }
 func WithDocsEnabled(v bool) Option {
-	return srvOpt(func(s *Server) error { s.docsEnabled = v; return nil })
-}
-func WithDocsHandler(h http.Handler) Option {
-	return srvOpt(func(s *Server) error {
-		if contract.IsNil(h) {
-			return errors.New("httpx: WithDocsHandler requires non-nil handler")
-		}
-		s.docsHandler = h
-		return nil
-	})
+	return func(s *Server) error { s.docsEnabled = v; return nil }
 }
 func WithMiddleware(mws ...Middleware) Option {
-	return srvOpt(func(s *Server) error { return appendMws(&s.preAuthMws, mws, "WithMiddleware") })
+	return func(s *Server) error { return appendMws(&s.preAuthMws, mws, "WithMiddleware") }
 }
 func WithPostAuthMiddleware(mws ...Middleware) Option {
-	return srvOpt(func(s *Server) error { return appendMws(&s.postAuthMws, mws, "WithPostAuthMiddleware") })
+	return func(s *Server) error { return appendMws(&s.postAuthMws, mws, "WithPostAuthMiddleware") }
 }
 
 func appendMws(dst *[]Middleware, mws []Middleware, label string) error {
@@ -202,9 +174,7 @@ func New(opts ...Option) (*Server, error) {
 	for i, opt := range opts {
 		if opt == nil {
 			errs = append(errs, fmt.Errorf("httpx: option[%d] is nil", i))
-			continue
-		}
-		if err := opt(s); err != nil {
+		} else if err := opt(s); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -216,29 +186,26 @@ func New(opts ...Option) (*Server, error) {
 
 type EndpointOption func(*endpoint) error
 
+func epNonEmpty(label, v string, set func(*endpoint)) EndpointOption {
+	return func(e *endpoint) error {
+		if strings.TrimSpace(v) == "" {
+			return fmt.Errorf("httpx: %s requires non-empty value", label)
+		}
+		set(e)
+		return nil
+	}
+}
 func Public() EndpointOption {
 	return func(e *endpoint) error { e.policy = contract.PolicyPublic; return nil }
 }
 func RequireAuth() EndpointOption {
 	return func(e *endpoint) error { e.policy = contract.PolicyRequireAuth; return nil }
 }
-func RequirePerm(perm string) EndpointOption {
-	return func(e *endpoint) error {
-		if strings.TrimSpace(perm) == "" {
-			return errors.New("httpx: RequirePerm requires non-empty permission")
-		}
-		e.policy, e.perm = contract.PolicyRequirePerm, perm
-		return nil
-	}
+func RequirePerm(p string) EndpointOption {
+	return epNonEmpty("RequirePerm", p, func(e *endpoint) { e.policy, e.perm = contract.PolicyRequirePerm, p })
 }
-func UseAuthScheme(name string) EndpointOption {
-	return func(e *endpoint) error {
-		if strings.TrimSpace(name) == "" {
-			return errors.New("httpx: UseAuthScheme requires non-empty name")
-		}
-		e.authScheme = name
-		return nil
-	}
+func UseAuthScheme(n string) EndpointOption {
+	return epNonEmpty("UseAuthScheme", n, func(e *endpoint) { e.authScheme = n })
 }
 func SuccessStatus(code int) EndpointOption {
 	return func(e *endpoint) error {
@@ -280,26 +247,24 @@ type Group struct {
 }
 
 func (s *Server) Group(prefix string, mws ...Middleware) *Group {
-	var clean []Middleware
-	if err := appendMws(&clean, mws, "Group"); err != nil {
+	return newGroup(s, prefix, nil, mws)
+}
+func (g *Group) Group(prefix string, mws ...Middleware) *Group {
+	return newGroup(g.srv, joinPath(g.prefix, prefix), g.mws, mws)
+}
+func newGroup(s *Server, prefix string, base, extra []Middleware) *Group {
+	clean := slices.Clone(base)
+	if err := appendMws(&clean, extra, "Group"); err != nil {
 		s.buildErrs = append(s.buildErrs, err)
 	}
 	return &Group{srv: s, prefix: prefix, mws: clean}
 }
 
-func (g *Group) Group(prefix string, mws ...Middleware) *Group {
-	clean := slices.Clone(g.mws)
-	if err := appendMws(&clean, mws, "Group"); err != nil {
-		g.srv.buildErrs = append(g.srv.buildErrs, err)
-	}
-	return &Group{srv: g.srv, prefix: joinPath(g.prefix, prefix), mws: clean}
-}
-
 func (g *Group) server() *Server             { return g.srv }
 func (g *Group) fullPattern(p string) string { return joinPath(g.prefix, p) }
 func (g *Group) groupMws() []Middleware      { return g.mws }
-func (g *Group) Raw(method, pattern string, h http.Handler, opts ...EndpointOption) {
-	registerRaw(g, method, pattern, h, opts...)
+func (g *Group) Raw(m, p string, h http.Handler, opts ...EndpointOption) {
+	registerRaw(g, m, p, h, opts...)
 }
 
 func joinPath(prefix, p string) string {
@@ -324,7 +289,8 @@ type endpoint struct {
 	handler                           http.Handler
 }
 
-func (s *Server) applyEndpointOpts(ep *endpoint, opts []EndpointOption) {
+func (s *Server) newEndpoint(r Router, method, pattern string, fields []FieldMeta, status int, opts []EndpointOption) *endpoint {
+	ep := &endpoint{method: method, pattern: r.fullPattern(pattern), status: status, fields: fields, groupMws: slices.Clone(r.groupMws())}
 	for _, opt := range opts {
 		if opt == nil {
 			s.buildErrs = append(s.buildErrs, fmt.Errorf("httpx: %s %s has nil endpoint option", ep.method, ep.pattern))
@@ -332,6 +298,7 @@ func (s *Server) applyEndpointOpts(ep *endpoint, opts []EndpointOption) {
 			s.buildErrs = append(s.buildErrs, fmt.Errorf("httpx: %s %s: %w", ep.method, ep.pattern, err))
 		}
 	}
+	return ep
 }
 
 func validMethod(m string) bool {
@@ -349,32 +316,33 @@ func registerTyped[Req, Resp any](r Router, method, pattern string, fn func(cont
 		s.buildErrs = append(s.buildErrs, fmt.Errorf("httpx: %s %s: %w", method, full, err))
 		return
 	}
-	ep := &endpoint{method: method, pattern: full, status: http.StatusOK, fields: plan.fields, groupMws: slices.Clone(r.groupMws())}
+	status := http.StatusOK
 	if plan.respEmpty {
-		ep.status = http.StatusNoContent
+		status = http.StatusNoContent
 	}
-	s.applyEndpointOpts(ep, opts)
+	ep := s.newEndpoint(r, method, pattern, plan.fields, status, opts)
 	ep.handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		var in Req
-		if !plan.reqEmpty {
-			if err := plan.bind(req, reflect.ValueOf(&in).Elem()); err != nil {
-				s.handleErr(w, req, err)
-				return
-			}
-		}
 		d := s.timeout
 		if ep.timeout > 0 {
 			d = ep.timeout
 		}
 		ctx, cancel := context.WithTimeout(req.Context(), d)
 		defer cancel()
+		var in Req
+		if !plan.reqEmpty {
+			req = req.WithContext(ctx)
+			if err := plan.bind(req, reflect.ValueOf(&in).Elem()); err != nil {
+				s.handleErr(w, req, err)
+				return
+			}
+		}
 		resp, err := fn(ctx, in)
 		if err != nil {
 			s.handleErr(w, req, err)
 			return
 		}
 		if err := s.respCodec.Encode(w, req, ep.status, resp); err != nil {
-			s.logger.ErrorContext(req.Context(), "encode response failed", "request_id", RequestIDFromContext(req.Context()), "err", err)
+			s.logger.ErrorContext(ctx, "encode response failed", "request_id", RequestIDFromContext(ctx), "err", err)
 			if !isCommitted(w) {
 				s.writeError(w, req, contract.NewError(contract.KindInternal, "", "internal server error"), http.StatusInternalServerError)
 			}
@@ -398,8 +366,8 @@ func Patch[Req, Resp any](r Router, p string, fn func(context.Context, Req) (Res
 func Delete[Req, Resp any](r Router, p string, fn func(context.Context, Req) (Resp, error), opts ...EndpointOption) {
 	registerTyped(r, http.MethodDelete, p, fn, opts...)
 }
-func (s *Server) Raw(method, pattern string, h http.Handler, opts ...EndpointOption) {
-	registerRaw(s, method, pattern, h, opts...)
+func (s *Server) Raw(m, p string, h http.Handler, opts ...EndpointOption) {
+	registerRaw(s, m, p, h, opts...)
 }
 
 func registerRaw(r Router, method, pattern string, h http.Handler, opts ...EndpointOption) {
@@ -408,16 +376,8 @@ func registerRaw(r Router, method, pattern string, h http.Handler, opts ...Endpo
 		s.buildErrs = append(s.buildErrs, fmt.Errorf("httpx: invalid Raw route %q %s", method, full))
 		return
 	}
-	ep := &endpoint{method: method, pattern: full, groupMws: slices.Clone(r.groupMws()), handler: h}
-	s.applyEndpointOpts(ep, opts)
-	if ep.timeout > 0 {
-		inner := ep.handler
-		ep.handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			ctx, cancel := context.WithTimeout(req.Context(), ep.timeout)
-			defer cancel()
-			inner.ServeHTTP(w, req.WithContext(ctx))
-		})
-	}
+	ep := s.newEndpoint(r, method, pattern, nil, 0, opts)
+	ep.handler = h
 	s.endpoints = append(s.endpoints, ep)
 }
 
@@ -464,7 +424,16 @@ func (s *Server) build() error {
 			continue
 		}
 		s.methods[ep.method] = struct{}{}
-		h := chainMiddleware(s.authGate(ep, chainMiddleware(ep.handler, s.postAuthMws)), ep.groupMws)
+		epH := ep.handler
+		if ep.timeout > 0 && ep.status == 0 {
+			d, inner := ep.timeout, epH
+			epH = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				ctx, cancel := context.WithTimeout(req.Context(), d)
+				defer cancel()
+				inner.ServeHTTP(w, req.WithContext(ctx))
+			})
+		}
+		h := chainMiddleware(s.authGate(ep, chainMiddleware(epH, s.postAuthMws)), ep.groupMws)
 		safeHandle(s.mux, &errs, seen, ep.method+" "+ep.pattern, h)
 	}
 	if !hasHealthz {
@@ -495,12 +464,11 @@ func (s *Server) bindVerifier(ep *endpoint) error {
 		return nil
 	}
 	if ep.authScheme != "" {
-		v, ok := s.namedAuth[ep.authScheme]
-		if !ok {
-			return fmt.Errorf("httpx: %s %s unknown auth scheme %q", ep.method, ep.pattern, ep.authScheme)
+		if v, ok := s.namedAuth[ep.authScheme]; ok {
+			ep.verifier = v
+			return nil
 		}
-		ep.verifier = v
-		return nil
+		return fmt.Errorf("httpx: %s %s unknown auth scheme %q", ep.method, ep.pattern, ep.authScheme)
 	}
 	if s.namedAuth != nil {
 		return fmt.Errorf("httpx: %s %s requires UseAuthScheme", ep.method, ep.pattern)
@@ -530,8 +498,7 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(allowed) > 0 {
 		slices.Sort(allowed)
-		allowed = slices.Compact(allowed)
-		w.Header().Set("Allow", strings.Join(allowed, ", "))
+		w.Header().Set("Allow", strings.Join(slices.Compact(allowed), ", "))
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -590,8 +557,7 @@ func (s *Server) Bind(_ context.Context) (host.EndpointAddr, error) {
 		return host.EndpointAddr{}, err
 	}
 	s.mu.Lock()
-	s.ln = ln
-	s.srv = &http.Server{Handler: s.handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: s.timeout + 5*time.Second, IdleTimeout: 60 * time.Second}
+	s.ln, s.srv = ln, &http.Server{Handler: s.handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: s.timeout + 5*time.Second, IdleTimeout: 60 * time.Second}
 	s.mu.Unlock()
 	return host.EndpointAddr{Protocol: "http", Addr: ln.Addr().String()}, nil
 }

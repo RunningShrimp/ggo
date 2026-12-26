@@ -89,12 +89,18 @@ func causeChain(err error) string {
 }
 
 func (s *Server) basePipeline(next http.Handler) http.Handler {
-	h := chainMiddleware(next, s.preAuthMws)
-	h = s.maxBodyMw(h)
-	h = securityHeadersMw(h)
-	h = s.recoverMw(h)
-	h = s.accessLogMw(h)
-	return s.requestIDMw(h)
+	pre := chainMiddleware(next, s.preAuthMws)
+	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		if r.Body != nil && r.Body != http.NoBody && s.maxBodyBytes > 0 {
+			r.Body = http.MaxBytesReader(w, r.Body, s.maxBodyBytes)
+		}
+		pre.ServeHTTP(w, r)
+	})
+	return s.requestIDMw(s.accessLogMw(s.recoverMw(guarded)))
 }
 
 func (s *Server) requestIDMw(next http.Handler) http.Handler {
@@ -153,25 +159,6 @@ func (s *Server) recoverMw(next http.Handler) http.Handler {
 				s.writeError(w, r, contract.NewError(contract.KindInternal, "", "internal server error"), http.StatusInternalServerError)
 			}
 		}()
-		next.ServeHTTP(w, r)
-	})
-}
-
-func securityHeadersMw(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h := w.Header()
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("X-Frame-Options", "DENY")
-		h.Set("Referrer-Policy", "no-referrer")
-		next.ServeHTTP(w, r)
-	})
-}
-
-func (s *Server) maxBodyMw(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Body != nil && r.Body != http.NoBody && s.maxBodyBytes > 0 {
-			r.Body = http.MaxBytesReader(w, r.Body, s.maxBodyBytes)
-		}
 		next.ServeHTTP(w, r)
 	})
 }

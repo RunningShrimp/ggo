@@ -1044,3 +1044,63 @@ func TestReviewRegressionSuite(t *testing.T) {
 		}
 	})
 }
+
+func TestRecursiveStructsAndUnicodeCaseFold(t *testing.T) {
+	t.Run("self-referential, mutual recursion, and diamond structs", func(t *testing.T) {
+		type Node struct {
+			Name string `json:"name" validate:"required"`
+			Next *Node  `json:"next"`
+		}
+		type B struct {
+			Code string `json:"code" validate:"required"`
+			A    *struct {
+				Title string `json:"title" validate:"required"`
+				B     *B     `json:"b"`
+			} `json:"a"`
+		}
+		type Addr struct {
+			City string `json:"city" validate:"required"`
+		}
+		type Diamond struct {
+			Left  Addr `json:"left"`
+			Right Addr `json:"right"`
+		}
+		s, err := httpx.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		httpx.Post(s, "/node", func(context.Context, Node) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+		httpx.Post(s, "/mutual", func(context.Context, B) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+		httpx.Post(s, "/diamond", func(context.Context, Diamond) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+		if err := s.Build(); err != nil {
+			t.Fatalf("Build failed on recursive structs: %v", err)
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/diamond", strings.NewReader(`{"left":{"city":""},"right":{"city":""}}`))
+		req.Header.Set("Content-Type", "application/json")
+		s.ServeHTTP(rec, req)
+		body := rec.Body.String()
+		if rec.Code != 422 || !strings.Contains(body, "left.city") || !strings.Contains(body, "right.city") {
+			t.Fatalf("expected both diamond branches validated, got %d body=%s", rec.Code, body)
+		}
+	})
+
+	t.Run("Unicode Kelvin sign case-folding cannot overwrite query field", func(t *testing.T) {
+		type Req struct {
+			Key string `query:"key"`
+			SKU string `json:"sku"`
+		}
+		s, err := httpx.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		httpx.Post(s, "/fold", func(_ context.Context, r Req) (Req, error) { return r, nil }, httpx.Public())
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/fold", strings.NewReader("{\"\u212Aey\":\"spoof\",\"sku\":\"a\"}"))
+		req.Header.Set("Content-Type", "application/json")
+		s.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "INVALID_JSON") {
+			t.Fatalf("expected 400 INVALID_JSON on Kelvin-sign key, got %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+}

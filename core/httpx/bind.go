@@ -47,7 +47,7 @@ type bindPlan struct {
 	reqEmpty, respEmpty           bool
 	hasJSONBody, hasQuery         bool
 	hasCustomVal, hasCustomValCtx bool
-	nonJSONKeys                   map[string]struct{}
+	nonJSONKeys                   []string
 	steps                         []fieldBinder
 	vals                          []valueValidator
 	fields                        []FieldMeta
@@ -73,13 +73,12 @@ func compileBindPlan(reqType, respType reflect.Type, pattern string) (*bindPlan,
 	pathParams := map[string]bool{}
 	for seg := range strings.SplitSeq(pattern, "/") {
 		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
-			name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(seg, "{"), "}"), "...")
-			if name != "" && name != "$" {
+			if name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(seg, "{"), "}"), "..."); name != "" && name != "$" {
 				pathParams[name] = true
 			}
 		}
 	}
-	if err := walkFields(reqType, nil, pathParams, plan); err != nil {
+	if err := walkStruct(reqType, nil, pathParams, plan, &plan.vals, map[reflect.Type]bool{}); err != nil {
 		return nil, err
 	}
 	pt := reflect.PointerTo(reqType)
@@ -87,7 +86,14 @@ func compileBindPlan(reqType, respType reflect.Type, pattern string) (*bindPlan,
 	return plan, nil
 }
 
-func walkFields(t reflect.Type, prefix []int, pathParams map[string]bool, plan *bindPlan) error {
+// walkStruct performs a single-pass traversal producing bind steps, validators,
+// and FieldMeta when plan != nil, or validators only for nested structs.
+func walkStruct(t reflect.Type, prefix []int, pathParams map[string]bool, plan *bindPlan, vals *[]valueValidator, visiting map[reflect.Type]bool) error {
+	if visiting[t] {
+		return nil
+	}
+	visiting[t] = true
+	defer delete(visiting, t)
 	for i := range t.NumField() {
 		f := t.Field(i)
 		if !f.IsExported() {
@@ -98,11 +104,11 @@ func walkFields(t reflect.Type, prefix []int, pathParams map[string]bool, plan *
 		defVal, hasDef := f.Tag.Lookup("default")
 		jsonTag, hasJSON := f.Tag.Lookup("json")
 		valTag := f.Tag.Get("validate")
-		if count > 1 || (count == 1 && hasJSON && jsonTag != "-") {
+		if plan != nil && (count > 1 || (count == 1 && hasJSON && jsonTag != "-")) {
 			return fmt.Errorf("field %s: conflicting source/json tags", f.Name)
 		}
-		if count == 0 && f.Anonymous && f.Type.Kind() == reflect.Struct && !hasJSON {
-			if err := walkFields(f.Type, path, pathParams, plan); err != nil {
+		if (plan == nil || count == 0) && f.Anonymous && f.Type.Kind() == reflect.Struct && !hasJSON {
+			if err := walkStruct(f.Type, path, pathParams, plan, vals, visiting); err != nil {
 				return err
 			}
 			continue
@@ -111,72 +117,79 @@ func walkFields(t reflect.Type, prefix []int, pathParams map[string]bool, plan *
 		if err != nil {
 			return fmt.Errorf("field %s: %w", f.Name, err)
 		}
-		if count == 1 {
-			if name == "" || (src == srcPath && !pathParams[name]) {
-				return fmt.Errorf("field %s: invalid %s tag %q", f.Name, srcName, name)
-			}
-			if plan.nonJSONKeys == nil {
-				plan.nonJSONKeys = map[string]struct{}{}
-			}
-			plan.nonJSONKeys[strings.ToLower(f.Name)] = struct{}{}
-			plan.nonJSONKeys[strings.ToLower(name)] = struct{}{}
-			step := fieldBinder{
-				name: name, canon: textproto.CanonicalMIMEHeaderKey(name),
-				source: src, path: path, defaultVal: defVal, hasDefault: hasDef, required: pv.pre.required,
-			}
-			if src == srcQuery {
-				plan.hasQuery = true
-			}
-			if f.Type.Kind() == reflect.Slice && f.Type.Elem().Kind() == reflect.String && src != srcPath {
-				step.multi = func(v reflect.Value, raw []string) error { v.Set(reflect.ValueOf(raw)); return nil }
-			} else {
-				assign, err := makeAssign(f.Type)
-				if err != nil {
-					return fmt.Errorf("field %s: %w", f.Name, err)
-				}
-				if hasDef {
-					if err := assign(reflect.New(f.Type).Elem(), defVal); err != nil {
-						return fmt.Errorf("field %s: invalid default %q: %w", f.Name, defVal, err)
-					}
-				}
-				step.assign = assign
-			}
-			plan.steps = append(plan.steps, step)
-			plan.fields = append(plan.fields, FieldMeta{name, srcName, f.Type.String(), defVal, valTag, pv.pre.required})
-			fvs, err := makeFieldValidators(name, f.Type, path, pv)
-			if err != nil {
+		if plan != nil && count == 1 {
+			if err := addBoundStep(f, src, name, srcName, path, defVal, hasDef, valTag, pv, pathParams, plan, vals, visiting); err != nil {
 				return err
 			}
-			plan.vals = append(plan.vals, fvs...)
 			continue
 		}
 		jname := jsonFieldName(f)
-		if jname == "-" {
+		if plan != nil && jname == "-" {
 			continue
 		}
-		plan.hasJSONBody = true
-		plan.fields = append(plan.fields, FieldMeta{jname, "json", f.Type.String(), defVal, valTag, pv.pre.required})
-		fvs, err := makeFieldValidators(jname, f.Type, path, pv)
+		if jname == "-" {
+			jname = f.Name
+		}
+		if plan != nil {
+			plan.hasJSONBody = true
+			plan.fields = append(plan.fields, FieldMeta{jname, "json", f.Type.String(), defVal, valTag, pv.pre.required})
+		}
+		fvs, err := makeFieldValidators(jname, f.Type, path, pv, visiting)
 		if err != nil {
 			return err
 		}
-		plan.vals = append(plan.vals, fvs...)
-		if err := appendNestedStructValidators(&plan.vals, jname, f.Type, path); err != nil {
+		*vals = append(*vals, fvs...)
+		if nfn, err := compileNestedStruct(f.Type, visiting); err != nil {
 			return err
+		} else if nfn != nil {
+			*vals = append(*vals, valueValidator{jname, path, nfn})
 		}
 	}
 	return nil
 }
 
+func addBoundStep(f reflect.StructField, src bindSource, name, srcName string, path []int, defVal string, hasDef bool, valTag string, pv parsedValidate, pathParams map[string]bool, plan *bindPlan, vals *[]valueValidator, visiting map[reflect.Type]bool) error {
+	if name == "" || (src == srcPath && !pathParams[name]) {
+		return fmt.Errorf("field %s: invalid %s tag %q", f.Name, srcName, name)
+	}
+	plan.nonJSONKeys = append(plan.nonJSONKeys, f.Name, name)
+	step := fieldBinder{name: name, canon: textproto.CanonicalMIMEHeaderKey(name), source: src, path: path, defaultVal: defVal, hasDefault: hasDef, required: pv.pre.required}
+	if src == srcQuery {
+		plan.hasQuery = true
+	}
+	if f.Type.Kind() == reflect.Slice && f.Type.Elem().Kind() == reflect.String && src != srcPath {
+		step.multi = func(v reflect.Value, raw []string) error { v.Set(reflect.ValueOf(raw)); return nil }
+	} else {
+		assign, err := makeAssign(f.Type)
+		if err != nil {
+			return fmt.Errorf("field %s: %w", f.Name, err)
+		}
+		if hasDef {
+			if err := assign(reflect.New(f.Type).Elem(), defVal); err != nil {
+				return fmt.Errorf("field %s: invalid default %q: %w", f.Name, defVal, err)
+			}
+		}
+		step.assign = assign
+	}
+	plan.steps = append(plan.steps, step)
+	plan.fields = append(plan.fields, FieldMeta{name, srcName, f.Type.String(), defVal, valTag, pv.pre.required})
+	fvs, err := makeFieldValidators(name, f.Type, path, pv, visiting)
+	if err != nil {
+		return err
+	}
+	*vals = append(*vals, fvs...)
+	return nil
+}
+
 func makeAssign(ft reflect.Type) (func(reflect.Value, string) error, error) {
 	if ft.Kind() == reflect.Pointer {
-		elemAssign, err := makeAssign(ft.Elem())
+		ea, err := makeAssign(ft.Elem())
 		if err != nil {
 			return nil, err
 		}
 		return func(v reflect.Value, raw string) error {
 			nv := reflect.New(ft.Elem())
-			if err := elemAssign(nv.Elem(), raw); err != nil {
+			if err := ea(nv.Elem(), raw); err != nil {
 				return err
 			}
 			v.Set(nv)
@@ -197,48 +210,59 @@ func makeAssign(ft reflect.Type) (func(reflect.Value, string) error, error) {
 			return err
 		}, nil
 	}
-	switch ft.Kind() {
-	case reflect.String:
-		return func(v reflect.Value, raw string) error { v.SetString(raw); return nil }, nil
-	case reflect.Bool:
-		return func(v reflect.Value, raw string) error {
+	kind := ft.Kind()
+	bits := 0
+	switch kind {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		bits = ft.Bits()
+	case reflect.String, reflect.Bool:
+	default:
+		return nil, fmt.Errorf("unsupported bind type %s", ft)
+	}
+	return func(v reflect.Value, raw string) error {
+		switch kind {
+		case reflect.String:
+			v.SetString(raw)
+			return nil
+		case reflect.Bool:
 			b, err := strconv.ParseBool(raw)
 			if err == nil {
 				v.SetBool(b)
 			}
 			return err
-		}, nil
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		bits := ft.Bits()
-		return func(v reflect.Value, raw string) error {
-			n, err := strconv.ParseInt(raw, 10, bits)
-			if err == nil {
-				v.SetInt(n)
-			}
-			return err
-		}, nil
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		bits := ft.Bits()
-		return func(v reflect.Value, raw string) error {
-			n, err := strconv.ParseUint(raw, 10, bits)
-			if err == nil {
-				v.SetUint(n)
-			}
-			return err
-		}, nil
-	case reflect.Float32, reflect.Float64:
-		bits := ft.Bits()
-		return func(v reflect.Value, raw string) error {
+		case reflect.Float32, reflect.Float64:
 			f, err := strconv.ParseFloat(raw, bits)
 			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 				return fmt.Errorf("invalid finite float %q", raw)
 			}
 			v.SetFloat(f)
 			return nil
-		}, nil
-	default:
-		return nil, fmt.Errorf("unsupported bind type %s", ft)
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			n, err := strconv.ParseUint(raw, 10, bits)
+			if err == nil {
+				v.SetUint(n)
+			}
+			return err
+		default:
+			n, err := strconv.ParseInt(raw, 10, bits)
+			if err == nil {
+				v.SetInt(n)
+			}
+			return err
+		}
+	}, nil
+}
+
+func decodeOne(dec *json.Decoder, dst any) error {
+	if err := dec.Decode(dst); err != nil && !errors.Is(err, io.EOF) {
+		return jsonDecodeError(err)
 	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return jsonDecodeError(err)
+	}
+	return nil
 }
 
 func (p *bindPlan) decodeJSON(r *http.Request, dst reflect.Value) error {
@@ -248,35 +272,24 @@ func (p *bindPlan) decodeJSON(r *http.Request, dst reflect.Value) error {
 	dec := json.NewDecoder(r.Body)
 	if len(p.nonJSONKeys) == 0 {
 		dec.DisallowUnknownFields()
-		if err := dec.Decode(dst.Addr().Interface()); err != nil && !errors.Is(err, io.EOF) {
-			return jsonDecodeError(err)
-		}
-		if err := dec.Decode(&struct{}{}); err != io.EOF {
-			return jsonDecodeError(err)
-		}
-		return nil
+		return decodeOne(dec, dst.Addr().Interface())
 	}
 	var raw json.RawMessage
-	if err := dec.Decode(&raw); err != nil && !errors.Is(err, io.EOF) {
-		return jsonDecodeError(err)
-	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return jsonDecodeError(err)
+	if err := decodeOne(dec, &raw); err != nil || len(raw) == 0 {
+		return err
 	}
 	var keys map[string]json.RawMessage
-	if len(raw) > 0 && json.Unmarshal(raw, &keys) == nil {
+	if json.Unmarshal(raw, &keys) == nil {
 		for k := range keys {
-			if _, bad := p.nonJSONKeys[strings.ToLower(k)]; bad {
+			if slices.ContainsFunc(p.nonJSONKeys, func(nk string) bool { return strings.EqualFold(k, nk) }) {
 				return &statusError{http.StatusBadRequest, contract.NewError(contract.KindInvalidArgument, "INVALID_JSON", "json body cannot override path/query/header field")}
 			}
 		}
 	}
-	if len(raw) > 0 {
-		d2 := json.NewDecoder(bytes.NewReader(raw))
-		d2.DisallowUnknownFields()
-		if err := d2.Decode(dst.Addr().Interface()); err != nil {
-			return jsonDecodeError(err)
-		}
+	d2 := json.NewDecoder(bytes.NewReader(raw))
+	d2.DisallowUnknownFields()
+	if err := d2.Decode(dst.Addr().Interface()); err != nil {
+		return jsonDecodeError(err)
 	}
 	return nil
 }
@@ -309,14 +322,11 @@ func (p *bindPlan) bind(r *http.Request, dst reflect.Value) error {
 			continue
 		}
 		var raw string
-		switch st.source {
-		case srcPath:
+		if st.source == srcPath {
 			raw = r.PathValue(st.name)
-		case srcQuery:
-			if vs := qvals[st.name]; len(vs) > 0 {
-				raw = vs[0]
-			}
-		case srcHeader:
+		} else if st.source == srcQuery && len(qvals[st.name]) > 0 {
+			raw = qvals[st.name][0]
+		} else if st.source == srcHeader {
 			raw = r.Header.Get(st.canon)
 		}
 		if raw == "" && st.hasDefault {
@@ -352,14 +362,14 @@ func jsonDecodeError(err error) error {
 }
 
 func extractSource(tag reflect.StructTag) (src bindSource, name, srcName string, count int) {
-	for _, item := range []struct {
-		s     bindSource
-		key   string
-		label string
-	}{{srcPath, "path", "path"}, {srcQuery, "query", "query"}, {srcHeader, "header", "header"}} {
-		if v, ok := tag.Lookup(item.key); ok {
-			src, name, srcName, count = item.s, v, item.label, count+1
-		}
+	if v, ok := tag.Lookup("path"); ok {
+		src, name, srcName, count = srcPath, v, "path", count+1
+	}
+	if v, ok := tag.Lookup("query"); ok {
+		src, name, srcName, count = srcQuery, v, "query", count+1
+	}
+	if v, ok := tag.Lookup("header"); ok {
+		src, name, srcName, count = srcHeader, v, "header", count+1
 	}
 	return
 }
