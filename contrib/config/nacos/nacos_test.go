@@ -257,25 +257,57 @@ func TestWatchRaceGapClosedByReRead(t *testing.T) {
 	}
 }
 
-func TestInitTimeoutBounded(t *testing.T) {
-	block := make(chan struct{})
-	defer close(block)
+func TestInitTimeoutClosesLateClient(t *testing.T) {
+	release := make(chan struct{})
+	late := &fakeConfigClient{}
 	src, err := New(
 		WithDataID("app.json"),
-		WithInitTimeout(30*time.Millisecond),
+		WithInitTimeout(25*time.Millisecond),
 		withClientFactory(func() (configClient, error) {
-			<-block
-			return &fakeConfigClient{}, nil
+			<-release
+			return late, nil
 		}),
 	)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	start := time.Now()
 	if err := src.OnStart(context.Background()); err == nil {
 		t.Fatal("expected timeout error")
 	}
-	if time.Since(start) > 500*time.Millisecond {
-		t.Fatalf("init timeout took too long: %v", time.Since(start))
+	close(release)
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		late.mu.Lock()
+		closed := late.closed
+		late.mu.Unlock()
+		if closed {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("expected late client created after init timeout to be closed")
+}
+
+func TestSequenceVersionNumericBeyondNine(t *testing.T) {
+	fc := &fakeConfigClient{content: `{"n":1}`}
+	src, err := New(WithDataID("seq.json"), withClient(fc))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ch, err := src.Watch(context.Background())
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	defer func() { _ = src.OnStop(context.Background()) }()
+	<-ch
+	for i := 2; i <= 10; i++ {
+		fc.push(`{"n":` + string(rune('0'+(i%10))) + `,"i":` + time.Duration(i).String() + `}`)
+		ev := <-ch
+		if i == 9 && ev.Version != "9" {
+			t.Fatalf("expected version \"9\", got %q", ev.Version)
+		}
+		if i == 10 && ev.Version != "10" {
+			t.Fatalf("expected numeric version \"10\", got %q", ev.Version)
+		}
 	}
 }

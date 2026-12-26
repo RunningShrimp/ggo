@@ -415,7 +415,7 @@ func (s *Source) accept(data []byte) (spi.ConfigEvent, bool, error) {
 	}
 
 	s.seq++
-	verLabel := fmt.Sprintf("%d:%s", s.seq, digest[:8])
+	verLabel := fmt.Sprintf("%d", s.seq)
 	if s.cfg.versionParser != nil {
 		verLabel = fmt.Sprintf("%d", ver)
 		s.lastVer = ver
@@ -486,13 +486,27 @@ func (s *Source) ensureClient(ctx context.Context) (configClient, error) {
 		err error
 	}
 	ch := make(chan result, 1)
+	var resMu sync.Mutex
+	abandoned := false
 	go func() {
 		cl, err := factory()
+		if err == nil && cl != nil {
+			resMu.Lock()
+			ab := abandoned
+			resMu.Unlock()
+			if ab {
+				cl.CloseClient()
+				return
+			}
+		}
 		ch <- result{cl: cl, err: err}
 	}()
 
 	select {
 	case <-initCtx.Done():
+		resMu.Lock()
+		abandoned = true
+		resMu.Unlock()
 		return nil, fmt.Errorf("nacosconfig: init timeout after %s: %w", s.cfg.initTimeout, initCtx.Err())
 	case res := <-ch:
 		if res.err != nil {
@@ -503,6 +517,10 @@ func (s *Source) ensureClient(ctx context.Context) (configClient, error) {
 		if s.stopped {
 			res.cl.CloseClient()
 			return nil, errors.New("nacosconfig: source stopped during init")
+		}
+		if s.client != nil {
+			res.cl.CloseClient()
+			return s.client, nil
 		}
 		s.client = res.cl
 		return res.cl, nil

@@ -3,6 +3,7 @@ package redislimit
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,5 +147,14 @@ func TestTryLockAndOwnerCheckedUnlock(t *testing.T) {
 	}
 	if store["lock:order:1"] != "caller-2-token" {
 		t.Fatal("stale lock owner deleted another caller's lock")
+	}
+}
+
+func TestGCRALuaFormatsIntegerMicros(t *testing.T) {
+	if !strings.Contains(gcraLua, "string.format('%.0f', new_tat)") {
+		t.Fatalf("expected gcraLua to avoid tostring scientific truncation, got:\n%s", gcraLua)
+	}
+	if strings.Contains(gcraLua, "tostring(new_tat)") {
+		t.Fatalf("gcraLua must not use tostring(new_tat)")
 	}
 }

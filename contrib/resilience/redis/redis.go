@@ -41,11 +41,11 @@ end
 local new_tat = tat + emission
 local allow_at = new_tat - burst
 if allow_at > now then
-  return {0, allow_at - now}
+  return {0, math.ceil(allow_at - now)}
 end
 local ttl_ms = math.ceil((new_tat - now) / 1000)
 if ttl_ms < 1 then ttl_ms = 1 end
-redis.call('SET', KEYS[1], tostring(new_tat), 'PX', ttl_ms)
+redis.call('SET', KEYS[1], string.format('%.0f', new_tat), 'PX', string.format('%.0f', ttl_ms))
 return {1, 0}
 `
 

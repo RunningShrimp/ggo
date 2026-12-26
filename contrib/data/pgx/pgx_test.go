@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/RunningShrimp/ggo/core/host"
@@ -29,12 +31,12 @@ func (t *fakeTx) Rollback(context.Context) error { t.rolled = true; return nil }
 
 type fakePool struct {
 	pingErr error
-	closed  bool
+	closed  atomic.Bool
 	txs     []*fakeTx
 }
 
 func (p *fakePool) Ping(context.Context) error { return p.pingErr }
-func (p *fakePool) Close()                     { p.closed = true }
+func (p *fakePool) Close()                     { p.closed.Store(true) }
 func (p *fakePool) BeginTx(context.Context, pgx.TxOptions) (pgxTx, error) {
 	tx := &fakeTx{}
 	p.txs = append(p.txs, tx)
@@ -141,7 +143,58 @@ func TestLifecycleHooks(t *testing.T) {
 	if err := mgr.OnStop(context.Background()); err != nil {
 		t.Fatalf("OnStop: %v", err)
 	}
-	if !fp.closed {
+	if !fp.closed.Load() {
 		t.Fatal("expected pool closed on OnStop")
+	}
+}
+
+func TestConcurrentEnsurePoolClosesDuplicates(t *testing.T) {
+	var created []*fakePool
+	var mu sync.Mutex
+	start := make(chan struct{})
+
+	mgr, err := New(withPoolFactory(func(context.Context) (poolIface, error) {
+		<-start
+		fp := &fakePool{}
+		mu.Lock()
+		created = append(created, fp)
+		mu.Unlock()
+		return fp, nil
+	}))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	got := make([]poolIface, 4)
+	for i := range got {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			p, err := mgr.ensurePool(context.Background())
+			if err != nil {
+				t.Errorf("ensurePool[%d]: %v", idx, err)
+			}
+			got[idx] = p
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	// All callers must receive the exact same surviving pool, and all duplicates must be closed.
+	survivor := got[0]
+	for i, p := range got {
+		if p != survivor {
+			t.Fatalf("caller %d received a different pool instance", i)
+		}
+	}
+	closedCount := 0
+	for _, fp := range created {
+		if fp.closed.Load() {
+			closedCount++
+		}
+	}
+	if closedCount != len(created)-1 {
+		t.Fatalf("expected %d closed duplicate pools, got %d (created=%d)", len(created)-1, closedCount, len(created))
 	}
 }

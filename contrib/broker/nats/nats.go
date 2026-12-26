@@ -4,6 +4,7 @@
 package natsbroker
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -90,14 +91,19 @@ func WithInboxTTL(d time.Duration) InboxOption {
 	}
 }
 
+type inboxEntry struct {
+	key       string
+	expiresAt time.Time
+}
+
 // MemoryInbox is a bounded, thread-safe in-memory Inbox for tests and single-process use.
 // Multi-instance production deployments should provide a SQL/Redis Inbox implementation.
 type MemoryInbox struct {
 	maxEntries int
 	ttl        time.Duration
 	mu         sync.Mutex
-	seen       map[string]time.Time
-	order      []string
+	entries    map[string]*list.Element
+	order      *list.List
 }
 
 func NewMemoryInbox(opts ...InboxOption) (*MemoryInbox, error) {
@@ -113,7 +119,8 @@ func NewMemoryInbox(opts ...InboxOption) (*MemoryInbox, error) {
 	return &MemoryInbox{
 		maxEntries: cfg.maxEntries,
 		ttl:        cfg.ttl,
-		seen:       make(map[string]time.Time),
+		entries:    make(map[string]*list.Element),
+		order:      list.New(),
 	}, nil
 }
 
@@ -124,25 +131,34 @@ func (m *MemoryInbox) MarkSeen(_ context.Context, key string) (bool, error) {
 	now := time.Now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if exp, ok := m.seen[key]; ok {
-		if now.Before(exp) {
+	if elem, ok := m.entries[key]; ok {
+		ent := elem.Value.(inboxEntry)
+		if now.Before(ent.expiresAt) {
 			return true, nil
 		}
-		delete(m.seen, key)
+		m.order.Remove(elem)
+		delete(m.entries, key)
 	}
-	for len(m.seen) >= m.maxEntries && len(m.order) > 0 {
-		oldest := m.order[0]
-		m.order = m.order[1:]
-		delete(m.seen, oldest)
+	for m.order.Len() >= m.maxEntries {
+		front := m.order.Front()
+		if front == nil {
+			break
+		}
+		ent := front.Value.(inboxEntry)
+		m.order.Remove(front)
+		delete(m.entries, ent.key)
 	}
-	m.seen[key] = now.Add(m.ttl)
-	m.order = append(m.order, key)
+	elem := m.order.PushBack(inboxEntry{key: key, expiresAt: now.Add(m.ttl)})
+	m.entries[key] = elem
 	return false, nil
 }
 
 func (m *MemoryInbox) Delete(_ context.Context, key string) error {
 	m.mu.Lock()
-	delete(m.seen, key)
+	if elem, ok := m.entries[key]; ok {
+		m.order.Remove(elem)
+		delete(m.entries, key)
+	}
 	m.mu.Unlock()
 	return nil
 }
@@ -461,12 +477,20 @@ func (b *Broker) dispatch(ctx context.Context, conn connIface, topic string, nm 
 			b.cfg.logger.ErrorContext(ctx, "nats handler panic",
 				"topic", topic, "idempotency_key", msg.IdempotencyKey, "panic", rec, "stack", string(debug.Stack()))
 			pErr := fmt.Errorf("natsbroker: handler panicked on topic %s", topic)
+			b.releaseInboxOnRetry(ctx, msg.IdempotencyKey)
 			b.handlePoison(ctx, conn, msg, pErr)
 		}
 	}()
 	handlerErr = fn(ctx, msg)
 	if handlerErr != nil {
+		b.releaseInboxOnRetry(ctx, msg.IdempotencyKey)
 		b.handlePoison(ctx, conn, msg, handlerErr)
+	}
+}
+
+func (b *Broker) releaseInboxOnRetry(ctx context.Context, key string) {
+	if b.cfg.dlqTopic == "" && b.cfg.inbox != nil && key != "" {
+		_ = b.cfg.inbox.Delete(ctx, key)
 	}
 }
 

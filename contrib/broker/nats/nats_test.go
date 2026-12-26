@@ -226,3 +226,57 @@ func TestOutboxRelay(t *testing.T) {
 		t.Fatalf("unexpected published msg: %+v", fc.pubMsgs)
 	}
 }
+
+func TestMemoryInboxNoStaleDuplicateEntriesOnDeleteAndReinsert(t *testing.T) {
+	inbox, err := NewMemoryInbox(WithMaxEntries(2))
+	if err != nil {
+		t.Fatalf("NewMemoryInbox: %v", err)
+	}
+	ctx := context.Background()
+	_, _ = inbox.MarkSeen(ctx, "a")
+	_ = inbox.Delete(ctx, "a")
+	_, _ = inbox.MarkSeen(ctx, "b")
+	_, _ = inbox.MarkSeen(ctx, "c")
+	// With container/list removal on Delete, "a" left no stale node that would evict "b".
+	dupB, _ := inbox.MarkSeen(ctx, "b")
+	if !dupB {
+		t.Fatal("expected b to remain tracked after deleting a and inserting c")
+	}
+}
+
+func TestDispatchReleasesInboxWhenNoDLQOnRetryableError(t *testing.T) {
+	fc := newFakeConn()
+	inbox, err := NewMemoryInbox(WithMaxEntries(10))
+	if err != nil {
+		t.Fatalf("NewMemoryInbox: %v", err)
+	}
+	b, err := New(withConn(fc), WithInbox(inbox)) // NO DLQ topic
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var attempts atomic.Int32
+	done := make(chan error, 1)
+	go func() {
+		done <- b.Subscribe(ctx, "orders.retry", func(_ context.Context, _ spi.Message) error {
+			if attempts.Add(1) == 1 {
+				return errors.New("transient error")
+			}
+			return nil
+		})
+	}()
+	time.Sleep(25 * time.Millisecond)
+
+	msg := spi.Message{Topic: "orders.retry", IdempotencyKey: "retry-1", Payload: []byte("ok")}
+	_ = b.Publish(ctx, msg)
+	time.Sleep(40 * time.Millisecond)
+	_ = b.Publish(ctx, msg)
+	time.Sleep(40 * time.Millisecond)
+	if attempts.Load() != 2 {
+		t.Fatalf("expected redelivery retry to succeed (2 attempts), got %d", attempts.Load())
+	}
+	cancel()
+	<-done
+}

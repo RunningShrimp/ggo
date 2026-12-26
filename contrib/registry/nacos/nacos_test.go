@@ -277,3 +277,75 @@ func TestWatcherSubscribesThenReReadsAndStops(t *testing.T) {
 		t.Fatalf("expected 1 unsubscribe, got %d", fc.unsubCount)
 	}
 }
+
+func TestSubscribeCallbackErrorRetainsAndFiltersUnhealthy(t *testing.T) {
+	fc := &fakeNamingClient{
+		regOK:   true,
+		deregOK: true,
+		instances: []model.Instance{
+			{Ip: "10.0.0.1", Port: 8080, Weight: 1, Healthy: true, Enable: true},
+		},
+	}
+	reg, err := New(withClient(fc))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	w, err := reg.Watch(context.Background(), "order-svc")
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	defer func() { _ = w.Stop() }()
+	_, _ = w.Next() // initial healthy snapshot
+
+	// Callback error must NOT emit an empty slice / wipe healthy snapshot.
+	fc.mu.Lock()
+	cb := fc.subCB
+	fc.mu.Unlock()
+	cb(nil, errors.New("transient nacos error"))
+
+	// Push mix of healthy, unhealthy, disabled, zero-weight instances.
+	cb([]model.Instance{
+		{Ip: "10.0.0.2", Port: 8080, Weight: 1, Healthy: true, Enable: true},
+		{Ip: "10.0.0.3", Port: 8080, Weight: 1, Healthy: false, Enable: true},
+		{Ip: "10.0.0.4", Port: 8080, Weight: 1, Healthy: true, Enable: false},
+		{Ip: "10.0.0.5", Port: 8080, Weight: 0, Healthy: true, Enable: true},
+	}, nil)
+
+	snap, err := w.Next()
+	if err != nil {
+		t.Fatalf("Next: %v", err)
+	}
+	if len(snap) != 1 || snap[0].Endpoints[0] != "http://10.0.0.2:8080" {
+		t.Fatalf("expected only healthy enabled weighted instance 10.0.0.2, got %+v", snap)
+	}
+}
+
+func TestInitTimeoutClosesLateNamingClient(t *testing.T) {
+	release := make(chan struct{})
+	late := &fakeNamingClient{}
+	reg, err := New(
+		WithInitTimeout(25*time.Millisecond),
+		withClientFactory(func() (namingClient, error) {
+			<-release
+			return late, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := reg.OnStart(context.Background()); err == nil {
+		t.Fatal("expected init timeout error")
+	}
+	close(release)
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		late.mu.Lock()
+		closed := late.closed
+		late.mu.Unlock()
+		if closed {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("expected late naming client created after init timeout to be closed")
+}

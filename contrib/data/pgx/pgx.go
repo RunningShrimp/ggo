@@ -64,10 +64,11 @@ type txEntry struct {
 type Option func(*config) error
 
 type config struct {
-	name     string
-	dsn      string
-	realPool *pgxpool.Pool
-	pool     poolIface
+	name        string
+	dsn         string
+	realPool    *pgxpool.Pool
+	pool        poolIface
+	poolFactory func(context.Context) (poolIface, error)
 }
 
 func WithName(name string) Option {
@@ -111,6 +112,16 @@ func withPool(pool poolIface) Option {
 	}
 }
 
+func withPoolFactory(fn func(context.Context) (poolIface, error)) Option {
+	return func(c *config) error {
+		if fn == nil {
+			return errors.New("pgxdata: pool factory must not be nil")
+		}
+		c.poolFactory = fn
+		return nil
+	}
+}
+
 // Manager implements spi.TxManager and host.Component over pgxpool.
 type Manager struct {
 	cfg      config
@@ -131,7 +142,7 @@ func New(opts ...Option) (*Manager, error) {
 			return nil, err
 		}
 	}
-	if cfg.pool == nil && cfg.dsn == "" {
+	if cfg.pool == nil && cfg.dsn == "" && cfg.poolFactory == nil {
 		return nil, errors.New("pgxdata: either pool or dsn is required")
 	}
 	return &Manager{cfg: cfg, realPool: cfg.realPool, pool: cfg.pool}, nil
@@ -311,20 +322,37 @@ func (m *Manager) ensurePool(ctx context.Context) (poolIface, error) {
 		return p, nil
 	}
 	dsn := m.cfg.dsn
+	factory := m.cfg.poolFactory
 	m.mu.Unlock()
 
-	realPool, err := pgxpool.New(ctx, dsn)
+	var (
+		realPool *pgxpool.Pool
+		newPool  poolIface
+		err      error
+	)
+	if factory != nil {
+		newPool, err = factory(ctx)
+	} else {
+		realPool, err = pgxpool.New(ctx, dsn)
+		if err == nil {
+			newPool = pgxPoolAdapter{pool: realPool}
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("pgxdata: open pool: %w", err)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
-		realPool.Close()
+		newPool.Close()
 		return nil, errors.New("pgxdata: manager closed during init")
 	}
+	if m.pool != nil {
+		newPool.Close()
+		return m.pool, nil
+	}
 	m.realPool = realPool
-	m.pool = pgxPoolAdapter{pool: realPool}
+	m.pool = newPool
 	return m.pool, nil
 }
 

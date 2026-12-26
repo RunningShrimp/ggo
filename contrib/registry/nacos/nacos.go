@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"net/url"
@@ -62,6 +63,7 @@ type config struct {
 	clientConfig  *constant.ClientConfig
 	initTimeout   time.Duration
 	client        namingClient
+	clientFactory func() (namingClient, error)
 }
 
 func WithName(name string) Option {
@@ -140,6 +142,16 @@ func withClient(cl namingClient) Option {
 			return errors.New("nacosregistry: client must not be nil")
 		}
 		c.client = cl
+		return nil
+	}
+}
+
+func withClientFactory(fn func() (namingClient, error)) Option {
+	return func(c *config) error {
+		if fn == nil {
+			return errors.New("nacosregistry: client factory must not be nil")
+		}
+		c.clientFactory = fn
 		return nil
 	}
 }
@@ -292,9 +304,17 @@ func (r *Registry) Watch(ctx context.Context, service string) (spi.Watcher, erro
 	w.param = &vo.SubscribeParam{
 		ServiceName: service,
 		GroupName:   r.cfg.group,
-		SubscribeCallback: func(services []model.Instance, _ error) {
+		SubscribeCallback: func(services []model.Instance, err error) {
+			if err != nil {
+				slog.WarnContext(ctx, "nacosregistry: subscribe callback error",
+					"service", service, "group", r.cfg.group, "error", err)
+				return
+			}
 			out := make([]spi.ServiceInstance, 0, len(services))
 			for _, m := range services {
+				if !m.Healthy || !m.Enable || m.Weight <= 0 {
+					continue
+				}
 				out = append(out, convertInstance(m, r.cfg.group, r.cfg.namespace))
 			}
 			w.push(out)
@@ -492,17 +512,26 @@ func (r *Registry) ensureClient(ctx context.Context) (namingClient, error) {
 		r.mu.Unlock()
 		return cl, nil
 	}
+	factory := r.cfg.clientFactory
 	r.mu.Unlock()
 
-	cc := constant.ClientConfig{
-		NamespaceId:         r.cfg.namespace,
-		TimeoutMs:           uint64(r.cfg.initTimeout.Milliseconds()),
-		NotLoadCacheAtStart: true,
-	}
-	if r.cfg.clientConfig != nil {
-		cc = *r.cfg.clientConfig
-		if cc.NamespaceId == "" {
-			cc.NamespaceId = r.cfg.namespace
+	if factory == nil {
+		factory = func() (namingClient, error) {
+			cc := constant.ClientConfig{
+				NamespaceId:         r.cfg.namespace,
+				TimeoutMs:           uint64(r.cfg.initTimeout.Milliseconds()),
+				NotLoadCacheAtStart: true,
+			}
+			if r.cfg.clientConfig != nil {
+				cc = *r.cfg.clientConfig
+				if cc.NamespaceId == "" {
+					cc.NamespaceId = r.cfg.namespace
+				}
+			}
+			return clients.NewNamingClient(vo.NacosClientParam{
+				ClientConfig:  &cc,
+				ServerConfigs: r.cfg.serverConfigs,
+			})
 		}
 	}
 	initCtx, cancel := context.WithTimeout(ctx, r.cfg.initTimeout)
@@ -513,16 +542,27 @@ func (r *Registry) ensureClient(ctx context.Context) (namingClient, error) {
 		err error
 	}
 	ch := make(chan result, 1)
+	var resMu sync.Mutex
+	abandoned := false
 	go func() {
-		cl, err := clients.NewNamingClient(vo.NacosClientParam{
-			ClientConfig:  &cc,
-			ServerConfigs: r.cfg.serverConfigs,
-		})
+		cl, err := factory()
+		if err == nil && cl != nil {
+			resMu.Lock()
+			ab := abandoned
+			resMu.Unlock()
+			if ab {
+				cl.CloseClient()
+				return
+			}
+		}
 		ch <- result{cl: cl, err: err}
 	}()
 
 	select {
 	case <-initCtx.Done():
+		resMu.Lock()
+		abandoned = true
+		resMu.Unlock()
 		return nil, fmt.Errorf("nacosregistry: init timeout after %s: %w", r.cfg.initTimeout, initCtx.Err())
 	case res := <-ch:
 		if res.err != nil {
@@ -533,6 +573,10 @@ func (r *Registry) ensureClient(ctx context.Context) (namingClient, error) {
 		if r.stopped {
 			res.cl.CloseClient()
 			return nil, errors.New("nacosregistry: registry stopped during init")
+		}
+		if r.client != nil {
+			res.cl.CloseClient()
+			return r.client, nil
 		}
 		r.client = res.cl
 		return res.cl, nil

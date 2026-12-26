@@ -198,15 +198,25 @@ func New(opts ...Option) (*Transport, error) {
 		}
 	}
 
+	policies := maps.Clone(cfg.policies)
 	chain := make([]grpc.UnaryServerInterceptor, 0, len(cfg.interceptors)+3)
 	chain = append(chain,
 		recoveryInterceptor(cfg.logger),
-		authInterceptor(maps.Clone(cfg.policies), cfg.verifier, cfg.errorMapper),
+		authInterceptor(policies, cfg.verifier, cfg.errorMapper),
 		errorMappingInterceptor(cfg.errorMapper),
 	)
 	chain = append(chain, cfg.interceptors...)
 
-	sOpts := append([]grpc.ServerOption{grpc.ChainUnaryInterceptor(chain...)}, cfg.serverOpts...)
+	streamChain := []grpc.StreamServerInterceptor{
+		streamRecoveryInterceptor(cfg.logger),
+		streamAuthInterceptor(policies, cfg.verifier, cfg.errorMapper),
+		streamErrorMappingInterceptor(cfg.errorMapper),
+	}
+
+	sOpts := append([]grpc.ServerOption{
+		grpc.ChainUnaryInterceptor(chain...),
+		grpc.ChainStreamInterceptor(streamChain...),
+	}, cfg.serverOpts...)
 	srv := grpc.NewServer(sOpts...)
 	if cfg.register != nil {
 		cfg.register(srv)
@@ -390,5 +400,63 @@ func errorMappingInterceptor(mapper contract.ErrorMapper) grpc.UnaryServerInterc
 			return nil, err
 		}
 		return nil, ToGRPCStatus(err, mapper).Err()
+	}
+}
+
+type wrappedServerStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (w wrappedServerStream) Context() context.Context { return w.ctx }
+
+func streamRecoveryInterceptor(logger *slog.Logger) grpc.StreamServerInterceptor {
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) (err error) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				logger.ErrorContext(ss.Context(), "grpc stream handler panic",
+					"method", info.FullMethod, "panic", rec, "stack", string(debug.Stack()))
+				err = status.Error(codes.Internal, internalErrorMessage)
+			}
+		}()
+		return handler(srv, ss)
+	}
+}
+
+func streamAuthInterceptor(policies map[string]MethodPolicy, verifier Verifier, mapper contract.ErrorMapper) grpc.StreamServerInterceptor {
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		policy, ok := policies[info.FullMethod]
+		if !ok || policy.Policy == contract.PolicyUnset {
+			return status.Error(codes.PermissionDenied, "auth policy unset")
+		}
+		if policy.Policy == contract.PolicyPublic {
+			return handler(srv, ss)
+		}
+		if verifier == nil {
+			return status.Error(codes.Unauthenticated, "auth verifier not configured")
+		}
+		ctx := ss.Context()
+		md, _ := metadata.FromIncomingContext(ctx)
+		p, err := verifier(ctx, md)
+		if err != nil {
+			return ToGRPCStatus(err, mapper).Err()
+		}
+		if policy.Policy == contract.PolicyRequirePerm && !p.HasPerm(policy.Perm) {
+			return status.Error(codes.PermissionDenied, "permission denied")
+		}
+		return handler(srv, wrappedServerStream{ServerStream: ss, ctx: contract.ContextWithPrincipal(ctx, p)})
+	}
+}
+
+func streamErrorMappingInterceptor(mapper contract.ErrorMapper) grpc.StreamServerInterceptor {
+	return func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		err := handler(srv, ss)
+		if err == nil {
+			return nil
+		}
+		if _, isStatus := status.FromError(err); isStatus {
+			return err
+		}
+		return ToGRPCStatus(err, mapper).Err()
 	}
 }

@@ -273,3 +273,99 @@ func TestAuthPoliciesPanicRecoveryAndHostDrain(t *testing.T) {
 		t.Fatalf("Panic expected sanitized Internal, got %v", err)
 	}
 }
+
+func TestStreamInterceptorsFailClosedAndPropagatePrincipal(t *testing.T) {
+	lis := bufconn.Listen(1024 * 1024)
+	verifier := HTTPVerifierAdapter(staticHTTPVerifier{
+		token: "ok-token",
+		p:     contract.Principal{Subject: "bob", Perms: map[string]struct{}{"stream:read": {}}},
+	})
+	streamDesc := &grpc.ServiceDesc{
+		ServiceName: "test.Stream",
+		HandlerType: (*any)(nil),
+		Streams: []grpc.StreamDesc{
+			{
+				StreamName:    "Unset",
+				ServerStreams: true,
+				Handler: func(_ any, ss grpc.ServerStream) error {
+					return ss.SendMsg(&echoResp{Msg: "should not run"})
+				},
+			},
+			{
+				StreamName:    "Authed",
+				ServerStreams: true,
+				Handler: func(_ any, ss grpc.ServerStream) error {
+					p, _ := contract.PrincipalFromContext(ss.Context())
+					return ss.SendMsg(&echoResp{Msg: "ok", Subject: p.Subject})
+				},
+			},
+		},
+	}
+
+	tr, err := New(
+		WithListener(lis),
+		WithVerifier(verifier),
+		WithMethodPolicy("/test.Stream/Authed", MethodPolicy{Policy: contract.PolicyRequirePerm, Perm: "stream:read"}),
+		WithServerOptions(grpc.ForceServerCodecV2(jsonCodec{})),
+		WithRegister(func(s *grpc.Server) { s.RegisterService(streamDesc, struct{}{}) }),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	h, err := host.New(host.WithTransports(tr), host.WithShutdownTimeout(2*time.Second))
+	if err != nil {
+		t.Fatalf("host.New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("host.Run: %v", err)
+		}
+	}()
+	time.Sleep(40 * time.Millisecond)
+
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.ForceCodecV2(jsonCodec{})),
+	)
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	// Unset streaming RPC fails closed with PermissionDenied.
+	stUnset, err := conn.NewStream(context.Background(), &grpc.StreamDesc{ServerStreams: true}, "/test.Stream/Unset")
+	if err != nil {
+		t.Fatalf("NewStream Unset: %v", err)
+	}
+	var resp echoResp
+	if err := stUnset.RecvMsg(&resp); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("stream Unset expected PermissionDenied, got %v", err)
+	}
+
+	// Authed streaming RPC without token -> Unauthenticated.
+	stNoAuth, err := conn.NewStream(context.Background(), &grpc.StreamDesc{ServerStreams: true}, "/test.Stream/Authed")
+	if err != nil {
+		t.Fatalf("NewStream Authed no-auth: %v", err)
+	}
+	if err := stNoAuth.RecvMsg(&resp); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("stream Authed without token expected Unauthenticated, got %v", err)
+	}
+
+	// Authed streaming RPC with valid token & perm -> receives Principal.Subject.
+	authCtx := metadata.NewOutgoingContext(context.Background(), metadata.Pairs("authorization", "Bearer ok-token"))
+	stOK, err := conn.NewStream(authCtx, &grpc.StreamDesc{ServerStreams: true}, "/test.Stream/Authed")
+	if err != nil {
+		t.Fatalf("NewStream Authed ok: %v", err)
+	}
+	if err := stOK.RecvMsg(&resp); err != nil {
+		t.Fatalf("stream Authed RecvMsg: %v", err)
+	}
+	if resp.Subject != "bob" {
+		t.Fatalf("expected subject bob from wrapped stream ctx, got %q", resp.Subject)
+	}
+}
