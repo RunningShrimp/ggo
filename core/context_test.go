@@ -162,3 +162,31 @@ func TestContextWithPrincipalOverrideDoesNotMutateParent(t *testing.T) {
 		t.Fatalf("request id lost on override: %q", id)
 	}
 }
+
+func TestContextWithPrincipalPublicParentImmutable(t *testing.T) {
+	parent := contextWithRequestID(context.Background(), "req_public")
+
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			wantChild := fmt.Sprintf("child-%d", n)
+			child := ContextWithPrincipal(parent, Principal{Subject: wantChild})
+			if p, ok := PrincipalFromContext(child); !ok || p.Subject != wantChild {
+				t.Errorf("child principal = (%+v, %v), want %q", p, ok, wantChild)
+			}
+			if p, ok := PrincipalFromContext(parent); ok {
+				t.Errorf("public parent context mutated with principal %+v", p)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	if p, ok := PrincipalFromContext(parent); ok {
+		t.Fatalf("public parent context after concurrent child derivations = (%+v, %v), want false", p, ok)
+	}
+	if id := requestIDFromContext(ContextWithPrincipal(parent, Principal{Subject: "bob"})); id != "req_public" {
+		t.Fatalf("request id lost: %q", id)
+	}
+}

@@ -153,15 +153,9 @@ func contextWithRequestID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, ctxKeyRequestState{}, &requestState{requestID: id})
 }
 
-// ContextWithPrincipal 将已认证主体写入请求上下文。
-// 若上下文已挂载 requestState 且尚未写入主体（dispatch 单次写入快路径），原地写入以避免额外分配；
-// 若已有主体（子上下文覆盖），返回新 context.WithValue 避免修改父上下文或引发数据竞态。
+// ContextWithPrincipal 返回携带已认证主体的子上下文（遵循 context.Context 不可变语义，
+// 绝不修改父上下文上的 requestState）。dispatch 的 Auth Gate 直接使用内部单次写入快路径。
 func ContextWithPrincipal(ctx context.Context, p Principal) context.Context {
-	if st, ok := ctx.Value(ctxKeyRequestState{}).(*requestState); ok && st != nil && !st.hasPrincipal {
-		st.principal = p
-		st.hasPrincipal = true
-		return ctx
-	}
 	return context.WithValue(ctx, ctxKeyPrincipal{}, p)
 }
 
