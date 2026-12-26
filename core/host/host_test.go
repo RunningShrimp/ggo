@@ -1,10 +1,13 @@
 package host_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -495,4 +498,134 @@ func TestHealthRunnerSingleflightAndTimeoutLeak(t *testing.T) {
 			t.Fatalf("unexpected panic report: %+v", rep)
 		}
 	})
+
+	t.Run("leader honors ctx.Done while slow sequential probes finish in background", func(t *testing.T) {
+		p1Started := make(chan struct{})
+		release := make(chan struct{})
+		var p1Calls, p2Calls atomic.Int32
+
+		p1 := &fakeComponent{
+			name: "p1",
+			healthFn: func(context.Context) error {
+				if p1Calls.Add(1) == 1 {
+					close(p1Started)
+					<-release
+				}
+				return nil
+			},
+		}
+		p2 := &fakeComponent{
+			name: "p2",
+			healthFn: func(context.Context) error {
+				p2Calls.Add(1)
+				return nil
+			},
+		}
+
+		hr, err := host.NewHealthRunner(
+			host.WithHealthComponents(p1, p2),
+			host.WithMaxConcurrency(1),
+			host.WithProbeTimeout(500*time.Millisecond),
+			host.WithCacheWindow(0),
+		)
+		if err != nil {
+			t.Fatalf("NewHealthRunner failed: %v", err)
+		}
+
+		leaderCtx, cancelLeader := context.WithCancel(context.Background())
+		done := make(chan host.HealthReport, 1)
+		go func() {
+			done <- hr.Check(leaderCtx)
+		}()
+
+		<-p1Started
+		cancelAt := time.Now()
+		cancelLeader()
+
+		rep := <-done
+		if elapsed := time.Since(cancelAt); elapsed > 150*time.Millisecond {
+			t.Fatalf("leader Check did not return promptly on ctx.Done: elapsed=%v", elapsed)
+		}
+		if rep.Status != "degraded" || rep.Ready {
+			t.Fatalf("expected degraded report on canceled leader, got %+v", rep)
+		}
+
+		close(release)
+		// Wait briefly for the background coordinator to clear inflight and finish p2.
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for p2Calls.Load() < 1 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if p2Calls.Load() < 1 {
+			t.Fatal("expected background coordinator to finish p2")
+		}
+
+		// Subsequent call must succeed once inflight is cleared.
+		after := hr.Check(context.Background())
+		if after.Status != "ok" || !after.Ready {
+			t.Fatalf("expected healthy report after inflight cleared, got %+v", after)
+		}
+	})
+}
+
+func TestHostRecoversTransportServePanic(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+
+	log := &eventLog{}
+	comp := &fakeComponent{name: "db", log: log, startTag: "Start:db", stopTag: "Stop:db"}
+	registeredCh := make(chan struct{})
+	panicGate := make(chan struct{})
+
+	entry := &fakeTransport{
+		name:     "http",
+		role:     host.RoleEntry,
+		addr:     host.EndpointAddr{Protocol: "http", Addr: "127.0.0.1:0"},
+		log:      log,
+		drainTag: "Drain:http",
+		serveFn: func(context.Context) error {
+			<-panicGate
+			panic("boom-in-serve")
+		},
+	}
+	reg := &fakeRegistry{
+		log: log,
+		onRegister: func() {
+			close(registeredCh)
+			close(panicGate)
+		},
+	}
+
+	h, err := host.New(
+		host.WithLogger(logger),
+		host.WithComponents(comp),
+		host.WithTransports(entry),
+		host.WithRegistry(reg, spi.ServiceInstance{Name: "svc"}),
+		host.WithShutdownTimeout(2*time.Second),
+	)
+	if err != nil {
+		t.Fatalf("host.New failed: %v", err)
+	}
+	reg.hostRef = h
+
+	runErr := h.Run(context.Background())
+	if runErr == nil || !strings.Contains(runErr.Error(), "panicked") {
+		t.Fatalf("expected serve panic error from Host.Run, got: %v", runErr)
+	}
+	if h.Ready() {
+		t.Fatal("expected Ready() == false after Serve panic shutdown")
+	}
+
+	want := []string{"Start:db", "ReadyTrue", "Register", "ReadyFalse", "Deregister", "Drain:http", "Stop:db"}
+	if got := log.snapshot(); !slices.Equal(got, want) {
+		t.Fatalf("panic shutdown order mismatch:\n got: %v\nwant: %v", got, want)
+	}
+
+	logged := logBuf.String()
+	if count := strings.Count(logged, "transport serve panic"); count != 1 {
+		t.Fatalf("expected panic logged exactly once, got %d; log=%s", count, logged)
+	}
+	if !strings.Contains(logged, "boom-in-serve") {
+		t.Fatalf("expected panic value in internal log, got: %s", logged)
+	}
 }

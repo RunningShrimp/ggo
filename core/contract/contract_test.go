@@ -151,6 +151,18 @@ func TestContractErrorImmutableAndResolveOrder(t *testing.T) {
 		if strings.Contains(resUnk.Error(), "postgres") {
 			t.Fatalf("unknown Error() leaked secret: %q", resUnk.Error())
 		}
+
+		// Wrapped typed-nil *contract.Error must not panic and must fall through safely.
+		var typedNilErr *contract.Error
+		wrappedNil := fmt.Errorf("wrap typed nil: %w", typedNilErr)
+		nilCE, nilStatus := contract.ResolveError(wrappedNil, nil)
+		if nilStatus != http.StatusInternalServerError || nilCE.Message() != "internal server error" {
+			t.Fatalf("typed-nil ResolveError = (%+v, %d), want 500 internal server error", nilCE, nilStatus)
+		}
+		nilMapped, nilMappedStatus := contract.ResolveError(wrappedNil, mapper)
+		if nilMappedStatus != http.StatusConflict || nilMapped.Code() != "MAPPER_HIT" {
+			t.Fatalf("typed-nil did not fall through to mapper: status=%d code=%q", nilMappedStatus, nilMapped.Code())
+		}
 	})
 
 	t.Run("error spec fields", func(t *testing.T) {

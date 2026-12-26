@@ -2,13 +2,12 @@
 // shared-deadline shutdown, and unified health probing.
 package host
 
-import (
-	"context"
-	"reflect"
-)
+import "context"
 
 // Component is a lifecycle-managed dependency with no routing responsibility.
-type Component interface{ Name() string }
+type Component interface {
+	Name() string
+}
 
 // Starter is optionally implemented for startup initialization.
 type Starter interface {
@@ -35,19 +34,6 @@ const (
 	RoleAdmin                 // Internal admin plane (metrics, readyz, pprof)
 )
 
-func (r TransportRole) String() string {
-	switch r {
-	case RoleEntry:
-		return "entry"
-	case RoleWorker:
-		return "worker"
-	case RoleAdmin:
-		return "admin"
-	default:
-		return "unknown"
-	}
-}
-
 // EndpointAddr describes a bound listener address returned from Transport.Bind.
 type EndpointAddr struct {
 	Protocol string
@@ -62,17 +48,4 @@ type Transport interface {
 	Bind(ctx context.Context) (EndpointAddr, error)
 	Serve(ctx context.Context) error
 	Drain(ctx context.Context) error
-}
-
-func isNilValue(v any) bool {
-	if v == nil {
-		return true
-	}
-	rv := reflect.ValueOf(v)
-	switch rv.Kind() {
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
-		return rv.IsNil()
-	default:
-		return false
-	}
 }

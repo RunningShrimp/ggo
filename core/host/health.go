@@ -8,6 +8,8 @@ import (
 	"runtime/debug"
 	"sync"
 	"time"
+
+	"github.com/RunningShrimp/ggo/core/contract"
 )
 
 const (
@@ -15,8 +17,6 @@ const (
 	defaultMaxConcurrency = 8
 	defaultCacheWindow    = 500 * time.Millisecond
 )
-
-var errProbePanic = errors.New("probe panicked")
 
 // HealthReport is the sanitized external readiness snapshot ("ok" or "degraded").
 type HealthReport struct {
@@ -42,66 +42,39 @@ type healthFlight struct {
 // HealthOption configures a HealthRunner.
 type HealthOption func(*HealthRunner) error
 
+func healthOpt(ok bool, msg string, fn func(*HealthRunner)) HealthOption {
+	return func(r *HealthRunner) error {
+		if !ok {
+			return errors.New(msg)
+		}
+		fn(r)
+		return nil
+	}
+}
+
 func WithProbeTimeout(d time.Duration) HealthOption {
-	return func(r *HealthRunner) error {
-		if d <= 0 {
-			return errors.New("host: probe timeout must be positive")
-		}
-		r.probeTimeout = d
-		return nil
-	}
+	return healthOpt(d > 0, "host: probe timeout must be positive", func(r *HealthRunner) { r.probeTimeout = d })
 }
-
 func WithMaxConcurrency(n int) HealthOption {
-	return func(r *HealthRunner) error {
-		if n <= 0 {
-			return errors.New("host: max concurrency must be positive")
-		}
-		r.maxConcurrency = n
-		return nil
-	}
+	return healthOpt(n > 0, "host: max concurrency must be positive", func(r *HealthRunner) { r.maxConcurrency = n })
 }
-
 func WithCacheWindow(d time.Duration) HealthOption {
-	return func(r *HealthRunner) error {
-		if d < 0 {
-			return errors.New("host: cache window must not be negative")
-		}
-		r.cacheWindow = d
-		return nil
-	}
+	return healthOpt(d >= 0, "host: cache window must not be negative", func(r *HealthRunner) { r.cacheWindow = d })
 }
-
 func WithHealthLogger(l *slog.Logger) HealthOption {
-	return func(r *HealthRunner) error {
-		if l == nil {
-			return errors.New("host: health logger must not be nil")
-		}
-		r.logger = l
-		return nil
-	}
+	return healthOpt(l != nil, "host: health logger must not be nil", func(r *HealthRunner) { r.logger = l })
 }
 
 func WithHealthComponents(cs ...Component) HealthOption {
 	return func(r *HealthRunner) error {
 		for _, c := range cs {
-			if isNilValue(c) {
+			if contract.IsNil(c) {
 				return errors.New("host: health component must not be nil")
 			}
 			if hc, ok := c.(HealthChecker); ok {
 				r.probes = append(r.probes, namedProbe{name: c.Name(), hc: hc})
 			}
 		}
-		return nil
-	}
-}
-
-func WithHealthCheck(name string, hc HealthChecker) HealthOption {
-	return func(r *HealthRunner) error {
-		if name == "" || isNilValue(hc) {
-			return errors.New("host: health check requires non-empty name and non-nil checker")
-		}
-		r.probes = append(r.probes, namedProbe{name: name, hc: hc})
 		return nil
 	}
 }
@@ -115,11 +88,10 @@ type HealthRunner struct {
 	cacheWindow    time.Duration
 	logger         *slog.Logger
 
-	mu        sync.Mutex
-	inflight  *healthFlight
-	cached    HealthReport
-	cachedAt  time.Time
-	hasCached bool
+	mu       sync.Mutex
+	inflight *healthFlight
+	cached   HealthReport
+	cachedAt time.Time
 }
 
 func NewHealthRunner(opts ...HealthOption) (*HealthRunner, error) {
@@ -141,46 +113,50 @@ func NewHealthRunner(opts ...HealthOption) (*HealthRunner, error) {
 }
 
 // Check runs or coalesces readiness probes and returns a sanitized HealthReport.
+// Both leader and followers honor ctx.Done() while probes finish in the background.
 func (r *HealthRunner) Check(ctx context.Context) HealthReport {
 	if len(r.probes) == 0 {
 		return HealthReport{Status: "ok", Ready: true}
 	}
 
 	r.mu.Lock()
-	if r.cacheWindow > 0 && r.hasCached && time.Since(r.cachedAt) < r.cacheWindow {
+	if r.cacheWindow > 0 && !r.cachedAt.IsZero() && time.Since(r.cachedAt) < r.cacheWindow {
 		rep := r.cached.Clone()
 		r.mu.Unlock()
 		return rep
 	}
-	if r.inflight != nil {
-		flight := r.inflight
-		r.mu.Unlock()
-		select {
-		case <-flight.done:
-			return flight.report.Clone()
-		case <-ctx.Done():
-			return HealthReport{Status: "degraded", Ready: false}
+	flight := r.inflight
+	if flight == nil {
+		flight = &healthFlight{done: make(chan struct{}), report: HealthReport{Status: "degraded"}}
+		r.inflight = flight
+		bgCtx := context.WithoutCancel(ctx)
+		go r.runFlight(bgCtx, flight)
+	}
+	r.mu.Unlock()
+
+	select {
+	case <-flight.done:
+		return flight.report.Clone()
+	case <-ctx.Done():
+		return HealthReport{Status: "degraded"}
+	}
+}
+
+func (r *HealthRunner) runFlight(bgCtx context.Context, flight *healthFlight) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			r.logger.ErrorContext(bgCtx, "health coordinator panic", "panic", rec, "stack", string(debug.Stack()))
 		}
-	}
-	flight := &healthFlight{done: make(chan struct{})}
-	r.inflight = flight
-	r.mu.Unlock()
-
-	report := r.executeProbes(context.WithoutCancel(ctx))
-
+		r.mu.Lock()
+		r.inflight = nil
+		close(flight.done)
+		r.mu.Unlock()
+	}()
+	report := r.executeProbes(bgCtx)
 	r.mu.Lock()
-	r.cached = report.Clone()
-	r.cachedAt = time.Now()
-	r.hasCached = true
+	r.cached, r.cachedAt = report.Clone(), time.Now()
 	flight.report = report
-	r.inflight = nil
-	close(flight.done)
 	r.mu.Unlock()
-
-	if ctx.Err() != nil {
-		return HealthReport{Status: "degraded", Ready: false}
-	}
-	return report.Clone()
 }
 
 func (r *HealthRunner) executeProbes(ctx context.Context) HealthReport {
@@ -203,8 +179,7 @@ func (r *HealthRunner) executeProbes(ctx context.Context) HealthReport {
 		if results[i] {
 			report.Checks[p.name] = "ok"
 		} else {
-			report.Status, report.Ready = "degraded", false
-			report.Checks[p.name] = "degraded"
+			report.Status, report.Ready, report.Checks[p.name] = "degraded", false, "degraded"
 		}
 	}
 	return report
@@ -214,27 +189,26 @@ func (r *HealthRunner) runSingleProbe(parent context.Context, p namedProbe) bool
 	pCtx, cancel := context.WithTimeout(parent, r.probeTimeout)
 	defer cancel()
 
-	done := make(chan error, 1)
+	done := make(chan bool, 1)
 	go func() {
 		defer func() {
 			if rec := recover(); rec != nil {
 				r.logger.ErrorContext(parent, "health probe panic",
 					"component", p.name, "panic", rec, "stack", string(debug.Stack()))
-				done <- errProbePanic
+				done <- false
 			}
 		}()
-		done <- p.hc.Health(pCtx)
+		if err := p.hc.Health(pCtx); err != nil {
+			r.logger.ErrorContext(parent, "health probe failed", "component", p.name, "error", err)
+			done <- false
+			return
+		}
+		done <- true
 	}()
 
 	select {
-	case err := <-done:
-		if err != nil {
-			if !errors.Is(err, errProbePanic) {
-				r.logger.ErrorContext(parent, "health probe failed", "component", p.name, "error", err)
-			}
-			return false
-		}
-		return true
+	case ok := <-done:
+		return ok
 	case <-pCtx.Done():
 		r.logger.WarnContext(parent, "health probe timed out; goroutine may leak if it ignores cancellation",
 			"component", p.name, "timeout", r.probeTimeout, "cause", pCtx.Err())

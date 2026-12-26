@@ -99,45 +99,23 @@ func NewError(kind ErrorKind, code, message string) *Error {
 	return &Error{kind: kind, code: code, message: message}
 }
 
-func (e *Error) clone() *Error {
+func (e *Error) update(fn func(*Error)) *Error {
 	if e == nil {
 		return nil
 	}
 	cp := *e
 	cp.violations = slices.Clone(e.violations)
+	if fn != nil {
+		fn(&cp)
+	}
 	return &cp
 }
 
-func (e *Error) WithHint(hint string) *Error {
-	if cp := e.clone(); cp != nil {
-		cp.hint = hint
-		return cp
-	}
-	return nil
-}
-
-func (e *Error) WithCause(err error) *Error {
-	if cp := e.clone(); cp != nil {
-		cp.cause = err
-		return cp
-	}
-	return nil
-}
-
-func (e *Error) WithCode(code string) *Error {
-	if cp := e.clone(); cp != nil {
-		cp.code = code
-		return cp
-	}
-	return nil
-}
-
+func (e *Error) WithHint(hint string) *Error { return e.update(func(c *Error) { c.hint = hint }) }
+func (e *Error) WithCause(err error) *Error  { return e.update(func(c *Error) { c.cause = err }) }
+func (e *Error) WithCode(code string) *Error { return e.update(func(c *Error) { c.code = code }) }
 func (e *Error) WithViolations(vs ...FieldViolation) *Error {
-	if cp := e.clone(); cp != nil {
-		cp.violations = slices.Clone(vs)
-		return cp
-	}
-	return nil
+	return e.update(func(c *Error) { c.violations = slices.Clone(vs) })
 }
 
 func (e *Error) Kind() ErrorKind          { return e.kind }
@@ -178,13 +156,13 @@ func (e *Error) Error() string {
 
 func sanitize(ce *Error) (*Error, int) {
 	if ce.hasOverride {
-		return ce.clone(), ce.status
+		return ce.update(nil), ce.status
 	}
 	meta := lookupKindMeta(ce.kind)
 	if !meta.public {
 		return &Error{kind: ce.kind, code: meta.defaultCode, message: internalErrorMessage, cause: ce}, meta.httpStatus
 	}
-	cp := ce.clone()
+	cp := ce.update(nil)
 	if cp.code == "" {
 		cp.code = meta.defaultCode
 	}
@@ -198,7 +176,7 @@ func ResolveError(err error, mapper ErrorMapper) (*Error, int) {
 		return nil, 0
 	}
 	var ce *Error
-	if errors.As(err, &ce) {
+	if errors.As(err, &ce) && ce != nil {
 		return sanitize(ce)
 	}
 	if mapper != nil {

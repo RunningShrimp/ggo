@@ -7,11 +7,13 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/spi"
 )
 
@@ -20,10 +22,20 @@ const defaultShutdownTimeout = 30 * time.Second
 // Option configures a Host.
 type Option func(*Host) error
 
+func hostOpt(ok bool, msg string, fn func(*Host)) Option {
+	return func(h *Host) error {
+		if !ok {
+			return errors.New(msg)
+		}
+		fn(h)
+		return nil
+	}
+}
+
 func WithComponents(cs ...Component) Option {
 	return func(h *Host) error {
 		for _, c := range cs {
-			if isNilValue(c) || c.Name() == "" {
+			if contract.IsNil(c) || c.Name() == "" {
 				return errors.New("host: component must be non-nil with a non-empty name")
 			}
 			h.components = append(h.components, c)
@@ -35,7 +47,7 @@ func WithComponents(cs ...Component) Option {
 func WithTransports(ts ...Transport) Option {
 	return func(h *Host) error {
 		for _, t := range ts {
-			if isNilValue(t) || t.Name() == "" {
+			if contract.IsNil(t) || t.Name() == "" {
 				return errors.New("host: transport must be non-nil with a non-empty name")
 			}
 			if t.Role() == RoleUnknown {
@@ -48,73 +60,25 @@ func WithTransports(ts ...Transport) Option {
 }
 
 func WithConfigSource(src spi.ConfigSource) Option {
-	return func(h *Host) error {
-		if isNilValue(src) {
-			return errors.New("host: config source must not be nil")
-		}
-		h.configSource = src
-		return nil
-	}
+	return hostOpt(!contract.IsNil(src), "host: config source must not be nil", func(h *Host) { h.configSource = src })
 }
-
 func WithRegistry(reg spi.Registry, inst spi.ServiceInstance) Option {
-	return func(h *Host) error {
-		if isNilValue(reg) {
-			return errors.New("host: registry must not be nil")
-		}
-		h.registry, h.instance = reg, inst
-		return nil
-	}
+	return hostOpt(!contract.IsNil(reg), "host: registry must not be nil", func(h *Host) { h.registry, h.instance = reg, inst })
 }
-
 func WithShutdownTimeout(d time.Duration) Option {
-	return func(h *Host) error {
-		if d <= 0 {
-			return errors.New("host: shutdown timeout must be positive")
-		}
-		h.shutdownTimeout = d
-		return nil
-	}
+	return hostOpt(d > 0, "host: shutdown timeout must be positive", func(h *Host) { h.shutdownTimeout = d })
 }
-
 func WithDrainDelay(d time.Duration) Option {
-	return func(h *Host) error {
-		if d < 0 {
-			return errors.New("host: drain delay must not be negative")
-		}
-		h.drainDelay = d
-		return nil
-	}
+	return hostOpt(d >= 0, "host: drain delay must not be negative", func(h *Host) { h.drainDelay = d })
 }
-
 func WithLogger(l *slog.Logger) Option {
-	return func(h *Host) error {
-		if l == nil {
-			return errors.New("host: logger must not be nil")
-		}
-		h.logger = l
-		return nil
-	}
+	return hostOpt(l != nil, "host: logger must not be nil", func(h *Host) { h.logger = l })
 }
-
 func WithHealthRunner(hr *HealthRunner) Option {
-	return func(h *Host) error {
-		if hr == nil {
-			return errors.New("host: health runner must not be nil")
-		}
-		h.health = hr
-		return nil
-	}
+	return hostOpt(hr != nil, "host: health runner must not be nil", func(h *Host) { h.health = hr })
 }
-
 func WithSignalChannel(ch <-chan os.Signal) Option {
-	return func(h *Host) error {
-		if ch == nil {
-			return errors.New("host: signal channel must not be nil")
-		}
-		h.sigCh = ch
-		return nil
-	}
+	return hostOpt(ch != nil, "host: signal channel must not be nil", func(h *Host) { h.sigCh = ch })
 }
 
 // Host orchestrates the 6-phase lifecycle with decoupled compCtx and a single shutdown deadline.
@@ -143,19 +107,27 @@ func New(opts ...Option) (*Host, error) {
 		}
 	}
 	seen := make(map[string]struct{}, len(h.components)+len(h.transports))
-	all := make([]Component, 0, len(h.components)+len(h.transports))
-	all = append(all, h.components...)
-	for _, t := range h.transports {
-		all = append(all, t)
-	}
-	for _, c := range all {
-		if _, dup := seen[c.Name()]; dup {
-			return nil, fmt.Errorf("host: duplicate name %q", c.Name())
+	checkDup := func(name string) error {
+		if _, dup := seen[name]; dup {
+			return fmt.Errorf("host: duplicate name %q", name)
 		}
-		seen[c.Name()] = struct{}{}
+		seen[name] = struct{}{}
+		return nil
+	}
+	hrOpts := []HealthOption{WithHealthLogger(h.logger), WithHealthComponents(h.components...)}
+	for _, c := range h.components {
+		if err := checkDup(c.Name()); err != nil {
+			return nil, err
+		}
+	}
+	for _, t := range h.transports {
+		if err := checkDup(t.Name()); err != nil {
+			return nil, err
+		}
+		hrOpts = append(hrOpts, WithHealthComponents(t))
 	}
 	if h.health == nil {
-		hr, err := NewHealthRunner(WithHealthComponents(all...), WithHealthLogger(h.logger))
+		hr, err := NewHealthRunner(hrOpts...)
 		if err != nil {
 			return nil, err
 		}
@@ -202,14 +174,20 @@ func (h *Host) Run(ctx context.Context) error {
 
 	// Phase 3: Bind all Transports, then launch Serve goroutines.
 	bound := make([]Transport, 0, len(h.transports))
-	addrs := make([]EndpointAddr, 0, len(h.transports))
+	inst := h.instance
 	for _, t := range h.transports {
 		addr, err := t.Bind(compCtx)
 		if err != nil {
 			return h.failStart(ctx, fmt.Errorf("host: bind %s: %w", t.Name(), err), bound, started, nil, cancelComp)
 		}
 		bound = append(bound, t)
-		addrs = append(addrs, addr)
+		if len(h.instance.Endpoints) == 0 && t.Role() == RoleEntry && addr.Addr != "" {
+			if addr.Protocol != "" {
+				inst.Endpoints = append(inst.Endpoints, addr.Protocol+"://"+addr.Addr)
+			} else {
+				inst.Endpoints = append(inst.Endpoints, addr.Addr)
+			}
+		}
 	}
 
 	serveErrCh := make(chan error, len(h.transports))
@@ -218,6 +196,13 @@ func (h *Host) Run(ctx context.Context) error {
 		serveWG.Add(1)
 		go func(tr Transport) {
 			defer serveWG.Done()
+			defer func() {
+				if rec := recover(); rec != nil {
+					h.logger.ErrorContext(compCtx, "transport serve panic",
+						"transport", tr.Name(), "panic", rec, "stack", string(debug.Stack()))
+					serveErrCh <- fmt.Errorf("host: serve %s panicked", tr.Name())
+				}
+			}()
 			if err := tr.Serve(compCtx); err != nil && !errors.Is(err, context.Canceled) {
 				serveErrCh <- fmt.Errorf("host: serve %s: %w", tr.Name(), err)
 			}
@@ -231,7 +216,6 @@ func (h *Host) Run(ctx context.Context) error {
 	h.ready.Store(true)
 
 	var registered bool
-	inst := h.fillEndpoints(addrs)
 	if h.registry != nil {
 		if err := h.registry.Register(compCtx, inst); err != nil {
 			h.ready.Store(false)
@@ -271,18 +255,18 @@ func (h *Host) Run(ctx context.Context) error {
 			timer.Stop()
 		}
 	}
-
-	// Drain RoleEntry while compCtx stays alive, then RoleWorker and RoleAdmin.
 	for _, role := range [3]TransportRole{RoleEntry, RoleWorker, RoleAdmin} {
-		errs = append(errs, drainByRole(drainCtx, h.transports, role)...)
+		for i := len(h.transports) - 1; i >= 0; i-- {
+			if t := h.transports[i]; t.Role() == role {
+				if err := t.Drain(drainCtx); err != nil {
+					errs = append(errs, fmt.Errorf("host: drain %s: %w", t.Name(), err))
+				}
+			}
+		}
 	}
 
 	// Phase 6: cancel compCtx -> reverse OnStop -> wait Serve goroutines.
-	cancelComp()
-	errs = append(errs, stopReverse(drainCtx, started)...)
-	if err := waitServe(drainCtx, &serveWG); err != nil {
-		errs = append(errs, err)
-	}
+	errs = append(errs, stopAndWait(drainCtx, started, &serveWG, cancelComp)...)
 	for {
 		select {
 		case err := <-serveErrCh:
@@ -291,24 +275,6 @@ func (h *Host) Run(ctx context.Context) error {
 			return errors.Join(errs...)
 		}
 	}
-}
-
-func (h *Host) fillEndpoints(addrs []EndpointAddr) spi.ServiceInstance {
-	inst := h.instance
-	if len(inst.Endpoints) > 0 {
-		return inst
-	}
-	for i, t := range h.transports {
-		if t.Role() != RoleEntry {
-			continue
-		}
-		if addrs[i].Protocol != "" {
-			inst.Endpoints = append(inst.Endpoints, addrs[i].Protocol+"://"+addrs[i].Addr)
-		} else if addrs[i].Addr != "" {
-			inst.Endpoints = append(inst.Endpoints, addrs[i].Addr)
-		}
-	}
-	return inst
 }
 
 func (h *Host) failStart(ctx context.Context, cause error, bound []Transport, started []Stopper, serveWG *sync.WaitGroup, cancelComp context.CancelFunc) error {
@@ -320,45 +286,26 @@ func (h *Host) failStart(ctx context.Context, cause error, bound []Transport, st
 			errs = append(errs, fmt.Errorf("host: rollback drain %s: %w", bound[i].Name(), err))
 		}
 	}
-	cancelComp()
-	errs = append(errs, stopReverse(rbCtx, started)...)
-	if serveWG != nil {
-		if err := waitServe(rbCtx, serveWG); err != nil {
-			errs = append(errs, err)
-		}
-	}
+	errs = append(errs, stopAndWait(rbCtx, started, serveWG, cancelComp)...)
 	return errors.Join(errs...)
 }
 
-func drainByRole(ctx context.Context, ts []Transport, role TransportRole) []error {
-	var errs []error
-	for i := len(ts) - 1; i >= 0; i-- {
-		if ts[i].Role() == role {
-			if err := ts[i].Drain(ctx); err != nil {
-				errs = append(errs, fmt.Errorf("host: drain %s: %w", ts[i].Name(), err))
-			}
-		}
-	}
-	return errs
-}
-
-func stopReverse(ctx context.Context, started []Stopper) []error {
+func stopAndWait(ctx context.Context, started []Stopper, serveWG *sync.WaitGroup, cancelComp context.CancelFunc) []error {
+	cancelComp()
 	var errs []error
 	for i := len(started) - 1; i >= 0; i-- {
 		if err := started[i].OnStop(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("host: stop component: %w", err))
 		}
 	}
-	return errs
-}
-
-func waitServe(ctx context.Context, wg *sync.WaitGroup) error {
-	done := make(chan struct{})
-	go func() { wg.Wait(); close(done) }()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("host: wait serve: %w", ctx.Err())
+	if serveWG != nil {
+		done := make(chan struct{})
+		go func() { serveWG.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			errs = append(errs, fmt.Errorf("host: wait serve: %w", ctx.Err()))
+		}
 	}
+	return errs
 }

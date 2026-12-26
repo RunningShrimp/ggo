@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 )
 
 // AuthPolicy declares endpoint authentication policy; 0 (PolicyUnset) fails closed.
@@ -17,19 +18,6 @@ const (
 	PolicyRequireAuth
 	PolicyRequirePerm
 )
-
-func (p AuthPolicy) String() string {
-	switch p {
-	case PolicyPublic:
-		return "public"
-	case PolicyRequireAuth:
-		return "auth"
-	case PolicyRequirePerm:
-		return "perm"
-	default:
-		return "unset"
-	}
-}
 
 // AuthVerifier validates an HTTP request and returns the authenticated Principal.
 type AuthVerifier interface {
@@ -46,8 +34,8 @@ type AuthScheme struct {
 	Description string
 }
 
-// IsNilVerifier reports whether v is nil or holds a typed nil value.
-func IsNilVerifier(v AuthVerifier) bool {
+// IsNil reports whether v is nil or an interface holding a typed nil value.
+func IsNil(v any) bool {
 	if v == nil {
 		return true
 	}
@@ -61,22 +49,14 @@ func IsNilVerifier(v AuthVerifier) bool {
 }
 
 func validSchemeName(name string) bool {
-	if name == "" {
-		return false
-	}
-	for i := range len(name) {
-		c := name[i]
-		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-		if !ok && c != '.' && c != '_' && c != '-' {
-			return false
-		}
-	}
-	return true
+	return name != "" && strings.IndexFunc(name, func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-')
+	}) == -1
 }
 
 // ValidateAuthScheme verifies s is well-formed and v is neither nil nor typed-nil.
 func ValidateAuthScheme(s AuthScheme, v AuthVerifier) error {
-	if IsNilVerifier(v) {
+	if IsNil(v) {
 		return errors.New("contract: auth verifier must not be nil")
 	}
 	if !validSchemeName(s.Name) {
