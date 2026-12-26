@@ -154,10 +154,10 @@ func contextWithRequestID(ctx context.Context, id string) context.Context {
 }
 
 // ContextWithPrincipal 将已认证主体写入请求上下文。
-// 若上下文已挂载 requestState（由 RequestIDMiddleware 注入），原地写入以避免额外分配；
-// 否则退回 context.WithValue。
+// 若上下文已挂载 requestState 且尚未写入主体（dispatch 单次写入快路径），原地写入以避免额外分配；
+// 若已有主体（子上下文覆盖），返回新 context.WithValue 避免修改父上下文或引发数据竞态。
 func ContextWithPrincipal(ctx context.Context, p Principal) context.Context {
-	if st, ok := ctx.Value(ctxKeyRequestState{}).(*requestState); ok && st != nil {
+	if st, ok := ctx.Value(ctxKeyRequestState{}).(*requestState); ok && st != nil && !st.hasPrincipal {
 		st.principal = p
 		st.hasPrincipal = true
 		return ctx
@@ -166,15 +166,16 @@ func ContextWithPrincipal(ctx context.Context, p Principal) context.Context {
 }
 
 // PrincipalFromContext 从上下文读取已认证主体；未认证时第二返回值为 false。
+// 优先读取 ctxKeyPrincipal{}，使子上下文覆盖生效而不修改父上下文的 requestState。
 func PrincipalFromContext(ctx context.Context) (Principal, bool) {
 	if ctx == nil {
 		return Principal{}, false
 	}
-	if st, ok := ctx.Value(ctxKeyRequestState{}).(*requestState); ok && st != nil && st.hasPrincipal {
-		return st.principal, true
-	}
 	if p, ok := ctx.Value(ctxKeyPrincipal{}).(Principal); ok {
 		return p, true
+	}
+	if st, ok := ctx.Value(ctxKeyRequestState{}).(*requestState); ok && st != nil && st.hasPrincipal {
+		return st.principal, true
 	}
 	return Principal{}, false
 }

@@ -502,7 +502,7 @@ func (a *App) dispatch(e *endpoint) http.Handler {
 			// 同时让 Raw 处理器与外层全局中间件均可通过 PrincipalFromContext 读取。
 			c.principal = p
 			c.hasPrincipal = true
-			if st, ok := r.Context().Value(ctxKeyRequestState{}).(*requestState); ok && st != nil {
+			if st, ok := r.Context().Value(ctxKeyRequestState{}).(*requestState); ok && st != nil && !st.hasPrincipal {
 				st.principal = p
 				st.hasPrincipal = true
 			} else {

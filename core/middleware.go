@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -129,8 +130,19 @@ type statusWriter struct {
 	committed bool
 }
 
-// Unwrap 暴露底层 ResponseWriter，使 http.ResponseController 能穿透执行 Flush/Hijack 等。
+// Unwrap 暴露底层 ResponseWriter，使 http.ResponseController 能穿透执行 Hijack 等。
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// FlushError 委托底层 ResponseWriter 执行 Flush，并在未提交时标记 200 已提交，
+// 防止 Raw 流式端点 Flush 后 panic 被 RecoverMiddleware 覆盖写 500 JSON。
+func (w *statusWriter) FlushError() error {
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	if !errors.Is(err, http.ErrNotSupported) && !w.committed {
+		w.status = http.StatusOK
+		w.committed = true
+	}
+	return err
+}
 
 // Committed 报告最终响应头是否已写出（1xx 临时响应头不锁定）。
 func (w *statusWriter) Committed() bool { return w.committed }

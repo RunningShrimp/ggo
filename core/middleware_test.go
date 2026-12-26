@@ -135,3 +135,72 @@ func TestCanceledRequestLogsAtInfo(t *testing.T) {
 		t.Fatalf("499 log level = %v, want INFO", entry["level"])
 	}
 }
+
+type nonFlushWriter struct {
+	header http.Header
+	code   int
+}
+
+func (w *nonFlushWriter) Header() http.Header         { return w.header }
+func (w *nonFlushWriter) Write(b []byte) (int, error) { return len(b), nil }
+func (w *nonFlushWriter) WriteHeader(code int)        { w.code = code }
+
+func TestRawFlushThenPanicDoesNotCorruptResponse(t *testing.T) {
+	var logBuf bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&logBuf, nil))
+
+	a, err := NewApp(WithLogger(log), WithModules(fnModule{"stream", func(r *Router) {
+		Raw(r, http.MethodGet, "/flush-panic", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if ferr := http.NewResponseController(w).Flush(); ferr != nil {
+				t.Errorf("Flush() error: %v", ferr)
+			}
+			panic("after-flush")
+		}), Public())
+	}}))
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+
+	rec := doReq(t, a.Handler(), http.MethodGet, "/flush-panic", nil, nil)
+	if !rec.Flushed {
+		t.Fatal("expected underlying ResponseRecorder to be flushed")
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("RecoverMiddleware corrupted flushed response with body %q", rec.Body.String())
+	}
+
+	var foundAccess, foundPanic bool
+	for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("bad log line %q: %v", line, err)
+		}
+		switch entry["msg"] {
+		case "request":
+			foundAccess = true
+			if status, _ := entry["status"].(float64); int(status) != http.StatusOK {
+				t.Errorf("access log status = %v, want 200", entry["status"])
+			}
+		case "panic recovered":
+			foundPanic = true
+		}
+	}
+	if !foundAccess || !foundPanic {
+		t.Fatalf("expected both access and panic logs, got: %s", logBuf.String())
+	}
+
+	// Unsupported Flush must not mark statusWriter as committed.
+	sw := &statusWriter{ResponseWriter: &nonFlushWriter{header: make(http.Header)}, status: http.StatusOK}
+	if ferr := http.NewResponseController(sw).Flush(); !errors.Is(ferr, http.ErrNotSupported) {
+		t.Fatalf("expected ErrNotSupported, got %v", ferr)
+	}
+	if sw.Committed() {
+		t.Fatal("unsupported Flush must not lock committed=true")
+	}
+}

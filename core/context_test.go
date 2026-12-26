@@ -2,9 +2,11 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -129,5 +131,34 @@ func TestTraceparentEndToEnd(t *testing.T) {
 		map[string]string{"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"})
 	if gotTrace != "4bf92f3577b34da6a3ce929d0e0e4736" {
 		t.Fatalf("trace id = %q", gotTrace)
+	}
+}
+
+func TestContextWithPrincipalOverrideDoesNotMutateParent(t *testing.T) {
+	base := contextWithRequestID(context.Background(), "req_override")
+	parent := ContextWithPrincipal(base, Principal{Subject: "alice"})
+
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			wantChild := fmt.Sprintf("child-%d", n)
+			child := ContextWithPrincipal(parent, Principal{Subject: wantChild})
+			if p, ok := PrincipalFromContext(child); !ok || p.Subject != wantChild {
+				t.Errorf("child principal = (%+v, %v), want %q", p, ok, wantChild)
+			}
+			if p, ok := PrincipalFromContext(parent); !ok || p.Subject != "alice" {
+				t.Errorf("parent principal mutated = (%+v, %v), want alice", p, ok)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	if p, ok := PrincipalFromContext(parent); !ok || p.Subject != "alice" {
+		t.Fatalf("parent principal after overrides = (%+v, %v), want alice", p, ok)
+	}
+	if id := requestIDFromContext(ContextWithPrincipal(parent, Principal{Subject: "bob"})); id != "req_override" {
+		t.Fatalf("request id lost on override: %q", id)
 	}
 }
