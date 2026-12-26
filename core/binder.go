@@ -174,7 +174,10 @@ func walkFields(t reflect.Type, pattern string, pathParams map[string]bool, step
 			}
 			fb.assign, fb.multi = assign, multi
 		}
-		rules := parseValidateRules(f.Tag.Get("validate"))
+		rules, err := parseValidateRules(f.Tag.Get("validate"))
+		if err != nil {
+			return fmt.Errorf("field %s.%s: %w", t, f.Name, err)
+		}
 		fb.required = rules.required
 		if rules.required && src != srcJSON {
 			// path/query/header/default：bind 阶段同时裁决「缺失」与「解析后为零值」。

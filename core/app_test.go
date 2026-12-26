@@ -686,3 +686,90 @@ func TestParameterInGroupPrefix(t *testing.T) {
 		t.Fatal(rec.Body.String())
 	}
 }
+
+func TestRawFlushAndPrincipal(t *testing.T) {
+	verifier := &fakeVerifier{princ: Principal{Subject: "alice", Perms: map[string]struct{}{"stream:read": {}}}}
+	var outerPrincipal Principal
+	var outerHas bool
+	outerMW := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r)
+			outerPrincipal, outerHas = PrincipalFromContext(r.Context())
+		})
+	}
+	a, err := NewApp(
+		WithLogger(testLogger()),
+		WithAuthVerifier(verifier),
+		WithMiddleware(outerMW),
+		WithModules(fnModule{"raw", func(r *Router) {
+			Raw(r, http.MethodGet, "/stream", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				p, ok := PrincipalFromContext(req.Context())
+				if !ok || p.Subject != "alice" {
+					http.Error(w, "missing principal", http.StatusInternalServerError)
+					return
+				}
+				rc := http.NewResponseController(w)
+				if ferr := rc.Flush(); ferr != nil {
+					http.Error(w, "flush failed: "+ferr.Error(), http.StatusInternalServerError)
+					return
+				}
+				_, _ = w.Write([]byte("ok:" + p.Subject))
+			}), RequireAuth())
+		}}),
+	)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	rec := doReq(t, a.Handler(), http.MethodGet, "/stream", nil, nil)
+	if rec.Code != http.StatusOK || rec.Body.String() != "ok:alice" {
+		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if !rec.Flushed {
+		t.Fatal("expected ResponseController.Flush() to flush underlying recorder")
+	}
+	if !outerHas || outerPrincipal.Subject != "alice" {
+		t.Fatalf("outer middleware principal = (%+v, %v), want alice", outerPrincipal, outerHas)
+	}
+
+	// Standalone ContextWithPrincipal / PrincipalFromContext fallback (no requestState).
+	ctx := ContextWithPrincipal(context.Background(), Principal{Subject: "bob"})
+	if p, ok := PrincipalFromContext(ctx); !ok || p.Subject != "bob" {
+		t.Fatalf("standalone PrincipalFromContext = (%+v, %v), want bob", p, ok)
+	}
+	if _, ok := PrincipalFromContext(nil); ok {
+		t.Fatal("expected false for nil context")
+	}
+}
+
+func TestErrorImmutabilityAndResolvePrecedence(t *testing.T) {
+	sentinel := NewError(KindNotFound, "ITEM_MISSING", "item missing")
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			hint := fmt.Sprintf("hint-%d", n)
+			got := sentinel.WithHint(hint)
+			if got.Hint != hint {
+				t.Errorf("got hint %q want %q", got.Hint, hint)
+			}
+			_ = sentinel.WithCause(fmt.Errorf("cause-%d", n))
+			_ = sentinel.WithViolations(FieldViolation{Field: "f", Rule: "r", Message: hint})
+		}(i)
+	}
+	wg.Wait()
+	if sentinel.Hint != "" || sentinel.Cause != nil || len(sentinel.Fields) != 0 {
+		t.Fatalf("sentinel was mutated: %+v", sentinel)
+	}
+
+	bizTimeout := NewError(KindConflict, "UPSTREAM_LOCK_TIMEOUT", "lock timed out").WithCause(context.DeadlineExceeded)
+	ge, status := resolveError(bizTimeout, nil)
+	if status != http.StatusConflict || ge.Code != "UPSTREAM_LOCK_TIMEOUT" {
+		t.Fatalf("business *Error wrapping DeadlineExceeded overwritten: status=%d ge=%+v", status, ge)
+	}
+	bizCancel := NewError(KindInvalidArgument, "ABORTED_BY_RULE", "rule aborted").WithCause(context.Canceled)
+	ge, status = resolveError(bizCancel, nil)
+	if status != http.StatusBadRequest || ge.Code != "ABORTED_BY_RULE" {
+		t.Fatalf("business *Error wrapping Canceled overwritten: status=%d ge=%+v", status, ge)
+	}
+}

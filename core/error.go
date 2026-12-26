@@ -140,22 +140,32 @@ func NewError(kind ErrorKind, code, message string) *Error {
 	return &Error{Kind: kind, Code: code, Message: message}
 }
 
-// WithHint 附加面向调用方的修复指引（链式）。
+func (e *Error) clone() *Error {
+	cp := *e
+	return &cp
+}
+
+// WithHint 附加面向调用方的修复指引（返回浅拷贝，不修改原实例）。
 func (e *Error) WithHint(hint string) *Error {
-	e.Hint = hint
-	return e
+	cp := e.clone()
+	cp.Hint = hint
+	return cp
 }
 
-// WithCause 附加内部根因（链式）。根因只进内部日志，不进外部响应。
+// WithCause 附加内部根因（返回浅拷贝，不修改原实例）。根因只进内部日志，不进外部响应。
 func (e *Error) WithCause(err error) *Error {
-	e.Cause = err
-	return e
+	cp := e.clone()
+	cp.Cause = err
+	return cp
 }
 
-// WithViolations 附加字段级校验失败明细（链式）。
+// WithViolations 附加字段级校验失败明细（返回浅拷贝及独立切片，不修改原实例）。
 func (e *Error) WithViolations(vs ...FieldViolation) *Error {
-	e.Fields = append(e.Fields, vs...)
-	return e
+	cp := e.clone()
+	cp.Fields = make([]FieldViolation, len(e.Fields)+len(vs))
+	copy(cp.Fields, e.Fields)
+	copy(cp.Fields[len(e.Fields):], vs)
+	return cp
 }
 
 // Error 实现 error 接口；消息只含安全字段。
@@ -201,7 +211,7 @@ func AsError(err error) (*Error, bool) {
 }
 
 // resolveError 将任意 error 归一化为 (*Error, HTTP status)。
-// 顺序遵循 docs/design/01 §7：context 取消/超时 → *Error → 自定义映射 → 兜底 Internal。
+// 顺序：MaxBytesError → *Error（保留业务语义）→ context 取消/超时 → 自定义映射 → 兜底 Internal。
 func resolveError(err error, mapper ErrorMapper) (*Error, int) {
 	if err == nil {
 		return NewError(KindInternal, "", "internal server error"), http.StatusInternalServerError
@@ -211,15 +221,15 @@ func resolveError(err error, mapper ErrorMapper) (*Error, int) {
 		return NewError(KindInvalidArgument, "PAYLOAD_TOO_LARGE",
 			"request body exceeds the configured size limit"), http.StatusRequestEntityTooLarge
 	}
+	var ge *Error
+	if errors.As(err, &ge) && ge != nil {
+		return ge, ge.Kind.HTTPStatus()
+	}
 	if errors.Is(err, context.Canceled) {
 		return NewError(KindUnavailable, "REQUEST_CANCELED", "request canceled by client"), 499
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return NewError(KindUnavailable, "DEADLINE_EXCEEDED", "request deadline exceeded"), http.StatusGatewayTimeout
-	}
-	var ge *Error
-	if errors.As(err, &ge) && ge != nil {
-		return ge, ge.Kind.HTTPStatus()
 	}
 	if mapper != nil {
 		if mapped := mapper(err); mapped != nil {

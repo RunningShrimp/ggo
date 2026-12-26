@@ -40,11 +40,7 @@ func MaxBodyMiddleware(limit int64) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Body != nil && limit > 0 {
-				// 已知长度且不超限的请求体跳过包装：server 按声明长度截断读取，
-				// 超限不可能发生；未知长度（chunked）或声明超限才需要运行期强制。
-				if r.ContentLength < 0 || r.ContentLength > limit {
-					r.Body = http.MaxBytesReader(w, r.Body, limit)
-				}
+				r.Body = http.MaxBytesReader(w, r.Body, limit)
 			}
 			next.ServeHTTP(w, r)
 		})
@@ -67,12 +63,30 @@ func RecoverMiddleware(log *slog.Logger) Middleware {
 						"panic", fmt.Sprintf("%v", rec),
 						"stack", string(debug.Stack()),
 					)
+					if isCommitted(w) {
+						return
+					}
 					writeError(w, r, NewError(KindInternal, "", "internal server error"),
 						http.StatusInternalServerError, reqID, traceIDFromRequest(r), false, log)
 				}
 			}()
 			next.ServeHTTP(w, r)
 		})
+	}
+}
+
+// isCommitted 检查响应头是否已提交（沿 Unwrap 链兼容外层包装器）。
+func isCommitted(w http.ResponseWriter) bool {
+	type committer interface{ Committed() bool }
+	for {
+		if c, ok := w.(committer); ok {
+			return c.Committed()
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return false
+		}
+		w = u.Unwrap()
 	}
 }
 
@@ -90,17 +104,19 @@ func AccessLogMiddleware(log *slog.Logger) Middleware {
 			sw.status = http.StatusOK
 			sw.written = 0
 			sw.committed = false
+			defer func() {
+				log.LogAttrs(r.Context(), slog.LevelInfo, "request",
+					slog.String("request_id", requestIDFromContext(r.Context())),
+					slog.String("method", r.Method),
+					slog.String("path", r.URL.Path),
+					slog.Int("status", sw.status),
+					slog.Int("bytes", sw.written),
+					slog.Int64("duration_ms", time.Since(start).Milliseconds()),
+				)
+				sw.ResponseWriter = nil
+				statusWriterPool.Put(sw)
+			}()
 			next.ServeHTTP(sw, r)
-			log.LogAttrs(r.Context(), slog.LevelInfo, "request",
-				slog.String("request_id", requestIDFromContext(r.Context())),
-				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
-				slog.Int("status", sw.status),
-				slog.Int("bytes", sw.written),
-				slog.Int64("duration_ms", time.Since(start).Milliseconds()),
-			)
-			sw.ResponseWriter = nil
-			statusWriterPool.Put(sw)
 		})
 	}
 }
@@ -113,7 +129,17 @@ type statusWriter struct {
 	committed bool
 }
 
+// Unwrap 暴露底层 ResponseWriter，使 http.ResponseController 能穿透执行 Flush/Hijack 等。
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// Committed 报告最终响应头是否已写出（1xx 临时响应头不锁定）。
+func (w *statusWriter) Committed() bool { return w.committed }
+
 func (w *statusWriter) WriteHeader(code int) {
+	if code >= 100 && code < 200 {
+		w.ResponseWriter.WriteHeader(code)
+		return
+	}
 	if !w.committed {
 		w.status = code
 		w.committed = true
@@ -183,8 +209,12 @@ func writeError(w http.ResponseWriter, r *http.Request, ge *Error, status int, r
 		"request_id", reqID, "method", r.Method, "path", r.URL.Path,
 		"status", status, "code", ge.Code, "error", ge.Error(),
 	}
-	if status >= 500 || ge.Kind.logLevel() >= slog.LevelError {
+	level := ge.Kind.logLevel()
+	if status == 499 {
+		level = slog.LevelInfo
+	}
+	if status >= 500 || level >= slog.LevelError {
 		attrs = append(attrs, "cause_chain", fmt.Sprintf("%+v", ge.Cause))
 	}
-	log.Log(r.Context(), ge.Kind.logLevel(), "request error", attrs...)
+	log.Log(r.Context(), level, "request error", attrs...)
 }

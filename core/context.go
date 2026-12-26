@@ -36,7 +36,15 @@ type AuthVerifier interface {
 
 // 私有 Context Key 规范（docs/design/01 §6.2）：未导出空结构体类型杜绝字符串 Key 冲突，
 // 仅用于跨边界请求元数据（RequestID、Principal），严禁传递业务函数参数。
-type ctxKeyRequestID struct{}
+// requestState 将 RequestID 与 Principal 聚合为单个指针槽位，避免额外的 WithValue 分配。
+type ctxKeyRequestState struct{}
+type ctxKeyPrincipal struct{}
+
+type requestState struct {
+	requestID    string
+	principal    Principal
+	hasPrincipal bool
+}
 
 // Context 是 gGo 的请求上下文：封装标准库请求能力与身份/追踪快捷入口，
 // 由 sync.Pool 复用并在请求结束时清空引用防止内存泄漏与脏读。
@@ -135,14 +143,40 @@ func requestIDFromContext(ctx context.Context) string {
 	if ctx == nil {
 		return ""
 	}
-	if v, ok := ctx.Value(ctxKeyRequestID{}).(string); ok {
-		return v
+	if st, ok := ctx.Value(ctxKeyRequestState{}).(*requestState); ok && st != nil {
+		return st.requestID
 	}
 	return ""
 }
 
 func contextWithRequestID(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, ctxKeyRequestID{}, id)
+	return context.WithValue(ctx, ctxKeyRequestState{}, &requestState{requestID: id})
+}
+
+// ContextWithPrincipal 将已认证主体写入请求上下文。
+// 若上下文已挂载 requestState（由 RequestIDMiddleware 注入），原地写入以避免额外分配；
+// 否则退回 context.WithValue。
+func ContextWithPrincipal(ctx context.Context, p Principal) context.Context {
+	if st, ok := ctx.Value(ctxKeyRequestState{}).(*requestState); ok && st != nil {
+		st.principal = p
+		st.hasPrincipal = true
+		return ctx
+	}
+	return context.WithValue(ctx, ctxKeyPrincipal{}, p)
+}
+
+// PrincipalFromContext 从上下文读取已认证主体；未认证时第二返回值为 false。
+func PrincipalFromContext(ctx context.Context) (Principal, bool) {
+	if ctx == nil {
+		return Principal{}, false
+	}
+	if st, ok := ctx.Value(ctxKeyRequestState{}).(*requestState); ok && st != nil && st.hasPrincipal {
+		return st.principal, true
+	}
+	if p, ok := ctx.Value(ctxKeyPrincipal{}).(Principal); ok {
+		return p, true
+	}
+	return Principal{}, false
 }
 
 // traceIDFromRequest 解析 W3C TraceContext 的 traceparent 头，提取 32 位十六进制 TraceID。

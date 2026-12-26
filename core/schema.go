@@ -47,7 +47,7 @@ func deriveSchema(t reflect.Type, seen map[reflect.Type]bool) map[string]any {
 			s := deriveSchema(f.Type, seen)
 			decorateSchema(f.Tag.Get("validate"), s)
 			props[name] = s
-			if parseValidateRules(f.Tag.Get("validate")).required {
+			if rules, err := parseValidateRules(f.Tag.Get("validate")); err == nil && rules.required {
 				required = append(required, name)
 			}
 		}
@@ -77,7 +77,10 @@ func deriveSchema(t reflect.Type, seen map[reflect.Type]bool) map[string]any {
 
 // decorateSchema 把 validate 规则映射为 JSON Schema 关键字。
 func decorateSchema(validateTag string, s map[string]any) {
-	rules := parseValidateRules(validateTag)
+	rules, err := parseValidateRules(validateTag)
+	if err != nil {
+		return
+	}
 	kind, _ := s["type"].(string)
 	switch kind {
 	case "string":

@@ -2,11 +2,13 @@ package core
 
 import (
 	"fmt"
+	"net/url"
 	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -21,12 +23,12 @@ type validateRules struct {
 	dive             bool
 }
 
-// parseValidateRules 解析 "required,min=1,max=10,oneof=a|b,uuid,dive"。
-// 未知规则在启动期报错（fail-fast，docs/design/01 §3.3）。
-func parseValidateRules(tag string) validateRules {
+// parseValidateRules 解析 "required,min=1,max=10,oneof=a|b,uuid,dive,omitempty"。
+// 未知或畸形规则在启动期报错（fail-fast，docs/design/01 §3.3）。
+func parseValidateRules(tag string) (validateRules, error) {
 	var r validateRules
 	if tag == "" {
-		return r
+		return r, nil
 	}
 	for _, part := range strings.Split(tag, ",") {
 		part = strings.TrimSpace(part)
@@ -35,12 +37,19 @@ func parseValidateRules(tag string) validateRules {
 		}
 		key, val, hasVal := strings.Cut(part, "=")
 		switch key {
+		case "omitempty":
+			if hasVal {
+				return r, fmt.Errorf("validate rule %q must not have a value", key)
+			}
 		case "required":
+			if hasVal {
+				return r, fmt.Errorf("validate rule %q must not have a value", key)
+			}
 			r.required = true
 		case "min", "max", "gt", "gte", "lt", "lte":
 			f, err := parseFloatRule(val, hasVal)
 			if err != nil {
-				continue // 编译期校验在 makeValidators 中再报错；此处容错解析
+				return r, fmt.Errorf("invalid %s rule %q: %w", key, part, err)
 			}
 			switch key {
 			case "min":
@@ -57,16 +66,25 @@ func parseValidateRules(tag string) validateRules {
 				r.lte = &f
 			}
 		case "oneof":
-			if hasVal {
-				r.oneOf = strings.Split(val, "|")
+			if !hasVal || val == "" {
+				return r, fmt.Errorf("validate rule %q requires at least one value", key)
 			}
+			r.oneOf = strings.Split(val, "|")
 		case "uuid", "email", "url", "datetime":
+			if hasVal {
+				return r, fmt.Errorf("validate rule %q must not have a value", key)
+			}
 			r.format = key
 		case "dive":
+			if hasVal {
+				return r, fmt.Errorf("validate rule %q must not have a value", key)
+			}
 			r.dive = true
+		default:
+			return r, fmt.Errorf("unknown validate rule %q", key)
 		}
 	}
-	return r
+	return r, nil
 }
 
 func parseFloatRule(v string, hasVal bool) (float64, error) {
@@ -201,6 +219,9 @@ func makeValidators(field string, ft reflect.Type, offset uintptr, rules validat
 		})
 	}
 	if rules.format != "" {
+		if !isString {
+			return nil, fmt.Errorf("format rule %q requires a string field (got %s)", rules.format, ft)
+		}
 		validator := formatValidator(rules.format)
 		if validator == nil {
 			return nil, fmt.Errorf("unknown format rule %q (want uuid, email, url or datetime)", rules.format)
@@ -242,17 +263,40 @@ func makeRequiredCheck(ft reflect.Type) func(unsafe.Pointer) bool {
 			v := reflect.NewAt(ft, p).Elem() // ggo:allow GGO009 — U-P507-2 登记的 Map required 唯一残余
 			return v.Len() > 0               // ggo:allow GGO009 — U-P507-2 登记的 Map required 唯一残余
 		}
-	case reflect.Ptr:
-		// 指针字段是单个指针字：非 nil 即非零。
+	case reflect.Ptr, reflect.Chan, reflect.Func, reflect.UnsafePointer:
+		// 指针/channel/func/unsafe.Pointer 字段均为单个指针字：非 nil 即非零。
 		return func(p unsafe.Pointer) bool { return *(*unsafe.Pointer)(p) != nil }
 	case reflect.Interface:
 		// interface 的第一个字是类型字：类型字非 nil 即接口本身非 nil
 		// （持有 typed-nil 指针的接口不是 nil interface，与 reflect.IsNil 语义一致）。
 		return func(p unsafe.Pointer) bool { return *(*unsafe.Pointer)(p) != nil }
+	case reflect.Array:
+		size := ft.Size()
+		if size == 0 {
+			return func(p unsafe.Pointer) bool { return false }
+		}
+		return func(p unsafe.Pointer) bool {
+			for _, b := range unsafe.Slice((*byte)(p), size) {
+				if b != 0 {
+					return true
+				}
+			}
+			return false
+		}
+	case reflect.Complex64:
+		return func(p unsafe.Pointer) bool { return *(*complex64)(p) != 0 }
+	case reflect.Complex128:
+		return func(p unsafe.Pointer) bool { return *(*complex128)(p) != 0 }
+	case reflect.Uintptr:
+		return func(p unsafe.Pointer) bool { return *(*uintptr)(p) != 0 }
 	case reflect.Struct:
 		return func(p unsafe.Pointer) bool { return true } // 嵌套 struct 无 required 语义
-	default: // 全部数值类型
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
 		return func(p unsafe.Pointer) bool { return numValue(p, kind) != 0 }
+	default:
+		return func(p unsafe.Pointer) bool { return false }
 	}
 }
 
@@ -265,8 +309,11 @@ func formatValidator(name string) func(string) bool {
 		return regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]{2,}$`).MatchString
 	case "url":
 		return func(s string) bool {
-			return len(s) > 3 && strings.HasPrefix(s, "http") && strings.Contains(s, "://") &&
-				!strings.ContainsAny(s, " \t\r\n")
+			u, err := url.ParseRequestURI(s)
+			if err != nil {
+				return false
+			}
+			return (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 		}
 	case "datetime":
 		return func(s string) bool {
@@ -311,8 +358,10 @@ func numValue(p unsafe.Pointer, kind reflect.Kind) float64 {
 		return float64(*(*uint64)(p))
 	case reflect.Float32:
 		return float64(*(*float32)(p))
-	default:
+	case reflect.Float64:
 		return *(*float64)(p)
+	default:
+		return 0
 	}
 }
 
@@ -322,7 +371,7 @@ func strLen(p unsafe.Pointer, isSlice bool) int {
 	if isSlice {
 		return len(*(*[]string)(p))
 	}
-	return len(*(*string)(p))
+	return utf8.RuneCountInString(*(*string)(p))
 }
 
 func lenUnit(isSlice bool) string {

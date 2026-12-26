@@ -293,10 +293,10 @@ func NewApp(opts ...Option) (*App, error) {
 	// 兜底 404：未命中任何模板的路径返回结构化 JSON（mux 挂载在所有具体模板之后）。
 	a.mux.Handle("/", a.notFoundHandler())
 	global := []Middleware{
-		RecoverMiddleware(a.logger),
 		RequestIDMiddleware(),
-		MaxBodyMiddleware(a.maxBodyBytes),
 		AccessLogMiddleware(a.logger),
+		RecoverMiddleware(a.logger),
+		MaxBodyMiddleware(a.maxBodyBytes),
 	}
 	a.handler = chainMiddleware(a.mux, append(global, a.userMws...))
 	return a, nil
@@ -498,10 +498,17 @@ func (a *App) dispatch(e *endpoint) http.Handler {
 					}
 				}
 			}
-			// 直接写 Context 字段：principal 仅供业务经 c.Principal() 读取，
-			// 免去 WithValue+WithContext 两次分配与二次 bindContext。
+			// 直接写 Context 字段与 requestState 槽位：免去 WithValue+WithContext 分配，
+			// 同时让 Raw 处理器与外层全局中间件均可通过 PrincipalFromContext 读取。
 			c.principal = p
 			c.hasPrincipal = true
+			if st, ok := r.Context().Value(ctxKeyRequestState{}).(*requestState); ok && st != nil {
+				st.principal = p
+				st.hasPrincipal = true
+			} else {
+				r = r.WithContext(ContextWithPrincipal(r.Context(), p))
+				c.ctx = r.Context()
+			}
 		default:
 			writeError(w, r, Forbiddenf("endpoint has no declared auth policy"),
 				http.StatusForbidden, c.requestID, c.traceID, false, a.logger)
