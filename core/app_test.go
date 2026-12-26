@@ -741,6 +741,76 @@ func TestRawFlushAndPrincipal(t *testing.T) {
 	}
 }
 
+func TestAuthGateOverridesPreAuthContextPrincipal(t *testing.T) {
+	verifier := &fakeVerifier{princ: Principal{Subject: "alice", Perms: map[string]struct{}{"read": {}}}}
+	var globalAfter Principal
+	var globalAfterOK bool
+	globalMW := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r)
+			globalAfter, globalAfterOK = PrincipalFromContext(r.Context())
+		})
+	}
+	preAuthMW := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := ContextWithPrincipal(r.Context(), Principal{Subject: "spoofed"})
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+
+	a, err := NewApp(
+		WithLogger(testLogger()),
+		WithAuthVerifier(verifier),
+		WithMiddleware(globalMW),
+		WithModules(fnModule{"auth", func(r *Router) {
+			g := r.Group("/g", preAuthMW)
+			Raw(g, http.MethodGet, "/raw", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				p, ok := PrincipalFromContext(req.Context())
+				if !ok || p.Subject != "alice" {
+					http.Error(w, fmt.Sprintf("got (%+v, %v)", p, ok), http.StatusInternalServerError)
+					return
+				}
+				_, _ = w.Write([]byte(p.Subject))
+			}), RequireAuth())
+			Get(g, "/typed", func(c *Context, _ *Empty) (*Empty, error) {
+				cp, ok := c.Principal()
+				if !ok || cp.Subject != "alice" {
+					return nil, Invalidf("c.Principal = (%+v, %v)", cp, ok)
+				}
+				cc, ok := PrincipalFromContext(c.Context())
+				if !ok || cc.Subject != "alice" {
+					return nil, Invalidf("c.Context principal = (%+v, %v)", cc, ok)
+				}
+				cr, ok := PrincipalFromContext(c.Request().Context())
+				if !ok || cr.Subject != "alice" {
+					return nil, Invalidf("c.Request().Context principal = (%+v, %v)", cr, ok)
+				}
+				return nil, nil
+			}, RequireAuth())
+		}}),
+	)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+
+	rec := doReq(t, a.Handler(), http.MethodGet, "/g/raw", nil, nil)
+	if rec.Code != http.StatusOK || rec.Body.String() != "alice" {
+		t.Fatalf("raw status=%d body=%q, want 200 alice", rec.Code, rec.Body.String())
+	}
+	if !globalAfterOK || globalAfter.Subject != "alice" {
+		t.Fatalf("global middleware after raw = (%+v, %v), want alice", globalAfter, globalAfterOK)
+	}
+
+	globalAfter, globalAfterOK = Principal{}, false
+	rec = doReq(t, a.Handler(), http.MethodGet, "/g/typed", nil, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("typed status=%d body=%s, want 204", rec.Code, rec.Body.String())
+	}
+	if !globalAfterOK || globalAfter.Subject != "alice" {
+		t.Fatalf("global middleware after typed = (%+v, %v), want alice", globalAfter, globalAfterOK)
+	}
+}
+
 func TestErrorImmutabilityAndResolvePrecedence(t *testing.T) {
 	sentinel := NewError(KindNotFound, "ITEM_MISSING", "item missing")
 	var wg sync.WaitGroup

@@ -502,12 +502,20 @@ func (a *App) dispatch(e *endpoint) http.Handler {
 			// 同时让 Raw 处理器与外层全局中间件均可通过 PrincipalFromContext 读取。
 			c.principal = p
 			c.hasPrincipal = true
-			if st, ok := r.Context().Value(ctxKeyRequestState{}).(*requestState); ok && st != nil && !st.hasPrincipal {
+			ctx := r.Context()
+			wroteState := false
+			if st, ok := ctx.Value(ctxKeyRequestState{}).(*requestState); ok && st != nil && !st.hasPrincipal {
 				st.principal = p
 				st.hasPrincipal = true
-			} else {
-				r = r.WithContext(ContextWithPrincipal(r.Context(), p))
+				wroteState = true
+			}
+			// 若未写入 requestState，或外层/组中间件已通过 ContextWithPrincipal 写入 ctxKeyPrincipal{}，
+			// 则必须再包裹一层 ctxKeyPrincipal{} 并同步 c.ctx/c.req，防止下游读到鉴权前的主体。
+			// 注：调用过 ContextWithPrincipal 的外层中间件持有的仍是其自身不可变上下文。
+			if !wroteState || ctx.Value(ctxKeyPrincipal{}) != nil {
+				r = r.WithContext(ContextWithPrincipal(ctx, p))
 				c.ctx = r.Context()
+				c.req = r
 			}
 		default:
 			writeError(w, r, Forbiddenf("endpoint has no declared auth policy"),
