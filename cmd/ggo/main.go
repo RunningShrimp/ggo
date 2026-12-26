@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/RunningShrimp/ggo/analyzer"
@@ -20,7 +21,7 @@ import (
 
 const version = "0.6.0-rc"
 
-var pruneHintRe = regexp.MustCompile(`^(\S+)\s+(\S+)\s+\(owner ([^)]*)\): stale baseline`)
+var pruneHintRe = regexp.MustCompile(`^(\S+)\s+(.+?)\s+\(owner ([^)]*)\): stale baseline`)
 
 func main() { os.Exit(run(os.Args[1:])) }
 
@@ -177,6 +178,10 @@ func cmdBaseline(args []string) int {
 	rep, err := analyzer.Run(analyzer.Options{Root: rootAbs, Mode: analyzer.ModeAudit, ConfigPath: cfgPath, MaxItems: 100000})
 	if err != nil {
 		return failMsg("ggo baseline prune", err)
+	}
+	if slices.ContainsFunc(rep.Violations, func(v analyzer.Violation) bool { return v.Rule == "GOCOMPILE" }) {
+		fmt.Fprintln(os.Stderr, "ggo baseline prune: refusing to prune while GOCOMPILE errors exist")
+		return 1
 	}
 	stale := map[string]int{}
 	for _, hint := range rep.PruneHints {

@@ -19,7 +19,10 @@ import (
 //go:embed templates
 var scaffoldFS embed.FS
 
-var moduleNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+var (
+	moduleNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	appNameRe    = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9._-]*$`)
+)
 
 type scaffoldData struct{ AppName, Module, CoreReplace, Name, Pascal, Upper string }
 
@@ -27,11 +30,15 @@ func cmdNew(args []string) int {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return failMsg("ggo new", errors.New("usage: ggo new <app> [--module=MOD] [--core-replace=DIR]"))
 	}
-	target, appName := args[0], filepath.Base(args[0])
+	target := args[0]
+	appName := filepath.Base(filepath.Clean(target))
 	fs := newFlags("ggo new")
 	mod, core := fs.String("module", "example.com/"+appName, "module path"), fs.String("core-replace", "", "local core replace")
-	if fs.Parse(args[1:]) != nil {
+	if fs.Parse(args[1:]) != nil || fs.NArg() > 0 {
 		return 2
+	}
+	if !appNameRe.MatchString(appName) {
+		return failMsg("ggo new", fmt.Errorf("invalid app name %q", appName))
 	}
 	if ents, err := os.ReadDir(target); err == nil && len(ents) > 0 {
 		return failMsg("ggo new", fmt.Errorf("directory %q is not empty", target))
@@ -56,8 +63,11 @@ func cmdGen(args []string) int {
 	}
 	name, fs := args[1], newFlags("ggo gen module")
 	root := fs.String("root", ".", "project root")
-	if fs.Parse(args[2:]) != nil || !moduleNameRe.MatchString(name) {
+	if fs.Parse(args[2:]) != nil || fs.NArg() > 0 || !moduleNameRe.MatchString(name) {
 		return 2
+	}
+	if _, err := os.Lstat(filepath.Join(*root, "internal", "modules", name)); err == nil {
+		return failMsg("ggo gen module", fmt.Errorf("module %q already exists", name))
 	}
 	raw, err := os.ReadFile(filepath.Join(*root, "go.mod"))
 	if err != nil {
@@ -135,7 +145,7 @@ func cmdMap(args []string) int {
 		}
 		rows, out = eps, map[string]any{"tool": "ggo-map", "openapi": contract.OpenAPIVersion, "count": len(eps), "endpoints": eps}
 	} else {
-		rep, err := contract.Map(*root, *module, *snap)
+		rep, err := contract.Map(*root, *module, *snap, "")
 		if err != nil {
 			return refuseExport("ggo map", err)
 		}

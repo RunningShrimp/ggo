@@ -61,6 +61,10 @@ func Diff(oldPath, newPath, root string) ([]DeltaFinding, error) {
 			}
 			if scheme, _, ok := Security(n.Security); !ok {
 				add(DeltaInputProblem, m, p, "new route missing/ambiguous security")
+			} else if scheme != "" && newDoc.Components.SecuritySchemes != nil {
+				if _, declared := newDoc.Components.SecuritySchemes[scheme]; !declared {
+					add(DeltaInputProblem, m, p, fmt.Sprintf("new route undeclared scheme %q", scheme))
+				}
 			} else if scheme == "" {
 				add(DeltaRouteAddedUnprotected, m, p, "new route without auth")
 			}
@@ -126,10 +130,13 @@ func compareOp(m, p string, o, n Operation, oldDoc, newDoc *Snapshot, add func(s
 			add(DeltaErrorCodeRemoved, m, p, "response "+code+" code "+ec+" removed")
 		}
 		for ct, oc := range ob.Content {
-			for _, f := range diffSchema("", oc.Schema, nb.Content[ct].Schema, false) {
-				if _, ok := nb.Content[ct]; ok {
-					add(DeltaResponseFieldRemoved, m, p, "response "+code+" removed "+f)
-				}
+			nc, ok := nb.Content[ct]
+			if !ok {
+				add(DeltaResponseFieldRemoved, m, p, "response "+code+" content-type "+ct+" removed")
+				continue
+			}
+			for _, f := range diffSchema("", oc.Schema, nc.Schema, false) {
+				add(DeltaResponseFieldRemoved, m, p, "response "+code+" removed "+f)
 			}
 		}
 	}
@@ -189,8 +196,12 @@ func diffSchema(prefix string, oRaw, nRaw json.RawMessage, reqOnly bool) []strin
 			out = append(out, diffSchema(join(k), ov, nv, reqOnly)...)
 		}
 	}
-	if !reqOnly && len(o.Items) > 0 && len(n.Items) > 0 {
-		out = append(out, diffSchema(prefix+"[]", o.Items, n.Items, false)...)
+	if len(o.Items) > 0 {
+		if len(n.Items) > 0 {
+			out = append(out, diffSchema(prefix+"[]", o.Items, n.Items, reqOnly)...)
+		} else if !reqOnly {
+			out = append(out, prefix+"[]")
+		}
 	}
 	return out
 }

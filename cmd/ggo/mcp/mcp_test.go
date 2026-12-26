@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -155,6 +156,66 @@ func TestRunBehaviorTestSecurityAndIsolation(t *testing.T) {
 	}
 	if !json.Valid([]byte(text)) || !strings.Contains(text, "sub-ran") {
 		t.Fatalf("expected valid JSON containing sub-ran, got: %s", text)
+	}
+	if _, err := os.Stat(filepath.Join(modRoot, ".gocache")); err == nil {
+		t.Fatal("ggo_run_behavior_test must not pollute --root with .gocache")
+	}
+
+	// Verify timeout terminates process group cleanly with isError=true and timed_out=true.
+	sleepRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(sleepRoot, "go.mod"), []byte("module example.org/s\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sleepRoot, "sleep_test.go"), []byte("package s\nimport (\"testing\"; \"time\")\nfunc TestSlow(t *testing.T){ time.Sleep(15*time.Second) }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sleepSess := connect(t, WithRoot(sleepRoot), WithTestTimeout(1))
+	stext, sisErr := callText(t, sleepSess, "ggo_run_behavior_test", map[string]any{"target": "."})
+	if !sisErr || !strings.Contains(stext, `"timed_out":true`) {
+		t.Fatalf("expected timed_out=true and isError=true, got isErr=%v text=%s", sisErr, stext)
+	}
+}
+
+func TestMapDirectorySymlinkEscapeBlocked(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.org/m\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "secret.json"), []byte(`{"openapi":"3.1.0","paths":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "linkdir")); err != nil {
+		t.Fatal(err)
+	}
+	sess := connect(t, WithRoot(root))
+	text, isErr := callText(t, sess, "ggo_map", map[string]any{"snapshot": "linkdir/secret.json"})
+	if !isErr {
+		t.Fatalf("expected directory-symlink escape in ggo_map to be blocked, got: %s", text)
+	}
+}
+
+func TestContractSnapshotRejectsFIFOWithoutHanging(t *testing.T) {
+	root := t.TempDir()
+	pipePath := filepath.Join(root, "pipe.json")
+	if err := syscall.Mkfifo(pipePath, 0o600); err != nil {
+		t.Skipf("mkfifo unavailable: %v", err)
+	}
+	sess := connect(t, WithRoot(root))
+	done := make(chan struct{})
+	var text string
+	var isErr bool
+	go func() {
+		defer close(done)
+		text, isErr = callText(t, sess, "ggo_contract_snapshot", map[string]any{"snapshot": "pipe.json"})
+	}()
+	select {
+	case <-done:
+		if !isErr {
+			t.Fatalf("expected FIFO snapshot to be rejected, got: %s", text)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ggo_contract_snapshot hung on FIFO named pipe")
 	}
 }
 

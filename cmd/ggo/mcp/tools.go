@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/RunningShrimp/ggo/analyzer"
@@ -141,15 +142,7 @@ func (h *harness) toolCheck(_ context.Context, _ *sdkmcp.CallToolRequest, in che
 }
 
 func (h *harness) toolMap(_ context.Context, _ *sdkmcp.CallToolRequest, in mapIn) (*sdkmcp.CallToolResult, contract.MapReport, error) {
-	snap := in.Snapshot
-	if snap != "" {
-		dir, rel, err := contract.ResolveConfined(h.opts.Root, snap)
-		if err != nil {
-			return nil, contract.MapReport{}, err
-		}
-		snap = filepath.Join(dir, rel)
-	}
-	rep, err := contract.Map(h.opts.Root, in.Module, snap)
+	rep, err := contract.Map(h.opts.Root, in.Module, in.Snapshot, h.opts.Root)
 	if err == nil {
 		trimSlice(&rep.Endpoints, &rep.Truncated, &rep, h.opts.MaxChars)
 	}
@@ -189,7 +182,18 @@ func (h *harness) toolTest(ctx context.Context, _ *sdkmcp.CallToolRequest, in te
 	defer cancel()
 	// Do NOT pass "--" before target: `go test` stops package parsing at "--" and tests ".".
 	cmd := exec.CommandContext(tctx, "go", "test", "-race", "-count=1", in.Target)
-	cmd.Dir, cmd.Env = h.opts.Root, append(os.Environ(), "GOCACHE="+filepath.Join(h.opts.Root, ".gocache"))
+	cmd.Dir, cmd.WaitDelay = h.opts.Root, 2*time.Second
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
+	cmd.Env = os.Environ()
+	if os.Getenv("GOCACHE") == "" {
+		cmd.Env = append(cmd.Env, "GOCACHE="+filepath.Join(os.TempDir(), "ggo-mcp-gocache"))
+	}
 	raw, err := cmd.CombinedOutput()
 	out := testOut{Target: in.Target, Passed: err == nil, Output: string(raw)}
 	if tctx.Err() == context.DeadlineExceeded {

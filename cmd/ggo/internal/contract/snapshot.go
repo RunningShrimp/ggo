@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -121,7 +122,7 @@ func Load(path string, opt LoadOptions) (*Snapshot, []Endpoint, fs.FileInfo, err
 		return nil, nil, nil, err
 	}
 	defer func() { _ = osRoot.Close() }()
-	f, err := osRoot.Open(rel)
+	f, err := osRoot.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, nil, refuse("snapshot not readable: %v", err)
 	}

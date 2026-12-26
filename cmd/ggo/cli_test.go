@@ -274,3 +274,72 @@ func TestBaselinePruneRemovesStaleEntries(t *testing.T) {
 		t.Fatalf("expected empty baseline after prune, got %+v", after.Entries)
 	}
 }
+
+func TestBaselinePruneRefusesOnCompileErrorAndHandlesSpaces(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	future := time.Now().Add(30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+
+	// Compile error must refuse pruning and keep baseline intact.
+	broken := fixtureModule(t, "diag_clean")
+	if err := os.WriteFile(filepath.Join(broken, "broken.go"), []byte("package clean\nfunc bad( {\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	entries := []analyzer.BaselineEntry{{Rule: "GGO002", File: "clean.go", Owner: "team-a", Reason: "keep", ExpiresAt: future, Fingerprint: "deadbeef"}}
+	if err := os.WriteFile(filepath.Join(broken, ".ggo-baseline.json"), analyzer.BaselineJSON(entries), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(broken, "ggo.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"version":1,"baseline":".ggo-baseline.json"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rc := run([]string{"baseline", "prune", "--root=" + broken, "--config=" + cfgPath}); rc != 1 {
+		t.Fatalf("expected rc=1 on GOCOMPILE error, got %d", rc)
+	}
+	kept, err := analyzer.LoadBaseline(broken, ".ggo-baseline.json")
+	if err != nil || len(kept.Entries) != 1 {
+		t.Fatalf("baseline must remain intact on GOCOMPILE error: err=%v entries=%+v", err, kept.Entries)
+	}
+
+	// Spaced file path must prune cleanly.
+	spaced := fixtureModule(t, "diag_clean")
+	spacedEntries := []analyzer.BaselineEntry{{Rule: "GGO002", File: "my file.go", Owner: "team-a", Reason: "stale", ExpiresAt: future, Fingerprint: "cafebabe"}}
+	if err := os.WriteFile(filepath.Join(spaced, ".ggo-baseline.json"), analyzer.BaselineJSON(spacedEntries), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scfg := filepath.Join(spaced, "ggo.json")
+	if err := os.WriteFile(scfg, []byte(`{"version":1,"baseline":".ggo-baseline.json"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rc := run([]string{"baseline", "prune", "--root=" + spaced, "--config=" + scfg}); rc != 0 {
+		t.Fatalf("expected rc=0 pruning spaced path, got %d", rc)
+	}
+	after, err := analyzer.LoadBaseline(spaced, ".ggo-baseline.json")
+	if err != nil || len(after.Entries) != 0 {
+		t.Fatalf("expected spaced path entry pruned: err=%v entries=%+v", err, after.Entries)
+	}
+}
+
+func TestNewAndGenInputGuards(t *testing.T) {
+	base := t.TempDir()
+	for _, bad := range []string{filepath.Join(base, `bad"name`), filepath.Join(base, "bad name"), "."} {
+		if rc := run([]string{"new", bad}); rc != 2 {
+			t.Fatalf("ggo new %q rc=%d, want 2", bad, rc)
+		}
+	}
+	if rc := run([]string{"new", filepath.Join(base, "valid"), "extra"}); rc != 2 {
+		t.Fatalf("ggo new with extra arg rc=%d, want 2", rc)
+	}
+	appDir := filepath.Join(base, "shop")
+	if rc := run([]string{"new", appDir, "--module=example.com/shop"}); rc != 0 {
+		t.Fatalf("ggo new valid app rc=%d", rc)
+	}
+	if rc := run([]string{"gen", "module", "billing", "--root=" + appDir}); rc != 0 {
+		t.Fatalf("first ggo gen module billing rc=%d", rc)
+	}
+	if rc := run([]string{"gen", "module", "billing", "--root=" + appDir}); rc != 2 {
+		t.Fatalf("duplicate ggo gen module billing must refuse overwrite (rc=2), got %d", rc)
+	}
+	if rc := run([]string{"gen", "module", "orders", "--root=" + appDir, "extra"}); rc != 2 {
+		t.Fatalf("ggo gen module with extra arg rc=%d, want 2", rc)
+	}
+}

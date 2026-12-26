@@ -46,7 +46,7 @@ type MapReport struct {
 	Truncated      bool                `json:"truncated,omitempty"`
 }
 
-func Map(root, filter, snap string) (MapReport, error) {
+func Map(root, filter, snap, snapRoot string) (MapReport, error) {
 	rootAbs, err := filepath.Abs(cmp.Or(root, "."))
 	if err != nil {
 		return MapReport{}, err
@@ -96,7 +96,7 @@ func Map(root, filter, snap string) (MapReport, error) {
 	})
 	rep := MapReport{Tool: "ggo-map", Count: len(routes), Endpoints: routes, Dependencies: deps}
 	if snap != "" {
-		_, eps, _, err := Load(snap, LoadOptions{RequireDeclaredSchemes: true})
+		_, eps, _, err := Load(snap, LoadOptions{Root: snapRoot, RequireDeclaredSchemes: true})
 		if err != nil {
 			return MapReport{}, err
 		}

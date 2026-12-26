@@ -51,6 +51,14 @@ func TestContractDelta(t *testing.T) {
 	nestedNew := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[],"responses":{"200":{"content":{"application/json":{"schema":{"type":"object","properties":{"data":{"type":"object","properties":{"order":{"type":"object","properties":{"id":{"type":"string"}}}}}}}}}}}}}}}`
 	errSpecOld := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[],"responses":{"409":{"description":"conflict","x-error-codes":["ORDER_STATE_INVALID","ORDER_LOCKED"]}}}}}}`
 	errSpecNew := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[],"responses":{"409":{"description":"conflict","x-error-codes":["ORDER_STATE_INVALID"]}}}}}}`
+	ctOld := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[],"responses":{"200":{"content":{"application/json":{"schema":{"type":"object"}}}}}}}}}`
+	ctNew := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[],"responses":{"200":{"content":{}}}}}}}`
+	newUndeclOld := `{"openapi":"3.1.0","components":{"securitySchemes":{"ok":{}}},"paths":{}}`
+	newUndeclNew := `{"openapi":"3.1.0","components":{"securitySchemes":{"ok":{}}},"paths":{"/b":{"get":{"security":[{"ghost":[]}]}}}}`
+	reqArrOld := `{"openapi":"3.1.0","paths":{"/a":{"post":{"security":[],"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}}}}}}}}`
+	reqArrNew := `{"openapi":"3.1.0","paths":{"/a":{"post":{"security":[],"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"qty":{"type":"integer"}},"required":["id","qty"]}}}}}}}}}`
+	respItemsOld := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[],"responses":{"200":{"content":{"application/json":{"schema":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"}}}}}}}}}}}}`
+	respItemsNew := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[],"responses":{"200":{"content":{"application/json":{"schema":{"type":"array"}}}}}}}}}`
 
 	cases := []struct {
 		name     string
@@ -76,6 +84,10 @@ func TestContractDelta(t *testing.T) {
 		{name: "different digest cross-version allowed", old: digestOld, new: digestNew, wantN: 0},
 		{name: "same digest with changed contract refused", old: digestSameChangedOld, new: digestSameChangedNew, wantErr: true, wantKind: contract.DeltaInputProblem, wantN: 2},
 		{name: "protected without mapping refused", old: base, new: emptyClaim, wantErr: true, wantKind: contract.DeltaInputProblem, wantN: 1},
+		{name: "response content-type removed", old: ctOld, new: ctNew, wantKind: contract.DeltaResponseFieldRemoved, wantN: 1},
+		{name: "new route undeclared scheme refused", old: newUndeclOld, new: newUndeclNew, wantErr: true, wantKind: contract.DeltaInputProblem, wantN: 1},
+		{name: "request array item required field added", old: reqArrOld, new: reqArrNew, wantKind: contract.DeltaRequiredParamAdded, wantN: 1},
+		{name: "response array items dropped", old: respItemsOld, new: respItemsNew, wantKind: contract.DeltaResponseFieldRemoved, wantN: 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
