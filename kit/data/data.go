@@ -112,13 +112,13 @@ func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(ctx context.Context
 	defer func() {
 		if r := recover(); r != nil {
 			// 回滚失败不能吞掉原 panic：仍按原值上抛，回滚错误让给上层边界。
-			_ = withTimeout(context.WithoutCancel(ctx), m.timeout, tx.Rollback)
+			_ = m.rollbackTx(ctx, tx.Rollback)
 			panic(r)
 		}
 	}()
 	txCtx := sqltx.WithTx(ctx, m.db, tx)
 	if err := fn(txCtx); err != nil {
-		if rbErr := withTimeout(context.WithoutCancel(ctx), m.timeout, tx.Rollback); rbErr != nil {
+		if rbErr := m.rollbackTx(ctx, tx.Rollback); rbErr != nil {
 			err = errors.Join(err, fmt.Errorf("data: rollback: %w", rbErr))
 		}
 		return err
@@ -127,6 +127,10 @@ func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(ctx context.Context
 		return fmt.Errorf("data: commit: %w", err)
 	}
 	return nil
+}
+
+func (m *sqlTxManager) rollbackTx(ctx context.Context, op func() error) error {
+	return withTimeout(context.WithoutCancel(ctx), m.timeout, op)
 }
 
 func withTimeout(ctx context.Context, d time.Duration, op func() error) error {
