@@ -267,4 +267,26 @@ func TestRoleMenuEscalationAndAdminKeyGuard(t *testing.T) {
 		"roleId": 2, "roleName": "普通角色", "roleKey": "common", "roleSort": 2, "status": "0",
 		"menuIds": []int64{101, 1101},
 	}).Do().AssertStatus(200)
+
+	// 6. Disabled or soft-deleted roles held by sub-admin MUST NOT contribute grantable menus.
+	ta.Post("/system/role").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"roleName": "停用角色", "roleKey": "disabledrole", "roleSort": 6, "status": "1",
+		"menuIds": []int64{1004},
+	}).Do().AssertStatus(200)
+	ta.Post("/system/role").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"roleName": "已删角色", "roleKey": "deletedrole", "roleSort": 7, "status": "0",
+		"menuIds": []int64{1114},
+	}).Do().AssertStatus(200)
+	ta.Delete("/system/role/5").Header("Authorization", "Bearer "+adminToken).Do().AssertStatus(200)
+	ta.Put("/system/user/authRole?userId=3&roleIds=3,4,5").Header("Authorization", "Bearer "+adminToken).Do().AssertStatus(200)
+
+	// Menu 1004 comes from disabled role 4; menu 1114 comes from soft-deleted role 5.
+	ta.Post("/system/role").Header("Authorization", "Bearer "+subToken).JSON(map[string]any{
+		"roleName": "借停用提权", "roleKey": "escdisabled", "roleSort": 11, "status": "0",
+		"menuIds": []int64{1004},
+	}).Do().AssertStatus(403)
+	ta.Put("/system/role").Header("Authorization", "Bearer "+subToken).JSON(map[string]any{
+		"roleId": 2, "roleName": "普通角色", "roleKey": "common", "roleSort": 2, "status": "0",
+		"menuIds": []int64{101, 1114},
+	}).Do().AssertStatus(403)
 }

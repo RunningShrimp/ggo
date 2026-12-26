@@ -199,7 +199,11 @@ func TestVerifier_AllAlgorithmsAndClaimsValidation(t *testing.T) {
 		{"missing exp", func(c jwt.MapClaims) { delete(c, "exp") }},
 		{"zero exp", func(c jwt.MapClaims) { c["exp"] = 0 }},
 		{"expired exp", func(c jwt.MapClaims) { c["exp"] = now.Add(-time.Hour).Unix() }},
+		{"overflow exp 1e19", func(c jwt.MapClaims) { c["exp"] = 1e19 }},
+		{"non-numeric exp", func(c jwt.MapClaims) { c["exp"] = "9999999999" }},
 		{"future nbf", func(c jwt.MapClaims) { c["nbf"] = now.Add(time.Hour).Unix() }},
+		{"overflow nbf 1e19", func(c jwt.MapClaims) { c["nbf"] = 1e19 }},
+		{"non-numeric nbf", func(c jwt.MapClaims) { c["nbf"] = "1" }},
 		{"wrong iss", func(c jwt.MapClaims) { c["iss"] = "https://evil.example" }},
 		{"wrong aud", func(c jwt.MapClaims) { c["aud"] = []string{"other-api"} }},
 	}
@@ -216,6 +220,40 @@ func TestVerifier_AllAlgorithmsAndClaimsValidation(t *testing.T) {
 				t.Fatalf("error leaked token or secret: %v", err)
 			}
 		})
+	}
+
+	// Reject non-canonical base64url trailing padding bits in header, payload, and signature.
+	flipPadBit := func(t *testing.T, s string) string {
+		t.Helper()
+		const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+		if len(s)%4 == 0 {
+			t.Fatalf("base64url %q has no unused padding bits", s)
+		}
+		idx := strings.IndexByte(alpha, s[len(s)-1])
+		return s[:len(s)-1] + string(alpha[idx^1])
+	}
+	parts := strings.Split(hsTok, ".")
+	// Pad header JSON to 28 bytes (38 b64url chars, %4==2) so trailing unused bits exist.
+	hdrRaw := b64u([]byte(`{"alg":"HS256","typ":"JWT"} `))
+	hdrNonCanon := flipPadBit(t, hdrRaw)
+	hdrTok := hdrNonCanon + "." + parts[1] + "." + parts[2]
+	if _, err := hsV.Verify(context.Background(), bearerReq(hdrTok)); err == nil {
+		t.Fatal("expected error for non-canonical header base64url padding bits")
+	}
+	payJSON, err := json.Marshal(goodClaims())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for len(payJSON)%3 == 0 {
+		payJSON = append(payJSON, ' ')
+	}
+	payTok := parts[0] + "." + flipPadBit(t, b64u(payJSON)) + "." + parts[2]
+	if _, err := hsV.Verify(context.Background(), bearerReq(payTok)); err == nil {
+		t.Fatal("expected error for non-canonical payload base64url padding bits")
+	}
+	sigTok := parts[0] + "." + parts[1] + "." + flipPadBit(t, parts[2])
+	if _, err := hsV.Verify(context.Background(), bearerReq(sigTok)); err == nil {
+		t.Fatal("expected error for non-canonical signature base64url padding bits")
 	}
 
 	// Asymmetric suite: RS256/384/512, PS256, ES256, ES384, EdDSA.

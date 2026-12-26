@@ -395,7 +395,7 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request) (contract.Princi
 		return contract.Principal{}, errInvalidToken
 	}
 	rawTok, ok := extractBearer(r.Header.Get("Authorization"))
-	if !ok {
+	if !ok || !hasCanonicalBase64Segments(rawTok) {
 		return contract.Principal{}, errInvalidToken
 	}
 	parserOpts := []jwt.ParserOption{
@@ -417,7 +417,7 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request) (contract.Princi
 	if err != nil || tok == nil || !tok.Valid {
 		return contract.Principal{}, errInvalidToken
 	}
-	if !hasPositiveExp(claims) {
+	if !hasSafeTimestampClaims(claims, time.Now().Add(v.leeway).Unix()) {
 		return contract.Principal{}, errInvalidToken
 	}
 	p, err := v.claimsMapper(claims)
@@ -813,20 +813,56 @@ func extractBearer(hdr string) (string, bool) {
 	return tok, true
 }
 
-func hasPositiveExp(claims jwt.MapClaims) bool {
-	raw, ok := claims["exp"]
+func hasCanonicalBase64Segments(rawTok string) bool {
+	parts := strings.Split(rawTok, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	strict := base64.RawURLEncoding.Strict()
+	for _, part := range parts {
+		if _, err := strict.DecodeString(part); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func safeClaimUnix(raw any) (int64, bool) {
+	const maxSafeInt = float64(1 << 53)
+	var f float64
+	switch v := raw.(type) {
+	case float64:
+		f = v
+	case json.Number:
+		var err error
+		if f, err = v.Float64(); err != nil {
+			return 0, false
+		}
+	default:
+		return 0, false
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f >= maxSafeInt {
+		return 0, false
+	}
+	return int64(f), true
+}
+
+func hasSafeTimestampClaims(claims jwt.MapClaims, nowWithLeeway int64) bool {
+	expRaw, ok := claims["exp"]
 	if !ok {
 		return false
 	}
-	switch v := raw.(type) {
-	case float64:
-		return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0
-	case json.Number:
-		f, err := v.Float64()
-		return err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0
-	default:
+	exp, ok := safeClaimUnix(expRaw)
+	if !ok || exp <= 0 {
 		return false
 	}
+	if nbfRaw, exists := claims["nbf"]; exists {
+		nbf, ok := safeClaimUnix(nbfRaw)
+		if !ok || nowWithLeeway < nbf {
+			return false
+		}
+	}
+	return true
 }
 
 func defaultClaimsMapper(claims jwt.MapClaims) (contract.Principal, error) {

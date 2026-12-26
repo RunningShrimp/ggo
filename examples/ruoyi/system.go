@@ -509,7 +509,8 @@ func (s *Store) checkRoleMenusAllowed(ctx context.Context, menuIDs []int64) erro
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT DISTINCT rm.menu_id FROM sys_role_menu rm
 		 JOIN sys_user_role ur ON ur.role_id = rm.role_id
-		 WHERE ur.user_id = ?`, userID)
+		 JOIN sys_role r ON r.role_id = ur.role_id
+		 WHERE ur.user_id = ? AND r.status = '0' AND r.del_flag = '0'`, userID)
 	if err != nil {
 		return fmt.Errorf("ruoyi: query caller menus: %w", err)
 	}

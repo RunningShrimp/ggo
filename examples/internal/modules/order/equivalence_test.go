@@ -439,3 +439,68 @@ func TestGRPCAdapterEquivalence(t *testing.T) {
 		t.Fatalf("expected PermissionDenied for non-owner, got %v", err)
 	}
 }
+
+func TestRestartNoOrderIDCollisionAndPKUniqueNotIdempotency(t *testing.T) {
+	ctx := context.Background()
+	dsn := "file:" + filepath.Join(t.TempDir(), "restart.db") + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)"
+	db, err := data.NewDB(ctx,
+		data.WithDriver("sqlite"),
+		data.WithDSN(dsn),
+		data.WithMaxOpenConns(4),
+		data.WithMaxIdleConns(2),
+		data.WithConnMaxLifetime(5*time.Minute),
+		data.WithConnMaxIdleTime(time.Minute),
+	)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = db.OnStop(context.Background()) })
+
+	local, err := pricing.NewLocal(pricing.WithCatalog(newCatalog()))
+	if err != nil {
+		t.Fatalf("local pricing: %v", err)
+	}
+
+	// Simulate process restart by constructing two distinct order.Module / app.Service instances on the same DB.
+	mod1, err := order.NewModule(ctx, order.WithDB(db.SQL()), order.WithPricing(local))
+	if err != nil {
+		t.Fatalf("mod1: %v", err)
+	}
+	mod2, err := order.NewModule(ctx, order.WithDB(db.SQL()), order.WithPricing(local))
+	if err != nil {
+		t.Fatalf("mod2: %v", err)
+	}
+
+	o1, err := mod1.Service.Create(ctx, app.CreateCommand{
+		Actor:          app.Actor{Subject: "alice", Tenant: "t1"},
+		SKU:            "sku-book",
+		Quantity:       1,
+		IdempotencyKey: "idem-first",
+	})
+	if err != nil {
+		t.Fatalf("mod1 Create: %v", err)
+	}
+	o2, err := mod2.Service.Create(ctx, app.CreateCommand{
+		Actor:          app.Actor{Subject: "alice", Tenant: "t1"},
+		SKU:            "sku-book",
+		Quantity:       1,
+		IdempotencyKey: "idem-second",
+	})
+	if err != nil {
+		t.Fatalf("mod2 Create collided after restart: %v", err)
+	}
+	if o1.ID == o2.ID {
+		t.Fatalf("expected unique IDs across service restarts, both got %s", o1.ID)
+	}
+
+	// Primary key collision must NOT be misclassified as ErrIdempotencyConflict.
+	dupPK := *o1
+	dupPK.IdempotencyKey = "idem-different"
+	err = mod2.Repo.Create(ctx, &dupPK)
+	if err == nil {
+		t.Fatal("expected error for duplicate primary key")
+	}
+	if errors.Is(err, domain.ErrIdempotencyConflict) {
+		t.Fatalf("PK collision misclassified as ErrIdempotencyConflict: %v", err)
+	}
+}

@@ -102,7 +102,8 @@ func (r *Repo) Create(ctx context.Context, o *domain.Order) error {
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		o.ID, o.Tenant, o.OwnerID, o.SKU, o.Quantity, o.UnitCents, o.AmountCents, string(o.Status), idem, o.ExpiresAt.UnixNano(), o.CreatedAt.UnixNano())
 	if err != nil {
-		if strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
+		msg := err.Error()
+		if strings.Contains(strings.ToUpper(msg), "UNIQUE") && strings.Contains(strings.ToLower(msg), "idempotency_key") {
 			return domain.ErrIdempotencyConflict
 		}
 		return fmt.Errorf("order/sqlrepo: insert order: %w", err)

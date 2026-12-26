@@ -3,10 +3,11 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync/atomic"
 	"time"
 
 	"github.com/RunningShrimp/ggo/core/spi"
@@ -108,13 +109,20 @@ type Service struct {
 	tx      spi.TxManager
 	now     func() time.Time
 	nextID  func() string
-	seq     atomic.Uint64
+}
+
+func randomOrderID() string {
+	var buf [16]byte
+	_, _ = rand.Read(buf[:])
+	return "ord-" + hex.EncodeToString(buf[:])
 }
 
 // NewService validates dependencies and constructs an order application Service.
 func NewService(opts ...Option) (*Service, error) {
-	s := &Service{now: func() time.Time { return time.Now().UTC() }}
-	s.nextID = func() string { return fmt.Sprintf("ord-%06d", s.seq.Add(1)) }
+	s := &Service{
+		now:    func() time.Time { return time.Now().UTC() },
+		nextID: randomOrderID,
+	}
 	for _, opt := range opts {
 		if opt == nil {
 			return nil, errors.New("order/app: nil option")

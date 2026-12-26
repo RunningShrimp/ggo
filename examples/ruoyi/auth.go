@@ -9,8 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
-	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -429,8 +427,7 @@ func (s *AuthService) getInfo(ctx context.Context, _ httpx.Empty) (GetInfoResp, 
 // logout 端点：无状态 JWT 由客户端丢弃；服务端仅返回成功。
 func (s *AuthService) logout(_ context.Context, _ httpx.Empty) (R, error) { return *rc(), nil }
 
-// newJWTVerifier constructs an HS256 JWT verifier via contrib/auth/oidc with
-// strict canonical base64url and safe-int exp/nbf checks.
+// newJWTVerifier constructs an HS256 JWT verifier via contrib/auth/oidc.
 func (s *AuthService) newJWTVerifier() (contract.AuthVerifier, error) {
 	opts := []oidc.Option{
 		oidc.WithHS256Secret(s.secret),
@@ -442,46 +439,10 @@ func (s *AuthService) newJWTVerifier() (contract.AuthVerifier, error) {
 	if s.audience != "" {
 		opts = append(opts, oidc.WithAudience(s.audience))
 	}
-	v, err := oidc.NewVerifier(opts...)
-	if err != nil {
-		return nil, err
-	}
-	return strictJWTVerifier{inner: v}, nil
-}
-
-type strictJWTVerifier struct {
-	inner contract.AuthVerifier
-}
-
-func (v strictJWTVerifier) Verify(ctx context.Context, r *http.Request) (contract.Principal, error) {
-	if r != nil {
-		if scheme, tok, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok && strings.EqualFold(scheme, "Bearer") {
-			parts := strings.Split(strings.TrimSpace(tok), ".")
-			if len(parts) != 3 {
-				return contract.Principal{}, contract.NewError(contract.KindUnauthenticated, "UNAUTHENTICATED", "malformed token")
-			}
-			for _, part := range parts {
-				if _, err := base64.RawURLEncoding.Strict().DecodeString(part); err != nil {
-					return contract.Principal{}, contract.NewError(contract.KindUnauthenticated, "UNAUTHENTICATED", "non-canonical token encoding")
-				}
-			}
-		}
-	}
-	return v.inner.Verify(ctx, r)
+	return oidc.NewVerifier(opts...)
 }
 
 func ruoyiClaimsMapper(claims jwt.MapClaims) (contract.Principal, error) {
-	const maxSafeInt = float64(1 << 53)
-	expF, expOK := claims["exp"].(float64)
-	if !expOK || math.IsNaN(expF) || math.IsInf(expF, 0) || expF <= 0 || expF >= maxSafeInt {
-		return contract.Principal{}, errors.New("ruoyi: invalid exp claim")
-	}
-	if nbfRaw, exists := claims["nbf"]; exists {
-		nbfF, nbfOK := nbfRaw.(float64)
-		if !nbfOK || math.IsNaN(nbfF) || math.IsInf(nbfF, 0) || nbfF < 0 || nbfF >= maxSafeInt || time.Now().Unix() < int64(nbfF) {
-			return contract.Principal{}, errors.New("ruoyi: invalid nbf claim")
-		}
-	}
 	sub, _ := claims["sub"].(string)
 	if sub == "" {
 		return contract.Principal{}, errors.New("ruoyi: missing sub claim")
