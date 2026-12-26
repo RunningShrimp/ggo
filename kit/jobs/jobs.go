@@ -14,11 +14,6 @@ import (
 	"github.com/RunningShrimp/ggo/core"
 )
 
-const (
-	retryBaseDelay = 10 * time.Millisecond
-	retryMaxDelay  = 5 * time.Second
-)
-
 // DetachContext 让任务不受请求取消影响、只受自身超时约束。
 func DetachContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
@@ -74,7 +69,6 @@ type Worker struct {
 	h         map[string]Handler
 	mu        sync.RWMutex
 	closed    bool
-	stopCh    chan struct{}
 	canceled  <-chan struct{}
 	stopWatch func() bool
 	active    int
@@ -115,7 +109,6 @@ func NewWorker(opts ...WorkerOption) (*Worker, error) {
 		cfg:       cfg,
 		ch:        make(chan Job, cfg.QueueSize),
 		h:         make(map[string]Handler),
-		stopCh:    make(chan struct{}),
 		done:      make(chan struct{}),
 	}, nil
 }
@@ -200,6 +193,21 @@ func (w *Worker) loop(ctx context.Context) {
 		}
 		w.mu.Unlock()
 	}()
+	defer func() {
+		if r := recover(); r != nil {
+			if ctx != nil {
+				slog.ErrorContext(context.WithoutCancel(ctx), "jobs: worker loop panicked",
+					slog.Any("panic", r),
+					slog.String("stack", string(debug.Stack())),
+				)
+				return
+			}
+			slog.Error("jobs: worker loop panicked",
+				slog.Any("panic", r),
+				slog.String("stack", string(debug.Stack())),
+			)
+		}
+	}()
 	// 关闭只阻止新任务入队，range 会继续消费缓冲中已接收的任务。
 	for job := range w.ch {
 		w.run(ctx, job)
@@ -229,36 +237,10 @@ func (w *Worker) run(ctx context.Context, job Job) {
 		}
 	}()
 	if err := h(jctx, job); err != nil && job.attempt < job.MaxRetries {
-		w.retry(ctx, job)
-	}
-}
-
-func (w *Worker) retry(ctx context.Context, job Job) {
-	delay := retryBackoff(job.attempt)
-	job.attempt++
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
 		// 重试仍受队列容量和停机约束，无法入队时放弃。
+		job.attempt++
 		_ = w.Enqueue(ctx, job)
-	case <-ctx.Done():
-	case <-w.stopCh:
 	}
-}
-
-func retryBackoff(attempt int) time.Duration {
-	if attempt <= 0 {
-		return retryBaseDelay
-	}
-	d := retryBaseDelay
-	for range attempt {
-		if d >= retryMaxDelay/2 {
-			return retryMaxDelay
-		}
-		d *= 2
-	}
-	return d
 }
 
 func (w *Worker) closeQueue() {
@@ -268,7 +250,6 @@ func (w *Worker) closeQueue() {
 		return
 	}
 	w.closed = true
-	close(w.stopCh)
 	close(w.ch)
 	if w.stopWatch != nil {
 		w.stopWatch()

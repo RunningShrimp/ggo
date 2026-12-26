@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -251,6 +252,7 @@ type recordState struct {
 	commitCalled   atomic.Bool
 	rollbackCalled atomic.Bool
 	rollbackDone   atomic.Bool
+	awaitDoneWon   atomic.Bool
 	rollbackDoneCh chan struct{}
 	doneOnce       sync.Once
 }
@@ -311,12 +313,30 @@ func (tx *recordTx) Commit() error {
 }
 
 func (tx *recordTx) Rollback() error {
+	if isAwaitDoneCaller() {
+		tx.state.awaitDoneWon.Store(true)
+	}
 	tx.state.rollbackCalled.Store(true)
 	if d := time.Duration(tx.state.rollbackDelay.Load()); d > 0 {
 		time.Sleep(d)
 	}
 	tx.state.markRollbackDone()
 	return nil
+}
+
+func isAwaitDoneCaller() bool {
+	var pcs [16]uintptr
+	n := runtime.Callers(2, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		f, more := frames.Next()
+		if strings.Contains(f.Function, "(*Tx).awaitDone") {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 func TestSavepointPanicRollbackAndCanceledCtx(t *testing.T) {
@@ -489,28 +509,49 @@ func TestSavepointPanicRollbackAndCanceledCtx(t *testing.T) {
 	})
 
 	t.Run("outer tx panic rollback completes despite canceled ctx", func(t *testing.T) {
-		_, tm, state := newTM(t)
-		state.rollbackDelay.Store(int64(50 * time.Millisecond))
-		ctx, cancel := context.WithCancel(context.Background())
-		var recovered any
-		func() {
-			defer func() { recovered = recover() }()
-			_ = tm.WithinTx(ctx, func(context.Context) error {
-				cancel()
-				panic("outer-cancel-boom")
-			})
-		}()
-		if recovered != "outer-cancel-boom" {
-			t.Fatalf("want panic value %q, got %v", "outer-cancel-boom", recovered)
+		// database/sql.(*Tx).awaitDone() races WithinTx's tx.Rollback() whenever the
+		// outer BeginTx ctx is canceled inside fn. Retry briefly so we deterministically
+		// exercise the WithinTx wait path (!awaitDoneWon) and prove it waits for rollback
+		// to finish before re-panicking instead of aborting on <-ctx.Done().
+		const maxAttempts = 20
+		verifiedWithinTxWait := false
+		for attempt := range maxAttempts {
+			_, tm, state := newTM(t)
+			state.rollbackDelay.Store(int64(50 * time.Millisecond))
+			ctx, cancel := context.WithCancel(context.Background())
+			var recovered any
+			func() {
+				defer func() { recovered = recover() }()
+				_ = tm.WithinTx(ctx, func(context.Context) error {
+					cancel()
+					panic("outer-cancel-boom")
+				})
+			}()
+			if recovered != "outer-cancel-boom" {
+				t.Fatalf("attempt %d: want panic value %q, got %v", attempt, "outer-cancel-boom", recovered)
+			}
+			// Sample rollbackDone immediately after WithinTx returns (before waiting on rollbackDoneCh).
+			doneOnReturn := state.rollbackDone.Load()
+			select {
+			case <-state.rollbackDoneCh:
+			case <-time.After(time.Second):
+				t.Fatalf("attempt %d: tx.Rollback on panic did not complete", attempt)
+			}
+			if !state.rollbackCalled.Load() {
+				t.Fatalf("attempt %d: expected tx.Rollback to be called on panic", attempt)
+			}
+			if state.awaitDoneWon.Load() {
+				t.Logf("attempt %d: database/sql (*Tx).awaitDone won the rollback race", attempt)
+				continue
+			}
+			if !doneOnReturn {
+				t.Fatalf("attempt %d: WithinTx returned before tx.Rollback completed (canceled ctx aborted wait?)", attempt)
+			}
+			verifiedWithinTxWait = true
+			break
 		}
-		// 若 database/sql awaitDone 先一步触发回滚，等待其结束避免测试退出后仍访问共享状态。
-		select {
-		case <-state.rollbackDoneCh:
-		case <-time.After(time.Second):
-			t.Fatal("tx.Rollback on panic did not complete")
-		}
-		if !state.rollbackCalled.Load() {
-			t.Fatal("expected tx.Rollback to be called on panic")
+		if !verifiedWithinTxWait {
+			t.Logf("all %d attempts were won by database/sql (*Tx).awaitDone", maxAttempts)
 		}
 	})
 }
