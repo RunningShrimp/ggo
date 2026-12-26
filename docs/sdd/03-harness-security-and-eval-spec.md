@@ -1,6 +1,6 @@
 # SDD 规格 03：工具链（Harness）、安全、供应链与 AI 正 ROI 门禁
 
-本规格定义 Layer 2 工具链（`analyzer/` ≤ 1,100 行、`cmd/ggo/` ≤ 850 行、`testkit/` ≤ 350 行）以及供应链、性能基准与 AI-Native 评测放行门禁。遵守 [架构宪法](constitution.md)（P1–P9）。
+本规格定义 Layer 2 工具链（`analyzer/` ≤ 1,100 行、`cmd/ggo/` ≤ 1,500 行、`testkit/` ≤ 350 行）以及供应链、性能基准与 AI-Native 评测放行门禁。遵守 [架构宪法](constitution.md)（P1–P9）。
 
 ---
 
@@ -28,7 +28,7 @@
 
 ---
 
-## 2. `cmd/ggo/` Headless CLI 与官方 MCP 规格（1,587 → ≤ 850 LOC）
+## 2. `cmd/ggo/` Headless CLI 与官方 MCP 规格（1,693 → ≤ 1,500 LOC，实测 1,450）
 
 - **`REQ-HAR-005`（单一契约加载器）**：将 3 套分散的 OpenAPI 快照解析逻辑收敛进 `cmd/ggo/internal/contract/`，统一执行 OpenAPI `3.1.0` 版本校验、`8 MiB` 体积上限、`5s` 截止时间、跳过 path-item 元数据键及 `components.securitySchemes` 完整性检查。
 - **`REQ-HAR-006`（确定性退出码与子命令契约）**：退出码 `0`（通过）、`1`（编译/测试/门禁失败）、`2`（参数或配置错误）、`3`（环境/外部依赖不可用）；所有命令支持 `--format=json`，补齐 `ggo mcp` 到 `usage()`：

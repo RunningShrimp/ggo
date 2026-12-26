@@ -290,3 +290,114 @@ func TestRoleMenuEscalationAndAdminKeyGuard(t *testing.T) {
 		"menuIds": []int64{101, 1114},
 	}).Do().AssertStatus(403)
 }
+
+// TestLoadPermsIgnoresInactiveAndDeletedRoles verifies that disabling (status='1')
+// or soft-deleting (del_flag='2') a role — including an admin role — revokes its
+// permissions and admin expansion from loadPerms and /getInfo.
+func TestLoadPermsIgnoresInactiveAndDeletedRoles(t *testing.T) {
+	ta, db, _ := newRuoYiAppWithOperLog(t)
+	adminToken := login(t, ta, "admin", "admin123")
+
+	authSvc, err := NewAuthService(
+		WithAuthDB(db),
+		WithSecret([]byte("ruoyi-test-secret-32-bytes-long!")),
+	)
+	if err != nil {
+		t.Fatalf("new auth service: %v", err)
+	}
+
+	// Create a non-admin role (role 3) with menu 1004 (system:user:remove) and user 3.
+	ta.Post("/system/role").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"roleName": "删除员", "roleKey": "remover", "roleSort": 5, "status": "0",
+		"menuIds": []int64{1004},
+	}).Do().AssertStatus(200)
+	ta.Post("/system/user").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"userName": "remover", "nickName": "删除员", "password": "Test@123456",
+		"deptId": 100, "roleIds": []int64{3}, "status": "0",
+	}).Do().AssertStatus(200)
+	remToken := login(t, ta, "remover", "Test@123456")
+
+	// Baseline: active non-admin role grants system:user:remove.
+	var info GetInfoResp
+	ta.Get("/getInfo").Header("Authorization", "Bearer "+remToken).Do().AssertStatus(200).Decode(&info)
+	if !containsString(info.Perms, "system:user:remove") {
+		t.Fatalf("expected active role to grant system:user:remove, got %v", info.Perms)
+	}
+
+	// Disable non-admin role (status='1') -> revoked in loadPerms and /getInfo.
+	if _, err := db.Exec(`UPDATE sys_role SET status = '1' WHERE role_id = 3`); err != nil {
+		t.Fatalf("disable role 3: %v", err)
+	}
+	perms, err := authSvc.loadPerms(context.Background(), 3)
+	if err != nil {
+		t.Fatalf("loadPerms disabled role: %v", err)
+	}
+	if len(perms) != 0 {
+		t.Fatalf("expected disabled non-admin role perms empty, got %v", perms)
+	}
+	info = GetInfoResp{}
+	ta.Get("/getInfo").Header("Authorization", "Bearer "+remToken).Do().AssertStatus(200).Decode(&info)
+	if len(info.Perms) != 0 {
+		t.Fatalf("expected /getInfo perms empty for disabled role, got %v", info.Perms)
+	}
+
+	// Re-enable then soft-delete non-admin role (del_flag='2') -> revoked in loadPerms and /getInfo.
+	if _, err := db.Exec(`UPDATE sys_role SET status = '0', del_flag = '2' WHERE role_id = 3`); err != nil {
+		t.Fatalf("soft-delete role 3: %v", err)
+	}
+	perms, err = authSvc.loadPerms(context.Background(), 3)
+	if err != nil {
+		t.Fatalf("loadPerms soft-deleted role: %v", err)
+	}
+	if len(perms) != 0 {
+		t.Fatalf("expected soft-deleted non-admin role perms empty, got %v", perms)
+	}
+	info = GetInfoResp{}
+	ta.Get("/getInfo").Header("Authorization", "Bearer "+remToken).Do().AssertStatus(200).Decode(&info)
+	if len(info.Perms) != 0 {
+		t.Fatalf("expected /getInfo perms empty for soft-deleted role, got %v", info.Perms)
+	}
+
+	// Disable admin role (role_id=1, status='1') -> no admin expansion in loadPerms or /getInfo.
+	if _, err := db.Exec(`UPDATE sys_role SET status = '1' WHERE role_id = 1`); err != nil {
+		t.Fatalf("disable admin role: %v", err)
+	}
+	perms, err = authSvc.loadPerms(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("loadPerms disabled admin role: %v", err)
+	}
+	if len(perms) != 0 {
+		t.Fatalf("expected disabled admin role perms empty, got %v", perms)
+	}
+	info = GetInfoResp{}
+	ta.Get("/getInfo").Header("Authorization", "Bearer "+adminToken).Do().AssertStatus(200).Decode(&info)
+	if len(info.Perms) != 0 || len(info.RoleKeys) != 0 {
+		t.Fatalf("expected /getInfo empty for disabled admin role, got roles=%v perms=%v", info.RoleKeys, info.Perms)
+	}
+
+	// Re-enable then soft-delete admin role (role_id=1, del_flag='2') -> no admin expansion.
+	if _, err := db.Exec(`UPDATE sys_role SET status = '0', del_flag = '2' WHERE role_id = 1`); err != nil {
+		t.Fatalf("soft-delete admin role: %v", err)
+	}
+	perms, err = authSvc.loadPerms(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("loadPerms soft-deleted admin role: %v", err)
+	}
+	if len(perms) != 0 {
+		t.Fatalf("expected soft-deleted admin role perms empty, got %v", perms)
+	}
+	info = GetInfoResp{}
+	ta.Get("/getInfo").Header("Authorization", "Bearer "+adminToken).Do().AssertStatus(200).Decode(&info)
+	if len(info.Perms) != 0 || len(info.RoleKeys) != 0 {
+		t.Fatalf("expected /getInfo empty for soft-deleted admin role, got roles=%v perms=%v", info.RoleKeys, info.Perms)
+	}
+}
+
+func containsString(ss []string, target string) bool {
+	for _, s := range ss {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}

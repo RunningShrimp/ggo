@@ -1,35 +1,44 @@
 # gGo
 
-gGo 是一个基于 `net/http` 的 Go Web 框架。写一个接口时，你在路由上声明谁能访问，在 Go 结构体上写清楚参数和校验规则。gGo 据此解析请求、校验参数，并生成 OpenAPI 3.1 文档。
+gGo 是一个基于 `net/http` 的模块化 Go Web 与微服务框架（当前版本：`v0.6.0-rc`，多模块 `go.work` 工作区，共 **19** 个独立模块）。
 
-[核心包](core/) 只依赖 Go 标准库。已有的 HTTP 服务可以用 `app.Handler()` 接入 gGo，也可以用 `core.Raw` 把现有的 `http.Handler` 挂到 gGo 路由上。
+写一个接口时，你在路由上显式声明访问策略（`httpx.Public`、`httpx.RequireAuth` 或 `httpx.RequirePerm`），在 Go 结构体上通过标签声明绑定来源与校验规则。`core/` 仅依赖 Go 标准库（零第三方依赖、零 `unsafe`），启动期编译绑定与校验计划，热路径保持无反射执行。
+
+## 多模块工作区布局（`go.work`）
+
+仓库通过 [go.work](go.work) 组织为 19 个单向隔离的 Go 模块（Go `1.26.0` minimum / `1.27.5` toolchain）：
+
+- **核心层（仅标准库）**：[core/](core/) — 拆分为四个子包：`core/contract`（错误语义与身份主体）、`core/spi`（纯标准库端口接口）、`core/host`（6 阶段生命周期与健康探针编排）、`core/httpx`（安全绑定、校验、中间件与路由引擎）。
+- **轻量工具层（仅依赖 `core` + 标准库）**：[kit/](kit/) — `kit/config`、`kit/auth`、`kit/data`、`kit/obs`、`kit/resilience`、`kit/jobs`。
+- **生态适配器（独立模块，按需引入）**：
+  - [contrib/config/yaml](contrib/config/yaml/)、[contrib/config/nacos](contrib/config/nacos/)
+  - [contrib/auth/oidc](contrib/auth/oidc/)
+  - [contrib/obs/otel](contrib/obs/otel/)、[contrib/obs/prom](contrib/obs/prom/)
+  - [contrib/openapi](contrib/openapi/)
+  - [contrib/registry/nacos](contrib/registry/nacos/)
+  - [contrib/data/pgx](contrib/data/pgx/)
+  - [contrib/broker/nats](contrib/broker/nats/)
+  - [contrib/resilience/redis](contrib/resilience/redis/)
+  - [contrib/transport/grpc](contrib/transport/grpc/)
+- **工具链与测试（位于运行时依赖链之外）**：[analyzer/](analyzer/)（`GGO001`–`GGO009` 静态规则）、[cmd/ggo/](cmd/ggo/)（CLI 与官方 MCP SDK 服务）、[testkit/](testkit/)（内存 HTTP 测试客户端）。
+- **根模块与示例**：`.`（工作区根模块）、[examples/](examples/)、[examples/interop-nacos-java](examples/interop-nacos-java/)。
 
 ## 快速开始
 
-在自己的 Go 模块中安装 gGo。
-
-```sh
-go get github.com/RunningShrimp/ggo@v0.4.0
-```
-
-需要为不同端点选择不同的认证方式时，参见[多种凭证共用一个 App](docs/core-api-spec.md#多种凭证共用一个-app)。
-
-运行订单示例时，先克隆 [RunningShrimp/ggo](https://github.com/RunningShrimp/ggo)。
+在独立模块中消费核心能力时，按需引入对应子模块（`core` 零第三方依赖，可单独验证 `GOWORK=off go list -C core -m all`）：
 
 ```sh
 git clone https://github.com/RunningShrimp/ggo.git
 cd ggo
 ```
 
-本仓库需要 [Go 1.26.0 或更高版本](go.mod)。先在仓库根目录启动[订单示例](examples/order/)，再用 `curl` 发送请求。
+启动[订单垂直切片示例](examples/order/)：
 
 ```sh
-go run ./examples/order
+cd examples && go run ./order
 ```
 
-服务监听 `127.0.0.1:8080`。示例把订单保存在内存里，重启后会清空，无需安装数据库。
-
-另开一个终端，以 Alice 的身份买两支笔。
+服务监听 `127.0.0.1:8080`，数据保存在内存中。另开一个终端以 Alice 的身份创建订单：
 
 ```sh
 curl -i http://127.0.0.1:8080/v1/orders \
@@ -39,70 +48,32 @@ curl -i http://127.0.0.1:8080/v1/orders \
   -d '{"sku":"sku-pen","quantity":2}'
 ```
 
-创建成功会返回 `201 Created`。刚启动服务时，第一笔订单的响应体如下。
-
-```json
-{"id":"ord-000001","sku":"sku-pen","quantity":2,"status":"pending","amount_yen":300}
-```
-
-换成 Bob，试着查询 Alice 的订单。如果你已经创建了多笔订单，记得换成上一步返回的 `id`。
+成功返回 `201 Created`。换成 Bob 查询 Alice 的订单（按实际返回的 `id` 替换）：
 
 ```sh
 curl -i http://127.0.0.1:8080/v1/orders/ord-000001 \
   -H 'X-Demo-User: bob'
 ```
 
-这次会收到 `403 Forbidden`，响应里的 `error.code` 是 `ORDER_NOT_OWNED`。把 `bob` 改回 `alice`，就能读到这笔订单。
+Bob 通过了路由层的 `httpx.RequireAuth()`，随后在 [examples/order/service.go](examples/order/service.go) 中被行级归属校验拦截，返回 `403 Forbidden`（错误码 `ORDER_NOT_OWNED`）。
 
-> 示例直接信任客户端传来的 `X-Demo-*` 请求头，仅供本地演示。实际服务请用 `core.WithAuthVerifier` 接入自己的身份校验器，或使用 [kit/auth](kit/auth/) 提供的 JWT、API Key 校验器。
+> 示例直接信任 `X-Demo-*` 请求头，仅供本地演示。生产环境请通过 `httpx.WithAuthVerifier` 接入 [kit/auth](kit/auth/)（API Key）或 [contrib/auth/oidc](contrib/auth/oidc/)（JWT / JWKS / OIDC）。
 
-## 为什么 Bob 登录后还是看不到订单？
+## 使用 `core/host` + `core/httpx` 编写服务
 
-先看 [module.go](examples/order/module.go) 里的两条路由。这里省略了接口说明。
-
-```go
-v1 := r.Group("/v1")
-core.Post(v1, "/orders", m.create, core.RequirePerm("order:create"), core.StatusCode(201))
-core.Get(v1, "/orders/{id}", m.get, core.RequireAuth())
-```
-
-创建订单需要 `order:create` 权限，查询订单只要求登录。Bob 通过了路由的身份检查，接下来 [service.go](examples/order/service.go) 里的 `canAccess` 还要核对订单归属。同一租户内，只有下单人和持有 `order:admin` 权限的用户才能查看这笔订单。示例用 `X-Demo-Tenant` 区分租户，未传时使用空租户。
-
-公开接口也要写明 `core.Public()`。默认情况下，如果某条路由缺少访问策略，或服务有受保护的路由却没有配置身份校验器，`core.NewApp` 会返回错误。
-
-## 请求参数怎么校验？
-
-请求字段定义在 [contract.go](examples/order/contract.go) 里。
-
-```go
-type CreateOrderReq struct {
-	SKU      string `json:"sku" validate:"required,min=1,max=64"`
-	Quantity int    `json:"quantity" validate:"required,min=1,max=1000"`
-}
-```
-
-把下单请求里的 `quantity` 改成 `1001`，gGo 会在调用 `m.create` 前返回 `400 Bad Request`。服务运行时，打开 [OpenAPI 文档](http://127.0.0.1:8080/docs/openapi.json) 就能看到同一个上限。[接口清单](http://127.0.0.1:8080/docs) 还列出了每条路由的访问策略和源码位置。
-
-## 写一个自己的接口
-
-一个业务模块只需实现 `Name()` 和 `Routes(*core.Router)`。在 [main.go](examples/order/main.go) 里，订单服务通过 `core.WithModules` 注册模块，再用 `app.Run` 启动服务。
-
-<details>
-<summary>展开完整示例，写一个公开的问候接口</summary>
-
-在仓库根目录新建 `hello/main.go`，填入下面的代码。示例使用 8081 端口，可以和订单服务一起运行。
+路由注册在 [examples/order/module.go](examples/order/module.go) 中声明显式鉴权策略；服务启动由 `core/host` 统一编排：
 
 ```go
 package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
+	"os"
 
-	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/httpx"
 )
-
-type greeter struct{}
 
 type helloReq struct {
 	Name string `json:"name" validate:"required,max=64"`
@@ -112,93 +83,98 @@ type helloResp struct {
 	Message string `json:"message"`
 }
 
-func (greeter) Name() string { return "greeter" }
-
-func (greeter) Routes(r *core.Router) {
-	core.Post(r, "/hello", hello, core.Public())
-}
-
-func hello(_ *core.Context, req *helloReq) (*helloResp, error) {
-	return &helloResp{Message: "你好，" + req.Name}, nil
+func hello(_ context.Context, req helloReq) (helloResp, error) {
+	return helloResp{Message: "你好，" + req.Name}, nil
 }
 
 func main() {
-	app, err := core.NewApp(core.WithAddr("127.0.0.1:8081"), core.WithModules(greeter{}))
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	srv, err := httpx.New(
+		httpx.WithName("greeter"),
+		httpx.WithAddr("127.0.0.1:8081"),
+		httpx.WithLogger(logger),
+	)
 	if err != nil {
-		log.Fatal(err)
+		logger.Error("init server", "err", err)
+		os.Exit(1)
 	}
-	if err := app.Run(context.Background()); err != nil {
-		log.Fatal(err)
+	httpx.Post(srv, "/hello", hello, httpx.Public())
+	if err := srv.Build(); err != nil {
+		logger.Error("build server", "err", err)
+		os.Exit(1)
+	}
+	h, err := host.New(host.WithLogger(logger), host.WithTransports(srv))
+	if err != nil {
+		logger.Error("init host", "err", err)
+		os.Exit(1)
+	}
+	if err := h.Run(context.Background()); err != nil {
+		logger.Error("host exited", "err", err)
+		os.Exit(1)
 	}
 }
 ```
 
-在仓库根目录执行 `go run ./hello`，然后另开一个终端发送请求。
+OpenAPI 3.1.0 文档默认不随 `core/httpx` 启用；需要对外暴露时，通过独立模块 [contrib/openapi](contrib/openapi/) 构造处理器，并显式传给 `httpx.WithDocsEnabled(true)` 与 `httpx.WithDocsHandler(...)`。
 
-```sh
-curl -sS http://127.0.0.1:8081/hello \
-  -H 'Content-Type: application/json' \
-  -d '{"name":"小林"}'
-```
+## 能力划分：`kit/*` vs `contrib/*`
 
-服务会返回 `{"message":"你好，小林"}`。
+`kit/*` 仅依赖 `core` 与标准库，不含外部协议或重型 SDK；需要第三方生态能力时按需引入独立的 `contrib/*` 模块：
 
-</details>
+| 能力域 | `kit/*`（仅 `core` + stdlib） | `contrib/*`（独立模块） |
+| --- | --- | --- |
+| 配置 | [kit/config](kit/config/)（JSON、Env、`secretfile`、递归脱敏、`Dynamic[T]`） | [contrib/config/yaml](contrib/config/yaml/)、[contrib/config/nacos](contrib/config/nacos/) |
+| 鉴权 | [kit/auth](kit/auth/)（恒时比对 `APIKeyVerifier`、原子轮换） | [contrib/auth/oidc](contrib/auth/oidc/)（JWT / JWKS / OIDC） |
+| 观测 | [kit/obs](kit/obs/)（`slog` 结构化日志、脱敏、`AdminServer`、pprof 开关） | [contrib/obs/otel](contrib/obs/otel/)（OpenTelemetry）、[contrib/obs/prom](contrib/obs/prom/)（Prometheus） |
+| 数据 | [kit/data](kit/data/)（`database/sql` 连接池、事务、`Savepoint`、`sqltx`） | [contrib/data/pgx](contrib/data/pgx/)（PostgreSQL `pgxpool`） |
+| 韧性 | [kit/resilience](kit/resilience/)（分片本地限流、熔断器、重试、`OutboundRoundTripper`） | [contrib/resilience/redis](contrib/resilience/redis/)（Redis 分布式限流） |
+| 异步任务 / 消息 | [kit/jobs](kit/jobs/)（进程内有界重试 `Pool`） | [contrib/broker/nats](contrib/broker/nats/)（NATS / JetStream） |
+| 传输 / 注册 / 文档 | `core/httpx`（`net/http`） | [contrib/transport/grpc](contrib/transport/grpc/)、[contrib/registry/nacos](contrib/registry/nacos/)、[contrib/openapi](contrib/openapi/)（OpenAPI 3.1.0） |
 
-## 测试接口
+## 示例项目
 
-[订单测试](examples/order/order_test.go) 用 [testkit](testkit/) 在内存里发送 HTTP 请求。测试里用 `AsUser("alice", "order:create")` 指定用户和权限，无需启动服务或手写请求头。
+- **基础垂直切片**：[examples/order](examples/order/)（内存订单服务）与 [examples/orderkit](examples/orderkit/)（接入 `kit/*` 组件）。
+- **Clean Arch 单体→微服务双装配**：同一份 [examples/internal/modules/order](examples/internal/modules/order/) 领域与应用层代码，分别装配为单体 [examples/cmd/monolith](examples/cmd/monolith/)（进程内定价 + SQLite + HTTP）与微服务 [examples/cmd/order-svc](examples/cmd/order-svc/)（远程 HTTP 定价 + 熔断 + gRPC + OTel）。
+- **RuoYi 后台演示**：[examples/ruoyi](examples/ruoyi/)（SQLite + RBAC + 安全回归）。后端启动须显式传 `--demo`（生产通过 `--jwt-secret` / `RUOYI_JWT_SECRET` 注入密钥）：
+  ```sh
+  cd examples/ruoyi && go run . --demo -addr :8080
+  ```
+  上游前端已移出仓库，需通过 [scripts/fetch-ruoyi-ui.sh](scripts/fetch-ruoyi-ui.sh) 并提供固定 `RUOYI_UI_SHA256` 校验和拉取（默认 fail-closed）。
+- **Nacos / Java 互通测试驱动**：[examples/interop-nacos-java](examples/interop-nacos-java/)（默认跑本地协议模拟演练；真实 Nacos Server + JVM Spring Cloud Alibaba 实测见[发布清单](docs/sdd/v1.0-rc-release-checklist.md)）。
 
-```sh
-go test -v ./examples/order
-```
+## `cmd/ggo` 命令行与 MCP
 
-## 按需选用 kit
+在 `cmd/ggo` 模块下运行（或先 `go build ./cmd/ggo`）：
 
-| 包 | 用途 |
+| 命令 | 用途 |
 | --- | --- |
-| [config](kit/config/) | 从配置文件、环境变量和密钥文件读取配置 |
-| [auth](kit/auth/) | 校验 JWT 和 API Key，缓存 JWKS 公钥 |
-| [data](kit/data/) | 管理数据库连接池、事务和保存点 |
-| [jobs](kit/jobs/) | 在后台处理任务，限制队列长度和并发数 |
-| [obs](kit/obs/) | 记录带请求 ID 的结构化日志，导出 Prometheus 指标 |
-| [resilience](kit/resilience/) | 限制并发和请求速率，设置熔断与重试策略 |
+| `ggo new <app>` | 生成多模块就绪的 Clean Arch 工程骨架 |
+| `ggo gen module <name>` | 生成垂直切片模块（`domain`/`app`/`contract`/`adapter`） |
+| `ggo check [--mode=diff\|audit] [--format=json]` | 运行 `analyzer` 静态门禁（`GGO001`–`GGO009`，支持 `--config=ggo.json`） |
+| `ggo map [--module=...] [--format=json\|md]` | 基于 AST/Types 提取路由、鉴权与依赖图（可选 `--snapshot`） |
+| `ggo docs [--out=...]` | 输出 `openapi.json` 与 `llms.txt` |
+| `ggo sdk gen --lang go\|java\|ts --spec FILE --out DIR` | 封装 `oapi-codegen` / `openapi-generator` 生成客户端 SDK |
+| `ggo delta --old FILE --new FILE` | 双向 OpenAPI 3.1.0 契约 diff |
+| `ggo baseline prune` | 清除失效的 `.ggo-baseline.json` 条目 |
+| `ggo mcp --root .` | 通过官方 `modelcontextprotocol/go-sdk` 启动 stdio MCP 服务 |
 
-[orderkit](examples/orderkit/main.go) 展示了如何把 JWT 校验、限流和后台任务接入订单服务。想看数据库读写和权限管理，可以从 [若依示例](examples/ruoyi/) 入手，它使用 SQLite 存储数据。
+## 开发与本地门禁
 
-## 参与开发
-
-设计原则是**每一行代码都是负担**。参见[架构与取舍](docs/architecture.md)和[基于 v0.4.0 的工程审查](docs/architecture-review-v0.4.md)，后者列出了单体、微服务、Nacos 和自有 SDK 的接入边界。
-
-在仓库根目录运行以下命令。当前 [CI](.github/workflows/ci.yml) 使用 Go 1.27。
+设计原则是**每一行代码都是负担**。在仓库根目录运行本地全量 CI（遍历全部 19 个模块执行 `gofmt`、`go build`、`go vet`、`golangci-lint` v2、`go test -race -count=1`、`ggo check --mode=audit`、三条依赖边界、`core/` 零 `unsafe` 与 `scripts/check_vuln.sh`）：
 
 ```sh
-go build ./...
-go test -race -count=1 ./...
-go vet ./...
-test -z "$(gofmt -l . | grep -v -e testdata -e '.gomodcache')"
-go run ./cmd/ggo check --mode=audit --format=json
-bash scripts/check_vuln.sh
+bash scripts/ci_local.sh
 ```
 
-`ggo check` 会检查跨模块导入、重复处理错误、遗漏鉴权策略等问题。开发时可以用 `go run ./cmd/ggo check --mode=diff --format=json` 只检查相对 `HEAD` 有改动的文件。全部九条规则见 [analyzer/rules.go](analyzer/rules.go)。
-
-改动 `core/` 的请求处理热路径时，再运行基准测试。
+也可按需使用 [Makefile](Makefile) 目标：`make build`、`make vet`、`make lint`、`make test-race`、`make audit`、`make check`。改动 `core/httpx/` 热路径时运行基准测试：
 
 ```sh
-go test -bench=. -benchmem -count=6 ./core/...
-```
-
-要让 MCP 客户端查看项目结构、检查路由权限、分析改动或运行测试，可将客户端的工作目录设为仓库根目录，通过标准输入输出启动服务。
-
-```sh
-go run ./cmd/ggo mcp --root .
+cd core && go test -run=^$ -bench=. -benchmem -count=6 ./httpx/...
 ```
 
 ## 参考文档
 
-- [架构与设计决策](docs/architecture.md) 和 [详细设计](docs/design/)
-- [Core 与 Kit API 规范](docs/core-api-spec.md)
-- [测试、静态分析和 MCP 工具](docs/harness-and-boundaries.md)
-- [开发路线图](docs/roadmap.md)
-- [贡献指南](CONTRIBUTING.md) 和 [变更记录](CHANGELOG.md)
+- [SDD 规格体系与发布清单](docs/sdd/README.md)（含[架构宪法](docs/sdd/constitution.md)与 [v1.0-rc 发布清单](docs/sdd/v1.0-rc-release-checklist.md)）
+- [架构与设计决策](docs/architecture.md) 与 [Core / Kit API 规范](docs/core-api-spec.md)
+- [Harness、静态分析与 MCP](docs/harness-and-boundaries.md)
+- [贡献指南](CONTRIBUTING.md) 与 [变更记录](CHANGELOG.md)

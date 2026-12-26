@@ -283,7 +283,7 @@ func loadDetail(s *AuthService, ctx context.Context, u *SysUser) (*SysUser, []st
 func (s *AuthService) loadPerms(ctx context.Context, userID int64) ([]string, error) {
 	isAdmin, err := queryInt64(s.db,
 		`SELECT COUNT(1) FROM sys_user_role ur JOIN sys_role r ON r.role_id = ur.role_id
-		 WHERE ur.user_id = ? AND r.role_key = 'admin'`, userID)
+		 WHERE ur.user_id = ? AND r.role_key = 'admin' AND r.status = '0' AND r.del_flag = '0'`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: check admin: %w", err)
 	}
@@ -298,7 +298,8 @@ func (s *AuthService) loadPerms(ctx context.Context, userID int64) ([]string, er
 			`SELECT DISTINCT m.perms FROM sys_menu m
 			 JOIN sys_role_menu rm ON rm.menu_id = m.menu_id
 			 JOIN sys_user_role ur ON ur.role_id = rm.role_id
-			 WHERE ur.user_id = ? AND m.perms <> '' AND m.status = '0'`, userID)
+			 JOIN sys_role r ON r.role_id = ur.role_id
+			 WHERE ur.user_id = ? AND r.status = '0' AND r.del_flag = '0' AND m.perms <> '' AND m.status = '0'`, userID)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: query perms: %w", err)

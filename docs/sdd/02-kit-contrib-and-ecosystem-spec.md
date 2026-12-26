@@ -8,7 +8,7 @@
 
 全部 `kit/*` 包遵循统一构造器规范（P3）：选项签名为 `type Option func(*cfg) error`，拒绝或安全忽略 `nil` option，**删除全部 11 个无人接收的僵尸导出 `*Config` 结构体**；**严禁在 `kit/*` 手写 YAML、JWT/JWKS/OIDC、Prometheus 文本编码器或分布式 Tracer**（P9）。
 
-> 注：下表逐包数字为原设计期的软参考目标，Stage 1 正式硬门禁为 `kit/` 合计 **≤ 2,300** 非测试 Go 物理行（Ruling S1-11；当前实测 `2,244` LOC，因诚实保留了 `Dynamic[T]`、`Savepoint`、分片限流、滚动窗口熔断器、`OutboundRoundTripper` 与进程内有界重试 `Pool` 等 v0.5 微服务韧性能力）。
+> 注：下表逐包数字为原设计期的软参考目标，Stage 1 正式硬门禁为 `kit/` 合计 **≤ 2,300** 非测试 Go 物理行（Ruling S1-11；当前实测 `2,298` LOC，因诚实保留了 `Dynamic[T]`、`Savepoint`、分片限流、滚动窗口熔断器、`OutboundRoundTripper` 与进程内有界重试 `Pool` 等 v0.5 微服务韧性能力）。
 
 | 子包 | LOC 天花板 | 删除 / 迁出项 | 保留与硬化的核心能力 | 需求编号 |
 |---|---:|---|---|---|
