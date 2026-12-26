@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// Middleware 包装下一个处理器；返回 false 表示响应已写、终止链。
+// Middleware 包装下一个处理器，提前响应时不调用 next。
 type Middleware func(http.Handler) http.Handler
 
 // chainMiddleware 由外到内组装中间件。
@@ -130,19 +130,6 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// bufferWriter 先编码到池化 buffer 再落盘，杜绝半截响应（docs/design/01 §2 步骤 10）。
-type bufferWriter struct {
-	w      http.ResponseWriter
-	buf    *bytes.Buffer
-	status int
-}
-
-func (bw *bufferWriter) Header() http.Header { return bw.w.Header() }
-
-func (bw *bufferWriter) WriteHeader(code int) { bw.status = code }
-
-func (bw *bufferWriter) Write(p []byte) (int, error) { return bw.buf.Write(p) }
-
 // responseBufferPool 池化响应缓冲；超过 64KB 的缓冲不归还（防驻留大对象）。
 const maxPooledBuffer = 64 << 10
 
@@ -160,15 +147,6 @@ func putResponseBuffer(b *bytes.Buffer) {
 	}
 	b.Reset()
 	responseBufferPool.Put(b)
-}
-
-// encodeJSONValue 把响应值编码为 JSON（用于 buffer 后整体写出）。
-func encodeJSONValue(v any) ([]byte, error) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
-	}
-	return b, nil
 }
 
 // writeError 统一错误写出：编码到 buffer、一次性 WriteHeader+Write。

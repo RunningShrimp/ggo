@@ -12,7 +12,7 @@ type RetryConfig struct {
 	// MaxAttempts 是总尝试次数（含首次），必须 >= 1；1 表示不重试。
 	MaxAttempts int
 	// BaseDelay 是首次重试的基础退避；MaxDelay 是退避上限（Full Jitter 在
-	// [0, min(MaxDelay, BaseDelay*2^attempt)] 内均匀取值，防惊群）。
+	// [0, min(MaxDelay, BaseDelay*2^(attempt-1))) 内均匀取值，防惊群）。
 	BaseDelay time.Duration
 	MaxDelay  time.Duration
 	// IsRetryable 判断错误是否可重试；nil 表示所有错误可重试。
@@ -22,8 +22,7 @@ type RetryConfig struct {
 }
 
 // Retry 以指数退避 + Full Jitter 重试 fn，直到成功、次数用尽、错误不可重试
-// 或 ctx 取消。等待一律通过 select 监听 ctx.Done 与 timer.C，取消信号毫秒级
-// 生效，且每次 defer timer.Stop 防泄漏。
+// 或 ctx 取消。每次尝试前检查取消，退避等待也可被取消。
 func Retry(ctx context.Context, cfg RetryConfig, fn func(ctx context.Context, attempt int) error) error {
 	if ctx == nil {
 		return fmt.Errorf("resilience: Retry requires a non-nil context")
@@ -40,12 +39,11 @@ func Retry(ctx context.Context, cfg RetryConfig, fn func(ctx context.Context, at
 	if cfg.MaxDelay <= 0 {
 		cfg.MaxDelay = 2 * time.Second
 	}
-	if cfg.MaxDelay < cfg.BaseDelay {
-		cfg.MaxDelay = cfg.BaseDelay
-	}
-
-	var lastErr error
-	for attempt := 1; attempt <= cfg.MaxAttempts; attempt++ {
+	limit := min(cfg.BaseDelay, cfg.MaxDelay)
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		err := fn(ctx, attempt)
 		if err == nil {
 			return nil
@@ -53,29 +51,18 @@ func Retry(ctx context.Context, cfg RetryConfig, fn func(ctx context.Context, at
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		lastErr = err
-		if attempt == cfg.MaxAttempts {
-			break
-		}
-		if cfg.IsRetryable != nil && !cfg.IsRetryable(err) {
+		if attempt == cfg.MaxAttempts || (cfg.IsRetryable != nil && !cfg.IsRetryable(err)) {
 			return err
 		}
 
-		// 指数退避 + Full Jitter：delay ∈ [0, cap)，cap 随尝试翻倍直至 MaxDelay。
-		cap := cfg.BaseDelay << uint(attempt-1)
-		if cap > cfg.MaxDelay {
-			cap = cfg.MaxDelay
-		}
-		delay := time.Duration(rand.Int64N(int64(cap)))
-
-		timer := time.NewTimer(delay)
+		timer := time.NewTimer(time.Duration(rand.Int64N(int64(limit))))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
 		case <-timer.C:
-			timer.Stop()
 		}
+		// 翻倍前先限制增量，避免 time.Duration 溢出。
+		limit += min(limit, cfg.MaxDelay-limit)
 	}
-	return lastErr
 }

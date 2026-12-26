@@ -1,14 +1,17 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/RunningShrimp/ggo/cmd/ggo/internal/contract"
 )
 
 // Delta finding kinds for the R3 cross-version contract comparison
@@ -45,7 +48,7 @@ type deltaSnapshot struct {
 }
 
 type deltaOp struct {
-	Security    *[]map[string][]string     `json:"security"`
+	Security    []map[string][]string      `json:"security"`
 	Responses   map[string]json.RawMessage `json:"responses"`
 	RequestBody *deltaRequestBody          `json:"requestBody"`
 	Parameters  []deltaParameter           `json:"parameters"`
@@ -97,28 +100,6 @@ func loadDeltaSnapshot(path string, start time.Time) (*deltaSnapshot, error) {
 	return &doc, nil
 }
 
-// deltaClaims extracts the single security claim of an operation.
-// ok is false for missing declarations, empty claims (protected with no
-// credential mapping) and ambiguous multi-claim operations; those are
-// input problems, never guesses.
-func deltaClaims(sec *[]map[string][]string) (scheme string, perms []string, ok bool) {
-	if sec == nil || len(*sec) != 1 {
-		return "", nil, false
-	}
-	claim := (*sec)[0]
-	if len(claim) != 1 {
-		return "", nil, false
-	}
-	for name, ps := range claim {
-		return name, ps, true
-	}
-	return "", nil, false
-}
-
-func deltaIsPublic(sec *[]map[string][]string) bool {
-	return sec != nil && len(*sec) == 0
-}
-
 // contractDelta compares a baseline snapshot against a candidate snapshot
 // and reports caller-visible differences classified by kind. Source digest
 // mismatches and protected operations without a declared credential
@@ -139,63 +120,22 @@ func contractDelta(oldPath, newPath string) ([]DeltaFinding, error) {
 	}
 	var findings []DeltaFinding
 	inputProblem := false
-	pathSet := map[string]bool{}
-	for p := range oldDoc.Paths {
-		pathSet[p] = true
-	}
-	for p := range newDoc.Paths {
-		pathSet[p] = true
-	}
-	paths := make([]string, 0, len(pathSet))
-	for p := range pathSet {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-	for _, p := range paths {
-		oldOps, hasOld := oldDoc.Paths[p]
-		newOps, hasNew := newDoc.Paths[p]
-		if !hasOld || !hasNew {
-			if !hasNew {
-				for m := range oldOps {
-					findings = append(findings, DeltaFinding{Kind: DeltaRouteRemoved, Method: strings.ToUpper(m), Path: p, Detail: "route present in baseline only; callers may break"})
-				}
-			}
-			continue
-		}
-		methodSet := map[string]bool{}
-		for m := range oldOps {
-			methodSet[m] = true
-		}
-		for m := range newOps {
-			methodSet[m] = true
-		}
-		methods := make([]string, 0, len(methodSet))
-		for m := range methodSet {
-			methods = append(methods, m)
-		}
-		sort.Strings(methods)
-		for _, m := range methods {
-			o, okOld := oldOps[m]
-			n, okNew := newOps[m]
-			if !okOld || !okNew {
-				if !okNew {
-					findings = append(findings, DeltaFinding{Kind: DeltaRouteRemoved, Method: strings.ToUpper(m), Path: p, Detail: "route present in baseline only; callers may break"})
-				}
+	for p, oldOps := range oldDoc.Paths {
+		for m, o := range oldOps {
+			n, ok := newDoc.Paths[p][m]
+			method := strings.ToUpper(m)
+			if !ok {
+				findings = append(findings, DeltaFinding{Kind: DeltaRouteRemoved, Method: method, Path: p, Detail: "route present in baseline only; callers may break"})
 				continue
 			}
-			fs, problem := deltaCompareOp(strings.ToUpper(m), p, o, n)
+			fs, problem := deltaCompareOp(method, p, o, n)
 			findings = append(findings, fs...)
 			inputProblem = inputProblem || problem
 		}
 	}
-	sort.Slice(findings, func(i, j int) bool {
-		if findings[i].Path != findings[j].Path {
-			return findings[i].Path < findings[j].Path
-		}
-		if findings[i].Method != findings[j].Method {
-			return findings[i].Method < findings[j].Method
-		}
-		return findings[i].Kind < findings[j].Kind
+	slices.SortFunc(findings, func(a, b DeltaFinding) int {
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Method, b.Method),
+			cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Detail, b.Detail))
 	})
 	if inputProblem {
 		return findings, ErrInputProblem
@@ -206,27 +146,23 @@ func contractDelta(oldPath, newPath string) ([]DeltaFinding, error) {
 func deltaCompareOp(method, path string, o, n deltaOp) ([]DeltaFinding, bool) {
 	var out []DeltaFinding
 	problem := false
-	oScheme, oPerms, oOK := deltaClaims(o.Security)
-	nScheme, nPerms, nOK := deltaClaims(n.Security)
-	if !deltaIsPublic(o.Security) && !oOK {
-		out = append(out, DeltaFinding{Kind: DeltaInputProblem, Method: method, Path: path, Detail: "baseline operation is protected but declares no credential mapping; refusing to certify"})
+	oScheme, oPerms, oOK := contract.Security(o.Security)
+	nScheme, nPerms, nOK := contract.Security(n.Security)
+	if !oOK {
+		out = append(out, DeltaFinding{Kind: DeltaInputProblem, Method: method, Path: path, Detail: "baseline operation has missing or ambiguous security requirements"})
 		problem = true
 	}
-	if !deltaIsPublic(n.Security) && !nOK {
-		out = append(out, DeltaFinding{Kind: DeltaInputProblem, Method: method, Path: path, Detail: "candidate operation is protected but declares no credential mapping; refusing to certify"})
+	if !nOK {
+		out = append(out, DeltaFinding{Kind: DeltaInputProblem, Method: method, Path: path, Detail: "candidate operation has missing or ambiguous security requirements"})
 		problem = true
 	}
 	if !problem {
 		switch {
-		case deltaIsPublic(o.Security) && deltaIsPublic(n.Security):
-			// both public: no auth delta
-		case deltaIsPublic(o.Security) != deltaIsPublic(n.Security):
-			if deltaIsPublic(n.Security) {
-				out = append(out, DeltaFinding{Kind: DeltaPermWidened, Method: method, Path: path, Detail: "authentication requirement removed: protected in baseline, public in candidate"})
-			} else {
-				out = append(out, DeltaFinding{Kind: DeltaPermTightened, Method: method, Path: path, Detail: "authentication requirement added: public in baseline, protected in candidate"})
-			}
-		default:
+		case oScheme != "" && nScheme == "":
+			out = append(out, DeltaFinding{Kind: DeltaPermWidened, Method: method, Path: path, Detail: "authentication requirement removed: protected in baseline, public in candidate"})
+		case oScheme == "" && nScheme != "":
+			out = append(out, DeltaFinding{Kind: DeltaPermTightened, Method: method, Path: path, Detail: "authentication requirement added: public in baseline, protected in candidate"})
+		case oScheme != "":
 			if oScheme != nScheme {
 				out = append(out, DeltaFinding{Kind: DeltaSchemeChanged, Method: method, Path: path, Detail: fmt.Sprintf("credential scheme %q in baseline vs %q in candidate", oScheme, nScheme)})
 			}
@@ -248,13 +184,13 @@ func deltaCompareOp(method, path string, o, n deltaOp) ([]DeltaFinding, bool) {
 		}
 		out = append(out, deltaResponseFields(method, path, code, oRaw, nRaw)...)
 	}
+	if n.RequestBody != nil && n.RequestBody.Required && (o.RequestBody == nil || !o.RequestBody.Required) {
+		out = append(out, DeltaFinding{Kind: DeltaRequiredParamAdded, Method: method, Path: path, Detail: "request body became required"})
+	}
 	if o.RequestBody != nil && n.RequestBody != nil {
 		if o.RequestBody.Required && !n.RequestBody.Required {
 			out = append(out, DeltaFinding{Kind: DeltaInputProblem, Method: method, Path: path, Detail: "requestBody.required flipped true to false; contract semantics unclear"})
 			problem = true
-		}
-		if !o.RequestBody.Required && n.RequestBody.Required {
-			out = append(out, DeltaFinding{Kind: DeltaRequiredParamAdded, Method: method, Path: path, Detail: "request body became required"})
 		}
 		for ct, oc := range o.RequestBody.Content {
 			nc, ok := n.RequestBody.Content[ct]
@@ -266,13 +202,12 @@ func deltaCompareOp(method, path string, o, n deltaOp) ([]DeltaFinding, bool) {
 			}
 		}
 	}
-	oldParams := map[string]deltaParameter{}
+	oldRequired := map[string]bool{}
 	for _, p := range o.Parameters {
-		oldParams[p.In+":"+p.Name] = p
+		oldRequired[p.In+":"+p.Name] = p.Required
 	}
 	for _, np := range n.Parameters {
-		op, ok := oldParams[np.In+":"+np.Name]
-		if ok && !op.Required && np.Required {
+		if np.Required && !oldRequired[np.In+":"+np.Name] {
 			out = append(out, DeltaFinding{Kind: DeltaRequiredParamAdded, Method: method, Path: path, Detail: "parameter " + np.Name + " (" + np.In + ") is now required"})
 		}
 	}
@@ -321,7 +256,7 @@ func deltaMissing(have, want []string) []string {
 			out = append(out, v)
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

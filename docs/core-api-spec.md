@@ -1,6 +1,6 @@
 # gGo 核心 API 与模块契约规范
 
-- 状态：Draft v1.0
+- 本文包含设计目标。现有实现与未交付项见[工程审查](architecture-review-v0.4.md)。
 - 对应架构文档：`docs/architecture.md`
 - 设计原则：显式优于隐式、构造期失败优于运行期失败、热路径零反射、标准库接口一等公民
 
@@ -73,8 +73,8 @@ func (a *App) Endpoints() []EndpointMeta
 
 生命周期确定性顺序：
 1. `NewApp` 校验所有 Option 与模块重名冲突，构建 `Router` 并预编译所有端点的绑定/校验计划；若存在非法 Tag、缺失鉴权策略（严格模式）或路由冲突，直接返回 `error`。
-2. `Run` 按模块注册顺序依次执行 `Starter.OnStart(ctx)`；任意模块启动失败则立即逆序回滚已启动模块的 `OnStop` 并返回聚合错误（`errors.Join`）。
-3. 收到退出信号后：`/readyz` 置为不可用（503）→ 调用 `http.Server.Shutdown(ctx)` 排空在途请求 → 逆序执行 `Stopper.OnStop(ctx)` → 返回合并后的收尾错误。
+2. `Run` 按模块注册顺序依次执行 `Starter.OnStart(ctx)`（此时 HTTP 尚未监听，仅实现 `Stopper` 的模块也参与后续清理）；任意模块启动失败则立即逆序回滚已启动模块的 `OnStop` 并返回聚合错误（`errors.Join`）。
+3. 收到退出信号后：`/readyz` 置为不可用（503）→ 调用 `http.Server.Shutdown(ctx)` 排空在途请求 → 逆序执行 `Stopper.OnStop(ctx)` → 返回合并后的收尾错误。启动上下文随停止信号取消，在途请求需处理工作池拒绝新任务的情况。
 
 ### 1.2 泛型契约路由与元数据（`Router` & `Handler`）
 
@@ -97,7 +97,7 @@ func Put[Req, Resp any](r *Router, pattern string, h Handler[Req, Resp], opts ..
 func Patch[Req, Resp any](r *Router, pattern string, h Handler[Req, Resp], opts ...EndpointOption)
 func Delete[Req, Resp any](r *Router, pattern string, h Handler[Req, Resp], opts ...EndpointOption)
 
-// 逃生舱：兼容需要完全控制流式传输、SSE、WebSocket 或文件下载的场景。
+// 挂载标准 http.Handler。默认响应包装器未透传 Flush 和 Hijack，不能据此假定支持 SSE 或 WebSocket。
 func Raw(r *Router, method, pattern string, h http.Handler, opts ...EndpointOption)
 
 // 分组与局部中间件（继承父级前缀与中间件，绝不篡改父级状态）。
@@ -283,19 +283,21 @@ my-enterprise-service/
 └── ggo.yaml                    # 架构边界规则、基线文件与门禁配置
 ```
 
-依赖规则（由 `ggo/analyzer` 静态强制执行）：
-- `internal/modules/order` 如需调用 `inventory`，**只能**导入 `inventory` 的公开契约接口（如 `inventory.StockChecker` 定义在 `contract.go` 或 `inventory/contract` 子包），严禁直接导入其内部 `repo` 或未导出实现。
+依赖约定如下。GGO001 检查模块间包导入，装配根由代码评审确认。
+- `internal/modules/order` 如需调用 `inventory`，**只能**导入 `inventory` 的公开契约接口（如 `inventory/contract` 子包，单独命名一个 `contract.go` 文件不能隔离包依赖），严禁直接导入其内部 `repo` 或未导出实现。
 - `cmd/server/main.go` 是唯一的装配根（Composition Root），负责将具体实现注入各模块构造函数。
 
 ---
 
 ## 4. 性能预算与基准门禁
 
-为确保 `gGo` 的契约化抽象不牺牲 Go 原生性能，框架核心层在 CI 中设立量化基准目标（以 Go 1.24+ `b.Loop()` + `benchstat` 度量）：
+以仓内 `core/bench_test.go` 和 H028 修订预算衡量框架核心层。
 
 | 基准场景 | 目标延迟预算 | 目标内存分配 | 守护策略 |
 | :--- | :--- | :--- | :--- |
 | 静态路由 + 空入参/小 JSON 响应 | `< 800 ns/op` | `<= 3 allocs/op` | 复用 `Context` 与编码缓冲，零热路径反射 |
-| 路径参数 + Query + JSON 绑定与校验 | `< 2.5 µs/op` | `<= 8 allocs/op` | 启动期预编译 `bindPlan` 与正则 |
-| 标准中间件链（Recover + OTel + Obs + Auth） | `< 5 µs/op` | `<= 15 allocs/op` | 日志强制 `slog.LogAttrs`，避免接口装箱 |
-| CI 性能回归拦截 | 单次 PR 退化 `< 10%` | 分配次数零无故上涨 | CI 自动运行 `go test -bench=. -benchmem -count=6` 并输出 `benchstat` 对比 |
+| 路径参数 + Query + JSON 绑定与校验 | `< 2.5 µs/op` | `<= 11 allocs/op` | 启动期预编译 `bindPlan` 与正则 |
+| 默认 Handler 链（Recover、RequestID、MaxBody、AccessLog、模拟认证） | `< 5 µs/op` | `<= 18 allocs/op` | 日志强制 `slog.LogAttrs`，避免接口装箱 |
+| 本地发布比较 | 各项中位耗时增幅 `< 10%` | B/op 与 allocs/op 中位数均不增长 | 同机串行运行 `go test -bench=. -benchmem -count=6 ./core/...`，用 `benchstat` 检查波动 |
+
+前两项直接调用端点。第三项未安装 OTel 导出器。CI 的基准工作流只报告数据，发布前另用 `python3 scripts/check_perf.py base.txt candidate.txt` 对照同机同工具链样本。

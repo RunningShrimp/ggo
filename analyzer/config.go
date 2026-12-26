@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -45,6 +46,25 @@ func DefaultConfig() Config {
 			"GGO009": SevError,
 		},
 		BaselinePath: ".ggo-baseline.json",
+	}
+}
+
+// Resolve the CLI's default config relative to --root, even when the
+// analyzer is invoked from a different working directory.
+func projectConfig(root, explicit string) (Config, error) {
+	if explicit != "" {
+		return LoadConfig(explicit)
+	}
+	for {
+		filename := filepath.Join(root, "ggo.yaml")
+		if _, err := os.Stat(filename); !errors.Is(err, os.ErrNotExist) {
+			return LoadConfig(filename)
+		}
+		parent := filepath.Dir(root)
+		if parent == root {
+			return DefaultConfig(), nil
+		}
+		root = parent
 	}
 }
 
@@ -174,7 +194,7 @@ func parseMap(ls []yamlLine, pos *int, indent int) (map[string]yamlNode, error) 
 func parseList(ls []yamlLine, pos *int, indent int) ([]string, error) {
 	var items []string
 	for *pos < len(ls) && ls[*pos].isItem && ls[*pos].indent == indent {
-		items = append(items, ls[*pos].val)
+		items = append(items, strings.Trim(ls[*pos].val, "\"`"))
 		*pos++
 	}
 	if len(items) == 0 {
@@ -240,7 +260,7 @@ func applyConfig(cfg *Config, doc map[string]yamlNode) error {
 }
 
 func normalizeRuleID(k string) (string, error) {
-	// Accept both "GGO002" and "GGO002_explicit_auth".
+	// Accept both "GGO002" and "GGO002_single_error_handling".
 	id, suffix, _ := strings.Cut(k, "_")
 	switch id {
 	case "GGO001", "GGO002", "GGO003", "GGO004", "GGO005", "GGO006", "GGO007", "GGO008", "GGO009":

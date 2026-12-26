@@ -57,7 +57,7 @@ func Run(opt Options) (Report, error) {
 		return Report{}, err
 	}
 
-	cfg, err := LoadConfig(opt.ConfigPath)
+	cfg, err := projectConfig(rootAbs, opt.ConfigPath)
 	if err != nil {
 		return Report{}, err
 	}
@@ -113,17 +113,18 @@ func Run(opt Options) (Report, error) {
 		Total:      len(violations),
 		PruneHints: res.pruneHints,
 	}
-	if len(violations) > opt.MaxItems {
-		rep.Truncated = true
-		violations = violations[:opt.MaxItems]
-	}
-	rep.Violations = violations
 	for _, v := range violations {
 		if Severity(v.Severity).Failing() {
 			rep.Passed = false
 			break
 		}
 	}
+	// The output limit must never change the gate verdict.
+	if len(violations) > opt.MaxItems {
+		rep.Truncated = true
+		violations = violations[:opt.MaxItems]
+	}
+	rep.Violations = violations
 	return rep, nil
 }
 
@@ -133,7 +134,7 @@ func Run(opt Options) (Report, error) {
 func analyzePackages(root string, cfg Config) ([]Violation, map[string]string, error) {
 	conf := &packages.Config{
 		Dir:   root,
-		Mode:  packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedDeps | packages.NeedImports,
+		Mode:  packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedDeps | packages.NeedImports | packages.NeedModule,
 		Tests: false,
 		Env:   os.Environ(),
 	}
@@ -163,8 +164,9 @@ func analyzePackages(root string, cfg Config) ([]Violation, map[string]string, e
 		}
 	}
 
+	rules := cfg.analyzers()
 	for _, p := range pkgs {
-		for _, a := range All() {
+		for _, a := range rules {
 			sev, ok := cfg.Rules[a.Name]
 			if !ok || sev == SevOff {
 				continue
@@ -176,15 +178,12 @@ func analyzePackages(root string, cfg Config) ([]Violation, map[string]string, e
 	// V-3（2026-12-13 裁决）：GGO003 额外覆盖模块内 _test.go。第二遍以
 	// Tests:true 加载测试变体，只运行 GGO003 且只看 _test.go 文件——生产
 	// 文件的违规已在第一遍报告，其余规则的作用域保持不变。
+	ggo003 := cfg.moduleStateRule()
 	ggo003Sev, runTests := cfg.Rules[ggo003.Name]
 	if runTests && ggo003Sev != SevOff {
-		tconf := &packages.Config{
-			Dir:   root,
-			Mode:  packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedDeps | packages.NeedImports,
-			Tests: true,
-			Env:   os.Environ(),
-		}
-		tpkgs, err := packages.Load(tconf, "./...")
+		tconf := *conf
+		tconf.Tests = true
+		tpkgs, err := packages.Load(&tconf, "./...")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -240,6 +239,9 @@ func runAnalyzerOnFiles(a *analysis.Analyzer, root string, sev Severity, p *pack
 		Pkg:       p.Types,
 		TypesInfo: p.TypesInfo,
 		Report:    func(d analysis.Diagnostic) {}, // replaced below
+	}
+	if p.Module != nil {
+		pass.Module = &analysis.Module{Path: p.Module.Path}
 	}
 	var diags []analysis.Diagnostic
 	pass.Report = func(d analysis.Diagnostic) { diags = append(diags, d) }
@@ -320,7 +322,7 @@ func ChangedFiles(root, base string) (map[string]bool, error) {
 		}
 		return nil
 	}
-	if err := collect("diff", "--name-only", "--diff-filter=ACMR", base); err != nil {
+	if err := collect("diff", "--relative", "--name-only", "--diff-filter=ACMR", base); err != nil {
 		return nil, err
 	}
 	if err := collect("ls-files", "--others", "--exclude-standard"); err != nil {

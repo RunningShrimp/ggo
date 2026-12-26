@@ -1,6 +1,6 @@
 // examples/order 主程序（docs/roadmap.md Phase 1 垂直切片）。
 // go run ./examples/order 启动一个完整 gGo 服务；
-// 演示鉴权用 demoVerifier：X-Demo-User / X-Demo-Perms 头直接映射 Principal。
+// 演示鉴权用 demoVerifier：X-Demo-User、X-Demo-Tenant、X-Demo-Perms 直接映射 Principal。
 package main
 
 import (
@@ -23,10 +23,7 @@ func (demoVerifier) Verify(_ context.Context, r *http.Request) (core.Principal, 
 	}
 	p := core.Principal{Subject: subject, Tenant: r.Header.Get("X-Demo-Tenant")}
 	if perms := r.Header.Get("X-Demo-Perms"); perms != "" {
-		p.Perms = make(map[string]struct{})
-		for cur := range splitCSV(perms) {
-			p.Perms[cur] = struct{}{}
-		}
+		p.Perms = splitCSV(perms)
 	}
 	return p, nil
 }

@@ -162,6 +162,38 @@ func TestContractSnapshotStale(t *testing.T) {
 	}
 }
 
+func TestContractSnapshotIncomplete(t *testing.T) {
+	root := t.TempDir()
+	snap := filepath.Join(root, "snap.json")
+	doc := `{"openapi":"3.1.0","paths":{
+		"/public":{"get":{"security":[],"responses":{"200":{},"204":{},"400":{},"default":{}}}},
+		"/missing":{"get":{}},
+		"/empty":{"get":{"security":[{}]}},
+		"/many":{"get":{"security":[{"a":[],"b":[]}]}},
+		"/bad":{"get":{"security":[{"a":false}]}}
+	}}`
+	if err := os.WriteFile(snap, []byte(doc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := NewServer(Options{Root: root}, nil).contractSnapshot(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct{ Endpoints []snapshotEntry }
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || len(out.Endpoints) != 5 {
+		t.Fatalf("invalid snapshot: %v %s", err, raw)
+	}
+	for _, e := range out.Endpoints {
+		if e.Path == "/public" {
+			if e.Incomplete != "" || strings.Join(e.SuccessCodes, ",") != "200,204" {
+				t.Errorf("public route: %+v", e)
+			}
+		} else if e.Incomplete == "" || e.Scheme != "" {
+			t.Errorf("ambiguous route: %+v", e)
+		}
+	}
+}
+
 func TestContractSnapshotRequiresPath(t *testing.T) {
 	resp := roundtrip(t, t.TempDir(), []string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ggo_contract_snapshot","arguments":{}}}`,

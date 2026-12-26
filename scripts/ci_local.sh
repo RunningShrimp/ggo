@@ -47,6 +47,17 @@ main() {
   echo; echo "=== dep: kit core+stdlib ==="
   test -z "$(comm -23 <(go list -deps ./kit/... | sort) <(go list std | sort) | grep -vE "^${MODULE}/(core|kit)(/|$)")"
 
+  # 上面的白名单不能阻止 kit 之间的横向依赖。每个 kit 可以使用自己的子包。
+  for family in kit/*/; do
+    go list -deps "./${family}..." | awk -v root="$MODULE/kit/" -v own="$MODULE/$family" '
+      index($0, root) == 1 && index($0 "/", own) != 1 {
+        print "unexpected dependency from " own " to " $0
+        invalid = 1
+      }
+      END { exit invalid }
+    '
+  done
+
   echo; echo "=== dep: harness not in core ==="
   test -z "$(go list -deps ./core/... | grep -E "^${MODULE}/(testkit|analyzer|cmd)(/|$)")"
 

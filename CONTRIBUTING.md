@@ -4,24 +4,20 @@
 
 ## 分层与依赖方向（必须遵守）
 
-- `core/` 微内核：仅允许 Go 1.24+ 标准库，零第三方运行时依赖。
-- `kit/*`：仅可依赖 `core/` 与标准库，包间零耦合。
+- `core/` 微内核：仅允许 Go 1.26+ 标准库，零第三方运行时依赖。
+- `kit/*`：可依赖标准库、`core/` 和同一 kit 的子包。
 - `testkit/`、`analyzer/`、`cmd/ggo/` 属 harness 层，不得进入 `core/` 运行时路径。
 - 业务代码（examples/ 等）在 kit 之上，依赖方向单向向下。
 
 ## 本地门禁（提交前全绿）
 
-```sh
-go build ./...
-go test -race -count=1 ./...
-go vet ./...
-test -z "$(gofmt -l . | grep -v -e testdata -e '.gomodcache')"
-go run ./cmd/ggo check --mode=audit --format=json   # 须 passed=true 且 total=0
-```
+运行 `bash scripts/ci_local.sh`，覆盖构建、格式、vet、竞态测试、全量审计、依赖边界和供应链扫描。各命令见 [AGENTS.md](AGENTS.md)。
 
 改动 `core/` 热路径时另跑：`go test -bench=. -benchmem -count=6 ./core/...`，不得劣化 [bench_test.go](core/bench_test.go) 中的预算注释口径。
 
 ## 规则与约定
+
+**每一行代码都是负担。** 评审时说明新增代码保障的行为、可复用的现有实现和可以同时删除的旧路径。保留独立的契约样本、回归测试与必要的设计理由。
 
 - 带校验的构造器使用 functional options 并返回 `error`（GGO 规则与 docs/core-api-spec.md）。
 - 禁止 `func init()` 与包级可变依赖（模块内测试文件可用行注释 `ggo:allow GGO003` 豁免并留痕）。

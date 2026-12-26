@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -188,6 +189,70 @@ func TestCircuitBreakerTransitions(t *testing.T) {
 	}
 }
 
+func TestCircuitBreakerConcurrentProbes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var cb *CircuitBreaker
+		cb, err := NewCircuitBreaker(WithFailureThreshold(1), WithOpenTimeout(time.Second), WithProbeLimit(2),
+			WithIsFailure(func(error) bool {
+				// 用户回调可以查询状态，不应持锁运行。
+				return cb.State() != "open"
+			}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		boom := errors.New("downstream")
+		cb.Execute(func() error { return boom })
+		time.Sleep(time.Second)
+
+		release := make(chan struct{})
+		go cb.Execute(func() error { <-release; return nil })
+		synctest.Wait()
+		cb.Execute(func() error {
+			time.Sleep(2 * time.Second)
+			return boom
+		})
+		if err := cb.Execute(func() error { return boom }); !errors.Is(err, ErrCircuitOpen) {
+			t.Errorf("cooldown must start at failure, got %v", err)
+		}
+		close(release)
+		synctest.Wait()
+		if st := cb.State(); st != "open" {
+			t.Fatalf("late success changed state to %s", st)
+		}
+		time.Sleep(time.Second)
+		if err := cb.Execute(func() error { return nil }); err != nil || cb.State() != "closed" {
+			t.Fatalf("probe after cooldown: err=%v state=%s", err, cb.State())
+		}
+	})
+}
+
+func TestCircuitBreakerProbePanic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cb, err := NewCircuitBreaker(WithFailureThreshold(1), WithOpenTimeout(time.Second), WithProbeLimit(1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		boom := errors.New("downstream")
+		cb.Execute(func() error { return boom })
+		time.Sleep(time.Second)
+		func() {
+			defer func() {
+				if recover() != boom {
+					t.Fatal("probe did not propagate the original panic")
+				}
+			}()
+			cb.Execute(func() error { panic(boom) })
+		}()
+		if cb.State() != "open" {
+			t.Fatalf("state after panic = %s", cb.State())
+		}
+		time.Sleep(time.Second)
+		if err := cb.Execute(func() error { return nil }); err != nil {
+			t.Fatalf("probe slot was not released: %v", err)
+		}
+	})
+}
+
 func TestRetryBackoffAndCancellation(t *testing.T) {
 	// 可重试错误：第 3 次成功。
 	attempts := 0
@@ -222,14 +287,17 @@ func TestRetryBackoffAndCancellation(t *testing.T) {
 		t.Fatalf("non-retryable: attempts=%d err=%v, want 1/non-nil", attempts, err)
 	}
 
-	// ctx 取消在等待期间生效。
+	// 调用前已取消，连首次尝试也应跳过。
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	err = Retry(ctx, RetryConfig{
 		MaxAttempts: 3,
 		BaseDelay:   time.Hour,
 		Idempotent:  true,
-	}, func(ctx context.Context, attempt int) error { return errors.New("always") })
+	}, func(context.Context, int) error {
+		t.Fatal("executed a cancelled attempt")
+		return nil
+	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled retry err = %v, want context.Canceled", err)
 	}
@@ -238,5 +306,18 @@ func TestRetryBackoffAndCancellation(t *testing.T) {
 	if err := Retry(context.Background(), RetryConfig{MaxAttempts: 2},
 		func(ctx context.Context, attempt int) error { return nil }); err == nil {
 		t.Fatal("non-idempotent retry should be rejected")
+	}
+}
+
+func TestRetryDelaySaturates(t *testing.T) {
+	cfg := RetryConfig{MaxAttempts: 65, BaseDelay: time.Nanosecond, MaxDelay: time.Nanosecond, Idempotent: true}
+	boom := errors.New("downstream")
+	calls := 0
+	err := Retry(t.Context(), cfg, func(context.Context, int) error {
+		calls++
+		return boom
+	})
+	if !errors.Is(err, boom) || calls != cfg.MaxAttempts {
+		t.Fatalf("retry err=%v attempts=%d", err, calls)
 	}
 }

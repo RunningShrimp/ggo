@@ -67,9 +67,9 @@ func (res *ResponseAssertion) Decode(target any) *ResponseAssertion
 | 规则 ID | 检查对象 | 阻断条件 | 防范的失效模式 |
 | :--- | :--- | :--- | :--- |
 | `GGO001` | 模块导入边界 | `internal/modules/<A>` 直接导入 `internal/modules/<B>` 的非契约实现包 | 跨模块耦合、架构腐化、AI 随意绕过接口直连内部仓储 |
-| `GGO002` | 路由鉴权显式性 | 注册 `core.Get/Post/.../Raw` 时未显式传入 `Public()`、`RequireAuth()` 或 `RequirePerm()` | 重构或新增接口遗漏鉴权导致越权漏洞 |
+| `GGO002` | 错误单次处理规则 | 同一 `if err != nil` 分支中既调用 `slog.Error*` 又返回该 `err` | 错误日志在调用链中被重复打印 N 次 |
 | `GGO003` | 禁用 `init()` 与可变包级依赖 | 业务模块中声明 `func init()` 或包级 `*sql.DB` / `*http.Client` 全局状态 | 隐式初始化顺序陷阱、测试污染、不可替换依赖 |
-| `GGO004` | 错误单次处理规则 | 同一 `if err != nil` 分支中既调用 `slog.Error*` 又返回该 `err` | 错误日志在调用链中被重复打印 N 次 |
+| `GGO004` | 路由鉴权显式性 | 注册 `core.Get/Post/.../Raw` 时未显式传入 `Public()`、`RequireAuth()` 或 `RequirePerm()` | 重构或新增接口遗漏鉴权导致越权漏洞 |
 | `GGO005` | Context 断链检测 | 在携带 `ctx context.Context` 参数的函数内部重新调用 `context.Background()`/`context.TODO()` 传入下游 I/O | 超时失效、Trace 断链、优雅停机无法取消在途任务 |
 | `GGO006` | 外部调用超时约束 | 创建 `&http.Client{}` 未设置 `Timeout` 或未配置 `Transport` 限制 | 慢下游耗尽 Goroutine 与连接池导致雪崩 |
 | `GGO007` | 高基数指标标签检查 | 在 Prometheus/OTel 指标标签中传入疑似动态 ID（如 `r.URL.Path`、`userID`、`orderID`） | 指标基数爆炸打垮监控存储 |
@@ -94,7 +94,7 @@ func (res *ResponseAssertion) Decode(target any) *ResponseAssertion
   "passed": false,
   "violations": [
     {
-      "rule": "GGO002",
+      "rule": "GGO004",
       "severity": "error",
       "path": "internal/modules/order/module.go",
       "line": 24,

@@ -116,6 +116,8 @@ func TestNamedAuthRejectsInvalidConfig(t *testing.T) {
 		name, want string
 		opts       []Option
 	}{
+		{"legacy nil pointer", "non-nil", []Option{WithAuthVerifier((*fakeVerifier)(nil))}},
+		{"legacy conflicting policies", "conflicting", []Option{legacy, route(RequirePerm("write"), Public())}},
 		{"nil verifier", "non-nil", []Option{WithAuthScheme(scheme, nil)}},
 		{"nil pointer", "non-nil", []Option{WithAuthScheme(scheme, (*fakeVerifier)(nil))}},
 		{"invalid scheme", "security scheme", []Option{WithAuthScheme(SecurityScheme{Name: "one"}, v)}},

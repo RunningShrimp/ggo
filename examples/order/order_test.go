@@ -17,7 +17,38 @@ func newOrderApp(t *testing.T) *testkit.TestApp {
 	return testkit.NewApp(t, NewOrderModule(NewOrderService(repo)))
 }
 
-// --- 权限边界（GGO001：每个端点都有显式 auth policy） ---
+// --- 权限边界（GGO004：每个端点都有显式 auth policy） ---
+
+func TestOrderTenantBoundary(t *testing.T) {
+	for _, role := range []string{"owner", "admin"} {
+		t.Run(role, func(t *testing.T) {
+			ta := newOrderApp(t)
+			ta.Post("/v1/orders").Header(testkit.TestTenantHeader, "A").AsUser("alice", "order:create").
+				JSON(CreateOrderReq{SKU: "sku-book", Quantity: 1}).Do().AssertStatus(201)
+			user, perms := "alice", []string{"order:pay", "order:cancel"}
+			if role == "admin" {
+				user, perms = "bob", append(perms, PermAdmin)
+			}
+			const path = "/v1/orders/ord-000001"
+			for _, tenant := range []string{"B", ""} {
+				var list ListOrdersResp
+				ta.Get("/v1/orders").Header(testkit.TestTenantHeader, tenant).AsUser(user, perms...).
+					Do().AssertStatus(200).Decode(&list)
+				if len(list.Items) != 0 {
+					t.Errorf("tenant %q saw orders %v", tenant, list.Items)
+				}
+				for _, req := range []*testkit.RequestBuilder{ta.Get(path), ta.Post(path + "/pay"), ta.Post(path + "/cancel")} {
+					req.Header(testkit.TestTenantHeader, tenant).AsUser(user, perms...).
+						Do().AssertStatus(403).AssertErrorCode(CodeOrderOwnership)
+				}
+			}
+			ta.Get(path).Header(testkit.TestTenantHeader, "A").AsUser(user, perms...).
+				Do().AssertStatus(200).AssertJSONPath("status", StatusPending)
+			ta.Post(path+"/pay").Header(testkit.TestTenantHeader, "A").AsUser(user, perms...).
+				Do().AssertStatus(200).AssertJSONPath("status", StatusPaid)
+		})
+	}
+}
 
 func TestCreateOrderPermissionBoundary(t *testing.T) {
 	ta := newOrderApp(t)
@@ -126,6 +157,24 @@ func TestCreateOrderValidation(t *testing.T) {
 }
 
 // --- 并发竞态（-race 下验证仓储锁纪律） ---
+
+func TestOrderRepoSnapshots(t *testing.T) {
+	repo := NewOrderRepo()
+	input := &Order{OwnerID: "alice", Status: StatusPending}
+	id := repo.Save(input)
+	detail, ok := repo.Get(id)
+	list := repo.List("alice", false)
+	if !ok || len(list) != 1 || !repo.UpdateStatus(id, StatusPending, StatusPaid) {
+		t.Fatal("could not save, read and pay the order")
+	}
+	if input.Status != StatusPending || detail.Status != StatusPending || list[0].Status != StatusPending {
+		t.Error("payment changed the input or a previously returned snapshot")
+	}
+	input.Status, detail.Status, list[0].Status = StatusCancelled, StatusCancelled, StatusCancelled
+	if got, _ := repo.Get(id); got.Status != StatusPaid {
+		t.Errorf("caller changed stored status to %q", got.Status)
+	}
+}
 
 func TestConcurrentCreateAndPay(t *testing.T) {
 	ta := newOrderApp(t)

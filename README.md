@@ -54,7 +54,7 @@ curl -i http://127.0.0.1:8080/v1/orders/ord-000001 \
 
 这次会收到 `403 Forbidden`，响应里的 `error.code` 是 `ORDER_NOT_OWNED`。把 `bob` 改回 `alice`，就能读到这笔订单。
 
-> 示例直接信任客户端传来的 `X-Demo-User` 和 `X-Demo-Perms`，仅供本地演示。实际服务请用 `core.WithAuthVerifier` 接入自己的身份校验器，或使用 [kit/auth](kit/auth/) 提供的 JWT、API Key 校验器。
+> 示例直接信任客户端传来的 `X-Demo-*` 请求头，仅供本地演示。实际服务请用 `core.WithAuthVerifier` 接入自己的身份校验器，或使用 [kit/auth](kit/auth/) 提供的 JWT、API Key 校验器。
 
 ## 为什么 Bob 登录后还是看不到订单？
 
@@ -66,7 +66,7 @@ core.Post(v1, "/orders", m.create, core.RequirePerm("order:create"), core.Status
 core.Get(v1, "/orders/{id}", m.get, core.RequireAuth())
 ```
 
-创建订单需要 `order:create` 权限，查询订单只要求登录。Bob 通过了路由的身份检查，接下来 [service.go](examples/order/service.go) 里的 `canAccess` 还要核对订单归属。只有下单人和持有 `order:admin` 权限的用户才能查看这笔订单。
+创建订单需要 `order:create` 权限，查询订单只要求登录。Bob 通过了路由的身份检查，接下来 [service.go](examples/order/service.go) 里的 `canAccess` 还要核对订单归属。同一租户内，只有下单人和持有 `order:admin` 权限的用户才能查看这笔订单。示例用 `X-Demo-Tenant` 区分租户，未传时使用空租户。
 
 公开接口也要写明 `core.Public()`。默认情况下，如果某条路由缺少访问策略，或服务有受保护的路由却没有配置身份校验器，`core.NewApp` 会返回错误。
 
@@ -167,6 +167,8 @@ go test -v ./examples/order
 [orderkit](examples/orderkit/main.go) 展示了如何把 JWT 校验、限流和后台任务接入订单服务。想看数据库读写和权限管理，可以从 [若依示例](examples/ruoyi/) 入手，它使用 SQLite 存储数据。
 
 ## 参与开发
+
+设计原则是**每一行代码都是负担**。参见[架构与取舍](docs/architecture.md)和[基于 v0.4.0 的工程审查](docs/architecture-review-v0.4.md)，后者列出了单体、微服务、Nacos 和自有 SDK 的接入边界。
 
 在仓库根目录运行以下命令。当前 [CI](.github/workflows/ci.yml) 使用 Go 1.27。
 

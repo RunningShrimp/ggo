@@ -13,13 +13,13 @@ import (
 // ResponseAssertion 对单次请求结果执行链式断言。
 // 断言失败立即 t.Fatal；全部通过返回自身支持继续链式调用。
 type ResponseAssertion struct {
-	a      testingTB
-	app    *core.App
-	method string
-	path   string
-	status int
-	body   []byte
-	header http.Header
+	a        testingTB
+	endpoint *core.EndpointMeta
+	method   string
+	path     string
+	status   int
+	body     []byte
+	header   http.Header
 }
 
 // testingTB 限定断言依赖的 testing.TB 能力子集（便于未来独立化）。
@@ -45,11 +45,9 @@ func (r *ResponseAssertion) AssertStatus(code int) *ResponseAssertion {
 		return r
 	}
 	// SuccessStatus 契约仅约束成功响应；错误响应（4xx/5xx）走 Errors(...) 清单校验。
-	if r.app != nil && code >= 200 && code < 300 {
-		if m, ok := r.matchEndpoint(); ok && m.SuccessStatus != 0 && m.SuccessStatus != code {
-			r.a.Fatalf("AssertStatus contract drift: endpoint %s %s declares SuccessStatus %d but response was %d",
-				m.Method, m.Pattern, m.SuccessStatus, code)
-		}
+	if m := r.endpoint; m != nil && code >= 200 && code < 300 && m.SuccessStatus != 0 && m.SuccessStatus != code {
+		r.a.Fatalf("AssertStatus contract drift: endpoint %s %s declares SuccessStatus %d but response was %d",
+			m.Method, m.Pattern, m.SuccessStatus, code)
 	}
 	return r
 }
@@ -76,11 +74,9 @@ func (r *ResponseAssertion) AssertErrorCode(code string) *ResponseAssertion {
 		r.a.Fatalf("AssertErrorCode: got %q want %q; body: %.512s", wire.Error.Code, code, r.body)
 		return r
 	}
-	if r.app != nil {
-		if m, ok := r.matchEndpoint(); ok && len(m.DeclaredErrors) > 0 && !containsString(m.DeclaredErrors, code) {
-			r.a.Fatalf("AssertErrorCode contract drift: endpoint %s %s does not declare error %q (declared: %v)",
-				m.Method, m.Pattern, code, m.DeclaredErrors)
-		}
+	if m := r.endpoint; m != nil && len(m.DeclaredErrors) > 0 && !containsString(m.DeclaredErrors, code) {
+		r.a.Fatalf("AssertErrorCode contract drift: endpoint %s %s does not declare error %q (declared: %v)",
+			m.Method, m.Pattern, code, m.DeclaredErrors)
 	}
 	return r
 }
@@ -142,60 +138,6 @@ func (r *ResponseAssertion) AssertHeader(key, want string) *ResponseAssertion {
 		r.a.Fatalf("AssertHeader %q: got %q want %q", key, got, want)
 	}
 	return r
-}
-
-// matchEndpoint 按 method + 请求路径匹配已注册端点元数据（契约漂移检查用）。
-func (r *ResponseAssertion) matchEndpoint() (core.EndpointMeta, bool) {
-	if r.app == nil || r.method == "" {
-		return core.EndpointMeta{}, false
-	}
-	for _, m := range r.app.Endpoints() {
-		if m.Method == r.method && patternMatches(m.Pattern, r.path) {
-			return m, true
-		}
-	}
-	return core.EndpointMeta{}, false
-}
-
-// patternMatches 判断实际请求路径是否命中路由模板
-// （模板段 {name} 匹配任意单段，{name...} 吞并剩余全部段，{$} 为精确收尾标记）。
-func patternMatches(pattern, path string) bool {
-	if i := strings.IndexByte(path, '?'); i >= 0 {
-		path = path[:i]
-	}
-	ps := splitSegments(path)
-	pt := splitSegments(pattern)
-	// {$} 标记段不消耗路径段：从模板尾部剔除后要求路径不多不少。
-	for len(pt) > 0 && pt[len(pt)-1] == "{$}" {
-		pt = pt[:len(pt)-1]
-	}
-	pi := 0
-	for i, seg := range pt {
-		if strings.HasSuffix(seg, "...}") {
-			return i < len(ps) // 通配段至少吞并一段
-		}
-		if pi >= len(ps) {
-			return false
-		}
-		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
-			pi++
-			continue
-		}
-		if ps[pi] != seg {
-			return false
-		}
-		pi++
-	}
-	return pi == len(ps)
-}
-
-// splitSegments 与 core 路由保持一致的段切分：去首尾斜杠后按 / 切分。
-func splitSegments(s string) []string {
-	s = strings.Trim(s, "/")
-	if s == "" {
-		return nil
-	}
-	return strings.Split(s, "/")
 }
 
 // lookupPath 在解码后的 JSON 文档中按点分路径取值。

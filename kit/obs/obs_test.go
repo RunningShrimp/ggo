@@ -201,3 +201,22 @@ func TestHTTPMetricsMiddleware(t *testing.T) {
 		t.Fatal("nil registry must be rejected")
 	}
 }
+
+func TestInflightAfterPanic(t *testing.T) {
+	reg := NewRegistry()
+	metrics, err := HTTPMetricsMiddleware(HTTPMetricsConfig{Registry: reg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := core.NewApp(core.WithMiddleware(metrics, func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("abort") })
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest("GET", "/panic", nil))
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(reg.RenderMetrics(), `ggo_http_inflight_requests{route="UNMATCHED"} 0`) {
+		t.Fatal("panic did not finish the in-flight request")
+	}
+}

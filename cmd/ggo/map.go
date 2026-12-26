@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -63,41 +64,15 @@ func cmdMap(args []string) int {
 	return 0
 }
 
-// authSummary renders one stable auth clause; unknown permission state can
-// not be rendered as public (docs/roadmap-2027.md Must row for B).
+// loadSnapshot has already rejected undeclared or ambiguous security.
 func authSummary(ep endpoint) string {
-	if len(opSecurity(ep)) == 0 {
-		return "public"
-	}
-	return authClause(ep)
-}
-
-func opSecurity(ep endpoint) []string {
-	if ep.Scheme == "" && len(ep.Perms) == 0 {
-		return nil
-	}
-	return []string{ep.Scheme}
-}
-
-func authClause(ep endpoint) string {
 	if ep.Scheme == "" {
-		return "auth: required"
+		return "public"
 	}
 	if len(ep.Perms) == 0 {
 		return "auth: " + ep.Scheme
 	}
-	return "auth: " + ep.Scheme + " [" + joinPerms(ep.Perms) + "]"
-}
-
-func joinPerms(perms []string) string {
-	joined := ""
-	for i, p := range perms {
-		if i > 0 {
-			joined += ","
-		}
-		joined += p
-	}
-	return joined
+	return "auth: " + ep.Scheme + " [" + strings.Join(ep.Perms, ",") + "]"
 }
 
 // refuseExport prints the contract refusal and maps it to exit code 1

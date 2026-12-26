@@ -2,7 +2,9 @@ package core
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 )
@@ -58,8 +60,6 @@ func deriveSchema(t reflect.Type, seen map[reflect.Type]bool) map[string]any {
 		return map[string]any{"type": "array", "items": deriveSchema(t.Elem(), seen)}
 	case reflect.Map:
 		return map[string]any{"type": "object", "additionalProperties": deriveSchema(t.Elem(), seen)}
-	case reflect.Pointer, reflect.Interface:
-		return deriveSchema(t.Elem(), seen)
 	case reflect.String:
 		return map[string]any{"type": "string"}
 	case reflect.Bool:
@@ -70,6 +70,7 @@ func deriveSchema(t reflect.Type, seen map[reflect.Type]bool) map[string]any {
 	case reflect.Float32, reflect.Float64:
 		return map[string]any{"type": "number"}
 	default:
+		// interface（含 any）没有静态元素类型，空 Schema 允许任意 JSON 值。
 		return map[string]any{}
 	}
 }
@@ -295,13 +296,18 @@ func openAPIDocument(eps []*endpoint, schemes []SecurityScheme, title, version, 
 	return doc, nil
 }
 
-// splitPattern 把 "POST /v1/orders/{id}" 拆为 method 与路径部分。
-func splitPattern(pattern string) (method, path string) {
-	m, path, found := strings.Cut(pattern, " ")
-	if !found {
-		return "", pattern
+// deriveSchema 只生成两种可变容器，递归复制以隔离 Endpoints 的调用者。
+func cloneSchema(src map[string]any) map[string]any {
+	dst := maps.Clone(src)
+	for key, v := range dst {
+		switch x := v.(type) {
+		case map[string]any:
+			dst[key] = cloneSchema(x)
+		case []string:
+			dst[key] = slices.Clone(x)
+		}
 	}
-	return m, path
+	return dst
 }
 
 func defaultStatusDescription(code int) string {

@@ -58,34 +58,22 @@ func TestMethodNotAllowedWithAllow(t *testing.T) {
 	}
 }
 
-// pathMatch/splitPattern/splitMethodPattern/defaultStatusDescription 纯函数矩阵。
+// 验证实际 mux 的匹配结果，包括尾斜杠与通配段。
 func TestPathMatchMatrix(t *testing.T) {
-	cases := []struct {
-		pattern, path string
-		want          bool
-	}{
-		{"/v1/x", "/v1/x", true},
-		{"/v1/x", "/v1/y", false},
-		{"/v1/{id}", "/v1/42", true},
-		{"/v1/{id}", "/v1/42/extra", false},
-		{"/v1/{p...}", "/v1/a/b/c", true},
-		{"/v1/{$}", "/v1/", true},
-		{"/v1/{$}", "/v1", false},
-		{"", "", true},
+	app, router := testApp(t)
+	for _, pattern := range []string{"/v1/x", "/users/{id}", "/files/{p...}", "/exact/{$}"} {
+		Get(router, pattern, func(*Context, *Empty) (*Empty, error) { return nil, nil }, Public())
 	}
-	for _, tc := range cases {
-		if got := pathMatch(tc.pattern, tc.path); got != tc.want {
-			t.Errorf("pathMatch(%q,%q) = %v, want %v", tc.pattern, tc.path, got, tc.want)
+	for path, want := range map[string]int{
+		"/v1/x": 204, "/v1/y": 404, "/users/42": 204, "/users/42/extra": 404,
+		"/files/a/b/c": 204, "/exact/": 204, "/exact/more": 404, "/": 404,
+	} {
+		if got := doReq(t, app, http.MethodGet, path, nil, nil).Code; got != want {
+			t.Errorf("GET %s = %d, want %d", path, got, want)
 		}
 	}
-	if m, p := splitMethodPattern("POST /v1/o"); m != "POST" || p != "/v1/o" {
-		t.Errorf("splitMethodPattern = %q,%q", m, p)
-	}
-	if m, p := splitPattern("PUT /v1/o"); m != "PUT" || p != "/v1/o" {
-		t.Errorf("splitPattern = %q,%q", m, p)
-	}
-	if m, p := splitPattern("/v1/o"); m != "" || p != "/v1/o" {
-		t.Errorf("splitPattern no-method = %q,%q", m, p)
+	if loc := doReq(t, app, http.MethodGet, "/exact", nil, nil).Header().Get("Location"); loc != "/exact/" {
+		t.Errorf("redirect to %q, want /exact/", loc)
 	}
 	if s := defaultStatusDescription(404); s != "Status 404" {
 		t.Errorf("defaultStatusDescription(404) = %q", s)

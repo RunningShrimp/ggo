@@ -3,9 +3,9 @@ package jobs_test
 import (
 	"context"
 	"errors"
-	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/RunningShrimp/ggo/core"
@@ -39,48 +39,31 @@ func TestEnqueueWithoutHandlerRejected(t *testing.T) {
 
 func TestProcessAndBackpressure(t *testing.T) {
 	w := newWorker(t, 1, 1)
-	var done sync.WaitGroup
-	done.Add(1)
-	var got atomic.Pointer[jobs.Job]
+	var got jobs.Job
 	if err := w.Register("mail", func(ctx context.Context, j jobs.Job) error {
-		got.Store(&j)
-		done.Done()
+		got = j
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.OnStart(context.Background()); err != nil {
+	// 启动消费前填满队列，背压断言不依赖调度时机。
+	if err := w.Enqueue(t.Context(), jobs.Job{Type: "mail", Payload: "hi"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.Enqueue(context.Background(), jobs.Job{Type: "mail", Payload: "hi"}); err != nil {
+	if err := w.Enqueue(t.Context(), jobs.Job{Type: "mail"}); !errors.Is(err, jobs.ErrQueueFull) {
+		t.Fatalf("want ErrQueueFull, got %v", err)
+	}
+	if err := w.OnStart(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	// 队列容量 1：第二条在处理器消费前入队可能成功也可能满，直接压满验证背压语义。
-	second := w.Enqueue(context.Background(), jobs.Job{Type: "mail"})
-	if second != nil && !errors.Is(second, jobs.ErrQueueFull) {
-		t.Fatalf("want ErrQueueFull or nil, got %v", second)
-	}
-	doneWait(&done)
-	if j := got.Load(); j == nil || j.Type != "mail" {
-		t.Fatal("job not processed")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := w.OnStop(ctx); err != nil {
+	if err := w.OnStop(t.Context()); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	if err := w.Enqueue(context.Background(), jobs.Job{Type: "mail"}); !errors.Is(err, jobs.ErrQueueClosed) {
-		t.Fatalf("want ErrQueueClosed, got %v", err)
+	if got.Type != "mail" || got.Payload != "hi" {
+		t.Fatalf("processed wrong job: %+v", got)
 	}
-}
-
-func doneWait(d *sync.WaitGroup) {
-	c := make(chan struct{})
-	go func() { d.Wait(); close(c) }()
-	select {
-	case <-c:
-	case <-time.After(3 * time.Second):
-		panic("job did not run")
+	if err := w.Enqueue(t.Context(), jobs.Job{Type: "mail"}); !errors.Is(err, jobs.ErrQueueClosed) {
+		t.Fatalf("want ErrQueueClosed, got %v", err)
 	}
 }
 
@@ -101,7 +84,7 @@ func TestRetryUntilSuccess(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.OnStart(context.Background()); err != nil {
+	if err := w.OnStart(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.Enqueue(context.Background(), jobs.Job{Type: "flaky", MaxRetries: 3}); err != nil {
@@ -111,6 +94,9 @@ func TestRetryUntilSuccess(t *testing.T) {
 	case <-release:
 	case <-time.After(3 * time.Second):
 		t.Fatalf("no success after retries, calls=%d", calls.Load())
+	}
+	if err := w.OnStop(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -175,10 +161,7 @@ func TestDetachContextSurvivesParentCancel(t *testing.T) {
 	}
 }
 
-// raceStopWorker 循环执行「启动（ctx 存活）→ 入队 → 停机排空」，在 -race 下
-// 验证 loop 的接收路径与 OnStop 的 close 无数据竞争。历史缺陷：loop 直接读
-// w.ch 字段、OnStop 持写锁 close(w.ch)，二者无同步；测试环境 worker 循环
-// 因 ctx 提前取消而静默死亡时该竞争不可见。
+// 在启动上下文仍然有效时，验证并发消费与停机排空。
 func TestWorkerStopWithLiveLoopsNoRace(t *testing.T) {
 	for round := 0; round < 50; round++ {
 		w, err := jobs.NewWorker(jobs.WithConcurrency(2), jobs.WithQueueSize(64))
@@ -238,15 +221,80 @@ func TestOnStopDrainsBufferedJobs(t *testing.T) {
 	}
 }
 
-// TestLoopCtxCancelStopsLoops 锁住 ctx 取消路径：取消 OnStart 的 ctx 后
-// OnStop 必须快速返回（loop 因 ctx.Done 退出，等待不悬空）。
-// TestLoopCtxCancelStopsLoops 锁住 ctx 取消路径（空闲态）：取消 OnStart 的
-// ctx 后 loop 经 ctx.Done 退出，OnStop 随即快速返回、不悬空。
-// 注：任务处理器经 DetachContext 与 loop ctx 解耦（有独立超时），取消不会
-// 打断在途任务——那是设计语义，本测试只锁空闲取消不挂起。
+// 启动上下文取消后应拒绝新任务，即便所有工作协程都在忙。
+func TestCancelDrainsAcceptedJobs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorker(t, 1, 4)
+		release := make(chan struct{})
+		var count int
+		if err := w.Register("mail", func(context.Context, jobs.Job) error {
+			<-release
+			count++
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		if err := w.OnStart(ctx); err != nil {
+			t.Fatal(err)
+		}
+		job := jobs.Job{Type: "mail"}
+		for range 3 {
+			if err := w.Enqueue(t.Context(), job); err != nil {
+				t.Fatal(err)
+			}
+		}
+		synctest.Wait()
+		cancel()
+		if err := w.Enqueue(t.Context(), job); !errors.Is(err, jobs.ErrQueueClosed) {
+			t.Errorf("enqueue after cancellation = %v, want ErrQueueClosed", err)
+		}
+		close(release)
+		synctest.Wait()
+		if count != 3 {
+			t.Errorf("drained %d jobs, want 3", count)
+		}
+		if err := w.OnStop(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestRepeatedStopAfterTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorker(t, 1, 1)
+		release := make(chan struct{})
+		if err := w.Register("slow", func(context.Context, jobs.Job) error {
+			<-release
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.OnStart(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Enqueue(t.Context(), jobs.Job{Type: "slow"}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if err := w.OnStop(t.Context()); err == nil {
+			t.Error("expected drain timeout")
+		}
+		close(release)
+		for range 2 {
+			if err := w.OnStop(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+// 启动上下文取消后，空闲工作协程也应及时退出。
 func TestLoopCtxCancelStopsLoops(t *testing.T) {
 	w := newWorker(t, 2, 4)
-	if err := w.Register("fast", func(context.Context, jobs.Job) error { return nil }); err != nil {
+	done := make(chan struct{})
+	if err := w.Register("fast", func(context.Context, jobs.Job) error { close(done); return nil }); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -256,7 +304,7 @@ func TestLoopCtxCancelStopsLoops(t *testing.T) {
 	if err := w.Enqueue(context.Background(), jobs.Job{Type: "fast"}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond) // 任务已执行完，worker 空闲
+	<-done
 	cancel()
 	if err := w.OnStop(context.Background()); err != nil {
 		t.Fatalf("stop after ctx cancel: %v", err)

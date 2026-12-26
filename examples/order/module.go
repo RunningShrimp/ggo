@@ -1,5 +1,5 @@
 // 订单模块装配层（docs/design/03 §1.1 垂直切片：module.go）。
-// 每个端点都显式声明 auth policy（GGO001）；权限边界与所有权校验分层：
+// 每个端点都显式声明 auth policy（GGO004）；权限边界与所有权校验分层：
 // 端点级 RequirePerm 由框架在进入 Handler 前裁决，行级所有权在 service 裁决。
 package main
 

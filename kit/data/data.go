@@ -66,6 +66,9 @@ func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(ctx context.Context
 		opt(o)
 	}
 	if existing := sqltx.Current(ctx); existing != nil {
+		if sqltx.Executor(ctx, m.db) != existing {
+			return errors.New("data: nested transaction requires the same database pool")
+		}
 		if !o.savepoint {
 			return fn(ctx) // 复用外层事务
 		}
@@ -98,7 +101,7 @@ func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(ctx context.Context
 			panic(r)
 		}
 	}()
-	txCtx := sqltx.NewContext(ctx, tx)
+	txCtx := sqltx.WithTx(ctx, m.db, tx)
 	if err := fn(txCtx); err != nil {
 		if rbErr := withTimeout(ctx, m.timeout, tx.Rollback); rbErr != nil {
 			err = errors.Join(err, fmt.Errorf("data: rollback: %w", rbErr))
@@ -136,7 +139,7 @@ type DBConfig struct {
 	PingTimeout time.Duration
 }
 
-// DBBundle 携带连接池与其自动注册的健康探针/停机钩子。
+// DBBundle 携带连接池与供装配方显式注册的健康探针、停机钩子。
 type DBBundle struct {
 	DB     *sql.DB
 	Health core.HealthChecker

@@ -40,12 +40,12 @@ var ruleFixtures = map[string]string{
 // module fixtures need the framework-local import root, so the flags are
 // pinned to the testdata layout before the run.
 func TestRules(t *testing.T) {
-	setFlag(t, ggo001, "modules-root", "ggo/internal/modules")
-	setFlag(t, ggo001, "allowed-shared", "ggo/internal/platform")
-	setFlag(t, ggo003, "modules-root", "ggo/internal/modules")
+	cfg := DefaultConfig()
+	cfg.ModulesRoot = "ggo/internal/modules"
+	cfg.AllowedShared = []string{"ggo/internal/platform"}
 	setFlag(t, ggo009, "hot-packages", "ggo/rules/ggo009")
 
-	for _, a := range All() {
+	for _, a := range cfg.analyzers() {
 		a := a
 		pkg, ok := ruleFixtures[a.Name]
 		if !ok {

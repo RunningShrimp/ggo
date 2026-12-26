@@ -3,8 +3,9 @@ package core
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
+	"runtime/debug"
 	"sync"
 	"time"
 )
@@ -81,84 +82,54 @@ func (a *App) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		writeHealth(w, healthStatus{Status: "draining", Ready: false, RequestID: reqID}, http.StatusServiceUnavailable)
 		return
 	}
-	var checkers []struct {
+	type probe struct {
 		name string
 		hc   HealthChecker
+		err  error
 	}
+	var probes []probe
 	for _, m := range a.modules {
 		if hc, ok := m.(HealthChecker); ok {
-			checkers = append(checkers, struct {
-				name string
-				hc   HealthChecker
-			}{m.Name(), hc})
+			probes = append(probes, probe{name: m.Name(), hc: hc})
 		}
 	}
-	if len(checkers) == 0 {
-		writeHealth(w, healthStatus{Status: "ok", Ready: true, RequestID: reqID}, http.StatusOK)
-		return
-	}
-	results := make([]string, len(checkers))
-	allReady := true
 	var wg sync.WaitGroup
-	for i, ck := range checkers {
+	for i := range probes {
+		p := &probes[i]
 		wg.Add(1)
-		go func(i int, ck struct {
-			name string
-			hc   HealthChecker
-		}) {
+		go func() {
 			defer wg.Done()
+			// 请求链的 recover 无法捕获探针协程的 panic。
+			defer func() {
+				if rec := recover(); rec != nil {
+					p.err = errors.New("health check failed")
+					a.logger.ErrorContext(r.Context(), "health check panic", "module", p.name,
+						"request_id", reqID, "panic", rec, "stack", string(debug.Stack()))
+				}
+			}()
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			defer cancel()
-			if err := ck.hc.Health(ctx); err != nil {
-				results[i] = ck.name + ": " + err.Error()
-				return
-			}
-			results[i] = ck.name + ": ok"
-		}(i, ck)
+			p.err = p.hc.Health(ctx)
+		}()
 	}
 	wg.Wait()
-	for _, res := range results {
-		if res != "" && res[len(res)-3:] != " ok" {
-			allReady = false
-			break
-		}
-	}
-	status := "ok"
+	body := healthStatus{Status: "ok", Ready: true, RequestID: reqID, Checks: make(map[string]string, len(probes))}
 	code := http.StatusOK
-	if !allReady {
-		status, code = "degraded", http.StatusServiceUnavailable
-	}
-	checks := map[string]string{}
-	for _, res := range results {
-		if res != "" {
-			name, detail, _ := splitFirst(res, ": ")
-			checks[name] = detail
+	for _, p := range probes {
+		if p.err != nil {
+			body.Status, body.Ready, code = "degraded", false, http.StatusServiceUnavailable
+			body.Checks[p.name] = p.err.Error()
+		} else {
+			body.Checks[p.name] = "ok"
 		}
 	}
-	writeHealth(w, healthStatus{Status: status, Ready: allReady, Checks: checks, RequestID: reqID}, code)
-}
-
-func splitFirst(s, sep string) (string, string, bool) {
-	head, rest, ok := cutStr(s, sep)
-	return head, rest, ok
-}
-
-func cutStr(s, sep string) (string, string, bool) {
-	for i := 0; i+len(sep) <= len(s); i++ {
-		if s[i:i+len(sep)] == sep {
-			return s[:i], s[i+len(sep):], true
-		}
-	}
-	return s, "", false
+	writeHealth(w, body, code)
 }
 
 func writeHealth(w http.ResponseWriter, body healthStatus, code int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	if err := json.NewEncoder(w).Encode(body); err != nil {
-		// 头已写出；无法补救，保持静默（避免二次写头）。
-		_ = fmt.Errorf("encode health body: %w", err)
-	}
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 func writeJSONOK(w http.ResponseWriter, v any) {

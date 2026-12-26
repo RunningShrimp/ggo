@@ -18,7 +18,9 @@
 
 ## 项目概览（Source of Truth）
 
-本文件是人类与编码代理的唯一入口：保持简短，深入规格放 `docs/`，机械规则放 `analyzer/`。
+本文件是人类与编码代理的唯一入口。深入规格放 `docs/`，机械规则放 `analyzer/`。
+
+**每一行代码都是负担。** 先尝试删除、复用标准库或组合已有能力。新增抽象要说明它消除了哪项重复决策，用行为测试守住契约。详见 [架构原则](docs/architecture.md#31-极简风格与可读性)。
 
 1. Architecture & ADRs: `docs/architecture.md`. Core & Kit API spec: `docs/core-api-spec.md`.
 2. Harness, Analyzer & CLI/MCP: `docs/harness-and-boundaries.md`. Design specs: `docs/design/` (`01-core-internals.md` to `04-security-concurrency-perf.md`).
@@ -27,8 +29,8 @@
 
 ## When 修改 `core/`、`kit/`、示例或业务模块（Repository Boundaries）
 
-- `core/` MUST have zero third-party runtime dependencies (Go 1.24+ stdlib only). 验证：`test -z "$(comm -23 <(go list -deps ./core/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/core(/|$)')"`
-- `kit/*` packages may depend only on `core/` and stdlib. 验证：`test -z "$(comm -23 <(go list -deps ./kit/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/(core|kit)(/|$)')"`
+- `core/` MUST have zero third-party runtime dependencies (Go 1.26+ stdlib only). 验证：`test -z "$(comm -23 <(go list -deps ./core/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/core(/|$)')"`
+- `kit/*` packages may depend only on `core/` and stdlib. 同一 kit 的子包可复用，跨 kit 依赖由 `bash scripts/ci_local.sh` 逐目录检查。验证：`test -z "$(comm -23 <(go list -deps ./kit/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/(core|kit)(/|$)')"`
 - `testkit/`, `analyzer/`, and `cmd/ggo/` MUST NOT leak into `core/` runtime paths. 验证：`test -z "$(go list -deps ./core/... | grep -E '^github.com/RunningShrimp/ggo/(testkit|analyzer|cmd)(/|$)')"`
 - Every HTTP endpoint MUST declare an explicit auth policy (`Public`, `RequireAuth`, or `RequirePerm`). 验证：`go run ./cmd/ggo check --mode=audit --format=json`（analyzer 规则 GGO004，识别 Get、Post、Put、Patch、Delete、Raw 注册调用）
 - Follow the Single Handling Rule for errors: either wrap and return (`%w`), or log once at the boundary — never both. 验证：`go run ./cmd/ggo check --mode=audit --format=json`（analyzer 规则 GGO002）

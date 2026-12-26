@@ -24,6 +24,7 @@ import (
 // 构造唯一入口 NewApp；运行唯一入口 Run（或组合 StartModules/Handler 自主托管）。
 type App struct {
 	mux       *http.ServeMux
+	handler   http.Handler
 	endpoints []*endpoint
 	buildErrs []error
 
@@ -53,9 +54,9 @@ type App struct {
 	securitySchemes []SecurityScheme
 	serviceVersion  string
 
-	ready      atomic.Bool
-	modsMu     sync.Mutex
-	startedMds []Module
+	ready   atomic.Bool
+	modsMu  sync.Mutex
+	started int // modules[:started] 已按顺序完成启动（含仅有 OnStop 的模块）
 }
 
 // ErrorMapper 允许业务把任意 error 映射为 *Error（未知错误兜底前的最后一站）。
@@ -140,11 +141,6 @@ func WithModules(mods ...Module) Option {
 			if strings.TrimSpace(m.Name()) == "" {
 				return fmt.Errorf("core: WithModules: module %d (%T) has an empty name", i, m)
 			}
-			for j := 0; j < i; j++ {
-				if mods[j].Name() == m.Name() {
-					return fmt.Errorf("core: WithModules: duplicate module name %q", m.Name())
-				}
-			}
 		}
 		a.modules = append(a.modules, mods...)
 		return nil
@@ -152,6 +148,7 @@ func WithModules(mods ...Module) Option {
 }
 
 // WithMiddleware 追加全局中间件（在内置 Recover/RequestID/MaxBody/AccessLog 之后执行）。
+// NewApp 在 OnStart 前包装一次，依赖启动钩子的资源须在处理请求时读取。
 func WithMiddleware(mws ...Middleware) Option {
 	return func(a *App) error {
 		for _, mw := range mws {
@@ -178,7 +175,7 @@ func WithErrorMapper(m ErrorMapper) Option {
 // WithAuthVerifier 注册单一身份校验器。多个方案请使用 WithAuthScheme。
 func WithAuthVerifier(v AuthVerifier) Option {
 	return func(a *App) error {
-		if v == nil {
+		if nilVerifier(v) {
 			return errors.New("core: WithAuthVerifier requires a non-nil verifier")
 		}
 		a.auth = v
@@ -252,6 +249,15 @@ func NewApp(opts ...Option) (*App, error) {
 	if a.namedAuth != nil && (a.auth != nil || len(a.securitySchemes) != len(a.namedAuth)) {
 		return nil, errors.New("core: cannot mix WithAuthScheme with WithAuthVerifier or WithSecuritySchemes")
 	}
+	// 所有 WithModules 共享一个命名空间，重复时不执行任何模块的 Routes。
+	names := make(map[string]bool, len(a.modules))
+	for _, m := range a.modules {
+		name := m.Name()
+		if names[name] {
+			return nil, fmt.Errorf("core: WithModules: duplicate module name %q", name)
+		}
+		names[name] = true
+	}
 	// 模块路由注册（启动期一次）。
 	for _, m := range a.modules {
 		a.logger.Info("module routes", "module", m.Name())
@@ -285,7 +291,14 @@ func NewApp(opts ...Option) (*App, error) {
 	}
 	a.mountSystemRoutes()
 	// 兜底 404：未命中任何模板的路径返回结构化 JSON（mux 挂载在所有具体模板之后）。
-	a.mux.HandleFunc("/", a.notFoundHandler().ServeHTTP)
+	a.mux.Handle("/", a.notFoundHandler())
+	global := []Middleware{
+		RecoverMiddleware(a.logger),
+		RequestIDMiddleware(),
+		MaxBodyMiddleware(a.maxBodyBytes),
+		AccessLogMiddleware(a.logger),
+	}
+	a.handler = chainMiddleware(a.mux, append(global, a.userMws...))
 	return a, nil
 }
 
@@ -302,6 +315,7 @@ func compilePlanFor[Req, Resp any](a *App, pattern string) *bindPlan {
 		a.buildErrs = append(a.buildErrs, fmt.Errorf("core: %s %s: bind plan: %w", pattern, reqT, err))
 		return nil
 	}
+	plan.respType = respT.String()
 	plan.respEmpty = respT == reflect.TypeFor[Empty]()
 	plan.reqSchema = deriveSchema(reqT, map[reflect.Type]bool{})
 	plan.respSchema = deriveSchema(respT, map[reflect.Type]bool{})
@@ -311,6 +325,7 @@ func compilePlanFor[Req, Resp any](a *App, pattern string) *bindPlan {
 // compileAndRegister 是泛型注册的统一入口：bind/validate/invoke 全部在泛型闭包内完成，
 // 热路径从 new(Req) 到 Handler 调用全程零反射。
 func compileAndRegister[Req, Resp any](r *Router, method, pattern string, h Handler[Req, Resp], opts []EndpointOption) {
+	pattern = joinPattern(r.prefix, pattern)
 	plan := compilePlanFor[Req, Resp](r.app, pattern)
 	if plan == nil {
 		return
@@ -350,8 +365,7 @@ func invalidWithViolations(vs []FieldViolation) *Error {
 func (r *Router) register(method, pattern string, raw http.Handler, plan *bindPlan, handle handleFunc, opts []EndpointOption) {
 	e := &endpoint{plan: plan, raw: raw, handle: handle}
 	e.meta.Method = method
-	// 组前缀参与最终模板（docs/design/01 §2：Group 拼接）。
-	e.meta.Pattern = normalizePatternPath(joinPattern(r.prefix, pattern))
+	e.meta.Pattern = pattern
 	e.meta.SuccessStatus = http.StatusOK
 	if plan != nil && plan.respEmpty {
 		e.meta.SuccessStatus = http.StatusNoContent
@@ -375,7 +389,7 @@ func (r *Router) register(method, pattern string, raw http.Handler, plan *bindPl
 				fmt.Errorf("core: %s %s: bad endpoint option: %w", method, pattern, err))
 			return
 		}
-		if r.app.namedAuth != nil && previousPolicy != "" && previousPolicy != e.meta.AuthPolicy {
+		if previousPolicy != "" && previousPolicy != e.meta.AuthPolicy {
 			r.app.buildErrs = append(r.app.buildErrs, fmt.Errorf("core: %s %s: conflicting auth policies", method, e.meta.Pattern))
 			return
 		}
@@ -412,13 +426,12 @@ func (r *Router) register(method, pattern string, raw http.Handler, plan *bindPl
 					delete(a.routes, tmpl)
 				}
 			}()
-			a.mux.HandleFunc(tmpl, a.dispatchTemplate(tmpl).ServeHTTP)
+			a.mux.Handle(tmpl, a.dispatchTemplate(tmpl))
 		}()
 	}
 	a.endpoints = append(a.endpoints, e)
 	// 端点最终处理器：dispatch 外层包组中间件（注册期预构建，运行期零分配）。
-	e.mws = slices.Clone(r.groupMws)
-	e.serve = chainMiddleware(a.dispatch(e), e.mws)
+	e.serve = chainMiddleware(a.dispatch(e), r.groupMws)
 }
 
 // dispatchTemplate 按方法分派模板内端点；未命中方法时返回结构化 405 + Allow。
@@ -549,13 +562,7 @@ func (a *App) writeSuccess(w http.ResponseWriter, r *http.Request, resp any, sta
 
 // Handler 返回包好全局中间件链的根处理器（testkit 与自主托管用）。
 func (a *App) Handler() http.Handler {
-	global := []Middleware{
-		RecoverMiddleware(a.logger),
-		RequestIDMiddleware(),
-		MaxBodyMiddleware(a.maxBodyBytes),
-		AccessLogMiddleware(a.logger),
-	}
-	return chainMiddleware(a.mux, append(global, a.userMws...))
+	return a.handler
 }
 
 // ServeHTTP 让 App 直接可作为 http.Handler 使用。
@@ -575,7 +582,13 @@ func (a *App) notFoundHandler() http.Handler {
 func (a *App) Endpoints() []EndpointMeta {
 	out := make([]EndpointMeta, len(a.endpoints))
 	for i, e := range a.endpoints {
-		out[i] = e.meta
+		m := e.meta
+		m.Tags = slices.Clone(m.Tags)
+		m.RequiredPerms = slices.Clone(m.RequiredPerms)
+		m.DeclaredErrors = slices.Clone(m.DeclaredErrors)
+		m.ReqSchema = cloneSchema(m.ReqSchema)
+		m.RespSchema = cloneSchema(m.RespSchema)
+		out[i] = m
 	}
 	return out
 }
@@ -594,38 +607,35 @@ func (a *App) SetReady(v bool) { a.ready.Store(v) }
 func (a *App) StartModules(ctx context.Context) error {
 	a.modsMu.Lock()
 	defer a.modsMu.Unlock()
+	if a.started != 0 {
+		return errors.New("core: modules already started")
+	}
 	for _, m := range a.modules {
-		s, ok := m.(Starter)
-		if !ok {
-			continue
-		}
-		if err := s.OnStart(ctx); err != nil {
-			a.logger.Error("module start failed", "module", m.Name(), "error", err)
-			// 逆序回滚已启动模块。
-			var rollback []error
-			for i := len(a.startedMds) - 1; i >= 0; i-- {
-				if sp, ok := a.startedMds[i].(Stopper); ok {
-					if serr := sp.OnStop(context.WithoutCancel(ctx)); serr != nil {
-						rollback = append(rollback, fmt.Errorf("rollback %s: %w", a.startedMds[i].Name(), serr))
-					}
-				}
+		if s, ok := m.(Starter); ok {
+			if err := s.OnStart(ctx); err != nil {
+				rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.shutdownTimeout)
+				defer cancel()
+				return errors.Join(fmt.Errorf("core: module %s start failed: %w", m.Name(), err), a.stopModulesLocked(rollback))
 			}
-			a.startedMds = nil
-			return errors.Join(append(rollback, fmt.Errorf("core: module %s start failed: %w", m.Name(), err))...)
+			a.logger.Info("module started", "module", m.Name())
 		}
-		a.startedMds = append(a.startedMds, m)
-		a.logger.Info("module started", "module", m.Name())
+		a.started++
 	}
 	return nil
 }
 
-// StopModules 严格逆序执行模块 OnStop；错误经 errors.Join 汇总（docs/design/01 §5）。
+// StopModules 严格逆序执行模块 OnStop；错误经 errors.Join 汇总。
 func (a *App) StopModules(ctx context.Context) error {
 	a.modsMu.Lock()
 	defer a.modsMu.Unlock()
+	return a.stopModulesLocked(ctx)
+}
+
+func (a *App) stopModulesLocked(ctx context.Context) error {
 	var errs []error
-	for i := len(a.startedMds) - 1; i >= 0; i-- {
-		m := a.startedMds[i]
+	for a.started > 0 {
+		a.started--
+		m := a.modules[a.started]
 		s, ok := m.(Stopper)
 		if !ok {
 			continue
@@ -636,23 +646,30 @@ func (a *App) StopModules(ctx context.Context) error {
 			a.logger.Info("module stopped", "module", m.Name())
 		}
 	}
-	a.startedMds = nil
 	return errors.Join(errs...)
 }
 
 // Run 是进程级入口：启动模块 → 监听 → 等待信号 → 排空 → Shutdown → 逆序停模块。
-func (a *App) Run(ctx context.Context) error {
+func (a *App) Run(ctx context.Context) (runErr error) {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	if err := a.StartModules(ctx); err != nil {
 		return err
 	}
+	// 监听失败、服务异常和正常停机共用有界清理路径。
+	stopBudget := a.shutdownTimeout
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopBudget)
+		defer cancel()
+		runErr = errors.Join(runErr, a.StopModules(stopCtx))
+		if runErr == nil {
+			a.logger.Info("shutdown complete")
+		}
+	}()
+
 	ln, err := net.Listen("tcp", a.addr)
 	if err != nil {
-		if serr := a.StopModules(context.WithoutCancel(ctx)); serr != nil {
-			return errors.Join(err, serr)
-		}
 		return fmt.Errorf("core: listen on %s: %w", a.addr, err)
 	}
 	a.logger.Info("listening", "addr", a.addr)
@@ -678,9 +695,6 @@ func (a *App) Run(ctx context.Context) error {
 	select {
 	case err := <-serveErr:
 		a.ready.Store(false)
-		if serr := a.StopModules(context.WithoutCancel(ctx)); serr != nil {
-			return errors.Join(err, serr)
-		}
 		if err != nil {
 			return fmt.Errorf("core: server error: %w", err)
 		}
@@ -694,22 +708,14 @@ func (a *App) Run(ctx context.Context) error {
 	if a.drainDelay > 0 {
 		time.Sleep(a.drainDelay)
 	}
-	shutdownBudget := a.shutdownTimeout * 60 / 100
+	shutdownBudget := a.shutdownTimeout / 5 * 3
+	stopBudget -= shutdownBudget
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownBudget)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		a.logger.Warn("graceful shutdown incomplete", "error", err)
-		_ = srv.Close()
+		return errors.Join(fmt.Errorf("core: graceful shutdown: %w", err), srv.Close())
 	}
-	stopBudget := a.shutdownTimeout - shutdownBudget
-	if stopBudget <= 0 {
-		stopBudget = time.Second
-	}
-	stopCtx, cancelStop := context.WithTimeout(context.WithoutCancel(ctx), stopBudget)
-	defer cancelStop()
-	stopErrs := a.StopModules(stopCtx)
-	a.logger.Info("shutdown complete")
-	return stopErrs
+	return nil
 }
 
 // WithSecuritySchemes 声明本服务真实使用的安全方案，供 /docs/openapi.json 如实输出。

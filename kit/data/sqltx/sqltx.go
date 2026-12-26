@@ -1,5 +1,5 @@
 // Package sqltx 提供事务 ctx 传递：Repository 层通过 Executor(ctx, db)
-// 一行获取当前执行器（事务内返回 *sql.Tx，否则 *sql.DB），领域层零侵入
+// 一行获取当前执行器（同一连接池事务内返回 *sql.Tx，否则 *sql.DB），领域层零侵入
 // （docs/design/02 §5.1）。
 package sqltx
 
@@ -17,21 +17,32 @@ type DBTX interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// NewContext 把事务注入 ctx（由 TxManager 调用；业务代码不要直接用）。
-func NewContext(ctx context.Context, tx *sql.Tx) context.Context {
-	return context.WithValue(ctx, sqlTxKey{}, tx)
+type transaction struct {
+	db *sql.DB
+	tx *sql.Tx
 }
 
-// Executor 返回当前执行器：ctx 内有事务则返回 *sql.Tx，否则回退 db。
+// NewContext 保留旧的单库语义。多库场景用 WithTx 明确事务所属连接池。
+func NewContext(ctx context.Context, tx *sql.Tx) context.Context {
+	return WithTx(ctx, nil, tx)
+}
+
+// WithTx 将事务绑定到创建它的连接池，供 TxManager 和外部适配器使用。
+func WithTx(ctx context.Context, db *sql.DB, tx *sql.Tx) context.Context {
+	return context.WithValue(ctx, sqlTxKey{}, transaction{db, tx})
+}
+
+// Executor 只复用本池事务。db 为 nil 时沿用当前事务，其他池的操作独立提交。
 func Executor(ctx context.Context, db *sql.DB) DBTX {
-	if tx, ok := ctx.Value(sqlTxKey{}).(*sql.Tx); ok && tx != nil {
-		return tx
+	t, _ := ctx.Value(sqlTxKey{}).(transaction)
+	if t.tx != nil && (db == nil || t.db == nil || t.db == db) {
+		return t.tx
 	}
 	return db
 }
 
 // Current 返回事务本体（无事务时 nil）。
 func Current(ctx context.Context) *sql.Tx {
-	tx, _ := ctx.Value(sqlTxKey{}).(*sql.Tx)
-	return tx
+	t, _ := ctx.Value(sqlTxKey{}).(transaction)
+	return t.tx
 }

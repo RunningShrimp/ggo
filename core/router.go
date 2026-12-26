@@ -68,17 +68,10 @@ type endpoint struct {
 	plan   *bindPlan // 泛型端点的预编译计划；Raw 端点为 nil
 	raw    http.Handler
 	handle handleFunc
-	mws    []Middleware // 组中间件（在 dispatch 外层执行）
 	serve  http.Handler // 注册期预构建的最终处理器：dispatch + 组中间件链
 
 	authScheme string // UseAuthScheme 的显式选择，空值沿用单一校验器
 	verifier   AuthVerifier
-}
-
-// handleFuncJSONBody 声明该端点需要读 JSON 请求体（由计划推导）。
-// 放在 endpoint 上以便 dispatch 统一处理 MaxBytesReader。
-func (e *endpoint) wantsJSONBody() bool {
-	return e.plan != nil && e.plan.hasJSONBody
 }
 
 // Router 持有注册表引用与组级前缀/中间件。
@@ -93,7 +86,7 @@ type Router struct {
 // 组中间件在全局中间件之后、Auth Gate 之前执行（docs/design/01 §2）。
 func (r *Router) Group(prefix string, mws ...Middleware) *Router {
 	g := &Router{app: r.app, prefix: joinPattern(r.prefix, prefix)}
-	g.groupMws = append(g.groupMws, append(slices.Clone(r.groupMws), mws...)...)
+	g.groupMws = append(slices.Clone(r.groupMws), mws...)
 	return g
 }
 
@@ -105,16 +98,12 @@ func joinPattern(prefix, path string) string {
 	if path == "" || path == "/" {
 		return normalizePatternPath(prefix)
 	}
-	return normalizePatternPath(prefix) + "/" + strings.Trim(path, "/")
+	return normalizePatternPath(strings.TrimRight(prefix, "/") + "/" + strings.TrimLeft(path, "/"))
 }
 
 // normalizePatternPath 保证以 / 开头、无尾斜杠（根路径除外）。
 func normalizePatternPath(p string) string {
-	p = "/" + strings.Trim(p, "/")
-	if p != "/" {
-		p = strings.TrimSuffix(p, "/")
-	}
-	return p
+	return "/" + strings.Trim(p, "/")
 }
 
 // routeApplier 是 EndpointOption 的内部应用接口。
@@ -254,7 +243,7 @@ func Delete[Req, Resp any](r *Router, pattern string, h Handler[Req, Resp], opts
 
 // Raw 注册绕过绑定/校验流水线的原始 http.Handler 端点（鉴权与文档元数据仍然生效）。
 func Raw(r *Router, method, pattern string, h http.Handler, opts ...EndpointOption) {
-	r.register(method, pattern, h, nil, nil, opts)
+	r.register(method, joinPattern(r.prefix, pattern), h, nil, nil, opts)
 }
 
 // Handler 是 gGo 泛型业务处理器：req 已完成绑定与校验。
@@ -262,75 +251,3 @@ type Handler[Req, Resp any] func(c *Context, req *Req) (*Resp, error)
 
 // Empty 表示无请求体/无响应体的占位类型；Resp 为 Empty 时默认返回 204。
 type Empty struct{}
-
-// pathMatch 对 pattern 与 path 做分段匹配（已 clean 的路径）。
-// 支持 {name} 单段、{name...} 尾段通配、{$} 精确尾斜杠。
-func pathMatch(pattern, path string) bool {
-	pp := splitSegments(pattern)
-	sp := splitSegments(path)
-	if len(pp) == 0 && len(sp) == 0 {
-		return true
-	}
-	for i, seg := range pp {
-		if i >= len(sp) {
-			return false
-		}
-		switch {
-		case seg == "{$}":
-			return i == len(sp)-1 && sp[i] == ""
-		case strings.HasSuffix(seg, "...}"): // {name...} 尾段通配（含收尾大括号）
-			return i == len(pp)-1
-		case strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}"):
-			continue
-		case seg != sp[i]:
-			return false
-		}
-	}
-	return len(pp) == len(sp)
-}
-
-// allowedMethods 返回与该路径模板相同路径部分的全部端点方法（405 Allow 头）。
-func allowedMethods(eps []*endpoint, path string) []string {
-	var out []string
-	for _, e := range eps {
-		_, p := splitMethodPattern(e.meta.Pattern)
-		if pathMatch(p, path) {
-			out = append(out, e.meta.Method)
-		}
-	}
-	if len(out) > 1 {
-		slices.Sort(out)
-	}
-	return out
-}
-
-// splitMethodPattern 把 "POST /v1/orders/{id}" 拆为方法与路径。
-func splitMethodPattern(pattern string) (method, path string) {
-	m, p, found := strings.Cut(pattern, " ")
-	if !found {
-		return "", pattern
-	}
-	return m, p
-}
-
-// splitSegments 去除首斜杠后按 / 切段；空段丢弃，但保留尾斜杠产生的空段
-// （/{$} 精确尾斜杠匹配依赖它，如 "/v1/" → ["v1", ""]）。
-func splitSegments(p string) []string {
-	p = strings.TrimLeft(p, "/")
-	trailing := strings.HasSuffix(p, "/")
-	p = strings.TrimRight(p, "/")
-	if p == "" && !trailing {
-		return nil
-	}
-	parts := strings.Split(p, "/")
-	out := make([]string, 0, len(parts)+1)
-	for _, s := range parts {
-		if s != "" {
-			out = append(out, s)
-		}
-	}
-	if trailing {
-		out = append(out, "")
-	}
-	return out
-}

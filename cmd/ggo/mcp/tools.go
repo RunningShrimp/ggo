@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/RunningShrimp/ggo/analyzer"
+	"github.com/RunningShrimp/ggo/cmd/ggo/internal/contract"
 )
 
 // toolDefinitions 返回 4 个工具的确定性 Schema。
@@ -499,28 +500,21 @@ func (s *Server) contractSnapshot(snapshot string) (string, error) {
 				continue
 			}
 			var op struct {
-				Security  []map[string]any `json:"security"`
-				Responses map[string]any   `json:"responses"`
+				Security  []map[string][]string      `json:"security"`
+				Responses map[string]json.RawMessage `json:"responses"`
 			}
-			_ = json.Unmarshal(raw, &op)
-			e := snapshotEntry{Method: strings.ToUpper(m), Path: path, Perms: []string{}}
-			if len(op.Security) == 1 {
-				for scheme, v := range op.Security[0] {
-					e.Scheme = scheme
-					if arr, ok := v.([]any); ok {
-						for _, p := range arr {
-							if ps, ok := p.(string); ok {
-								e.Perms = append(e.Perms, ps)
-							}
-						}
-					}
-				}
+			err := json.Unmarshal(raw, &op)
+			e := snapshotEntry{Method: strings.ToUpper(m), Path: path}
+			if scheme, perms, ok := contract.Security(op.Security); err == nil && ok {
+				e.Scheme, e.Perms = scheme, perms
 				sort.Strings(e.Perms)
-			} else if len(op.Security) > 1 {
-				e.Incomplete = "multiple security requirements; cannot decide one scheme"
+			} else {
+				e.Incomplete = "missing or ambiguous security requirements"
 			}
 			for code := range op.Responses {
-				e.SuccessCodes = append(e.SuccessCodes, code)
+				if status, err := strconv.Atoi(code); err == nil && len(code) == 3 && status >= 200 && status < 300 {
+					e.SuccessCodes = append(e.SuccessCodes, code)
+				}
 			}
 			sort.Strings(e.SuccessCodes)
 			out.Endpoints = append(out.Endpoints, e)

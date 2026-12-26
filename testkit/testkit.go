@@ -9,6 +9,7 @@
 package testkit
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -108,9 +110,10 @@ func (h *memoryLogHandler) snapshot() []string {
 
 // TestApp 包装内存中的 core.App，提供流式请求构造与契约断言。
 type TestApp struct {
-	t    testing.TB
-	App  *core.App
-	logs *memoryLogHandler
+	t         testing.TB
+	App       *core.App
+	logs      *memoryLogHandler
+	endpoints map[string]*core.EndpointMeta
 }
 
 // NewApp 以默认测试配置构建 TestApp：注入 TestAuthVerifier 与日志捕获器，
@@ -129,11 +132,16 @@ func NewAppWithOptions(t testing.TB, opts ...core.Option) *TestApp {
 		// 测试身份声明为真实凭证来源：testkit 装配的 app 其 /docs/openapi.json 才能如实生成。
 		core.WithSecuritySchemes(core.SecurityScheme{Name: "ggo-test-identity", Type: "apiKey", In: "header", ParamName: TestSubjectHeader, Description: "testkit 测试身份：请求头 X-GGo-Test-Subject 携带主体，X-GGo-Test-Perms 携带逗号分隔权限（仅测试环境）"}),
 	}
-	app, err := core.NewApp(append(base, opts...)...)
+	ta := &TestApp{t: t, logs: logs, endpoints: make(map[string]*core.EndpointMeta)}
+	base = append(base, opts...)
+	app, err := core.NewApp(append(base, core.WithMiddleware(ta.captureEndpoint))...)
 	if err != nil {
 		t.Fatalf("testkit: NewApp: %v", err)
 	}
-	ta := &TestApp{t: t, App: app, logs: logs}
+	ta.App = app
+	for _, e := range app.Endpoints() {
+		ta.endpoints[e.Method+" "+e.Pattern] = &e
+	}
 	// 模块启动 ctx 必须活到 Cleanup：对齐 core.App.Run 的 app-lifetime 语义。
 	// 曾经的实现用 5s WithTimeout + defer cancel，NewAppWithOptions 一返回就把 ctx
 	// 取消——任何长期持有该 ctx 的模块（如 kit/jobs.Worker 的工作循环）会在测试
@@ -146,8 +154,7 @@ func NewAppWithOptions(t testing.TB, opts ...core.Option) *TestApp {
 	// testkit 不走 Run()（无监听），手动打开就绪闸门，使 /readyz 反映模块健康。
 	app.SetReady(true)
 	t.Cleanup(func() {
-		// 先 StopModules（Worker OnStop 关队列并排空在途任务），后取消启动 ctx，
-		// 保证缓冲中的任务仍被消费（ctx 先取消会让循环提前退出、丢掉未消费任务）。
+		// 测试结束后先逆序停模块，再取消本次测试的启动上下文。
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stopCancel()
 		if err := app.StopModules(stopCtx); err != nil {
@@ -245,20 +252,37 @@ func (r *RequestBuilder) Raw(body []byte) *RequestBuilder {
 	return r
 }
 
+// 最内层中间件可读取真实 ServeMux 填写的 Pattern。外层 RequestID
+// 中间件会复制请求，Do 持有的原请求读不到分派结果。
+type assertionKey struct{}
+
+func (a *TestApp) captureEndpoint(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if matched, ok := req.Context().Value(assertionKey{}).(*atomic.Pointer[core.EndpointMeta]); ok {
+			defer func() {
+				m := a.endpoints[req.Method+" "+req.Pattern]
+				if m == nil && req.Method == http.MethodHead {
+					m = a.endpoints[http.MethodGet+" "+req.Pattern]
+				}
+				matched.Store(m)
+			}()
+		}
+		next.ServeHTTP(w, req)
+	})
+}
+
 // Do 执行请求：直接调用 app.Handler().ServeHTTP 绕过 TCP 与端口分配。
 func (r *RequestBuilder) Do() *ResponseAssertion {
-	req := httptest.NewRequest(r.method, r.path, strings.NewReader(string(r.body)))
+	// 超时中间件可能先于业务处理器返回。断言只读取响应完成时的快照。
+	var matched atomic.Pointer[core.EndpointMeta]
+	ctx := context.WithValue(context.Background(), assertionKey{}, &matched)
+	req := httptest.NewRequestWithContext(ctx, r.method, r.path, bytes.NewReader(r.body))
 	req.Header = r.header.Clone()
 	rec := httptest.NewRecorder()
 	r.a.App.Handler().ServeHTTP(rec, req)
 	return &ResponseAssertion{
-		a:      r.a.t,
-		app:    r.a.App,
-		method: r.method,
-		path:   r.path,
-		status: rec.Code,
-		body:   rec.Body.Bytes(),
-		header: rec.Header().Clone(),
+		a: r.a.t, method: r.method, path: r.path, endpoint: matched.Load(),
+		status: rec.Code, body: rec.Body.Bytes(), header: rec.Header().Clone(),
 	}
 }
 

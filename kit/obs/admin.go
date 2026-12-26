@@ -206,15 +206,13 @@ func HTTPMetricsMiddleware(cfg HTTPMetricsConfig) (func(http.Handler) http.Handl
 			}
 			start := time.Now()
 			inflight.Add(1, route)
+			defer inflight.Add(-1, route)
 			sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 			next.ServeHTTP(sw, r)
 			elapsed := time.Since(start).Seconds()
 			class := statusClass(sw.status)
 			requests.Inc(r.Method, route, class)
 			duration.Observe(elapsed, r.Method, route)
-			// 简化 gauge 递减：按 key 记 -1
-			inflight.Add(-1, route)
-			_ = sw
 		})
 	}
 	return mw, nil

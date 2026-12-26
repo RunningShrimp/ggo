@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -32,11 +33,7 @@ func orderSnapshot(version string) map[string]any {
 		if scheme == "" && len(perms) == 0 {
 			return []any{} // explicit public: empty security list
 		}
-		claim := map[string]any{}
-		if scheme != "" || len(perms) > 0 {
-			claim[scheme] = perms
-		}
-		return []any{claim}
+		return []any{map[string]any{scheme: append([]string{}, perms...)}}
 	}
 	op := func(s []any) map[string]any { return map[string]any{"security": s} }
 	return map[string]any{
@@ -150,12 +147,35 @@ func TestUnknownSchemeRefused(t *testing.T) {
 	}
 }
 
+func TestSnapshotInvalidSecurity(t *testing.T) {
+	for name, op := range map[string]string{
+		"null permissions": `{"security":[{"a":null}]}`,
+		"missing":          `{}`,
+		"null":             `{"security":null}`,
+		"empty claim":      `{"security":[{}]}`,
+		"multiple schemes": `{"security":[{"a":[],"b":[]}]}`,
+		"alternatives":     `{"security":[{"a":[]},{"b":[]}]}`,
+		"empty name":       `{"security":[{"":[]}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := `{"openapi":"3.1.0","components":{"securitySchemes":{"a":{},"b":{},"":{}}},"paths":{"/a":{"get":` + op + `}}}`
+			snap := writeDeltaSnap(t, t.TempDir(), "invalid.json", raw)
+			if _, _, err := loadSnapshot(snap); err == nil {
+				t.Errorf("map and docs accepted %s", op)
+			}
+			if _, err := contractDelta(snap, snap); !errors.Is(err, ErrInputProblem) {
+				t.Errorf("delta must refuse %s, got %v", op, err)
+			}
+		})
+	}
+}
+
 func TestOversizeLLMsRefused(t *testing.T) {
 	doc := orderSnapshot("")
 	paths := doc["paths"].(map[string]any)
 	for i := 0; i < 400; i++ {
 		name := "/v1/bulk/item-" + strconv.Itoa(i)
-		paths[name] = map[string]any{"security": []any{}}
+		paths[name] = map[string]any{"get": map[string]any{"security": []any{}}}
 	}
 	snap := writeFixtureSnapshot(t, doc)
 	outDir := t.TempDir()

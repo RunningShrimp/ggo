@@ -1,10 +1,15 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"time"
+
+	"github.com/RunningShrimp/ggo/cmd/ggo/internal/contract"
 )
 
 // Offline contract export inputs. Per docs/roadmap-2027.md section 7 these
@@ -18,20 +23,8 @@ const (
 	openAPIVersion   = "3.1.0"
 )
 
-// snapshotScheme mirrors one entry of components.securitySchemes. Only the
-// identity fields are kept; free-text descriptions are dropped on purpose so
-// no prose (and no leaked credential prose) can reach an artifact.
-type snapshotScheme struct {
-	Name string `json:"-"`
-	Type string `json:"type"`
-}
-
 type snapshotOp struct {
-	// Security is the operation security requirement list as written by
-	// core openAPIDocument: [] for public, [{scheme: perms}] when protected.
-	// Pointer form distinguishes an explicit empty list (public) from a
-	// missing field (undeclared -> refused, never guessed as public).
-	Security *[]map[string][]string `json:"security"`
+	Security []map[string][]string `json:"security"`
 }
 
 type snapshotDoc struct {
@@ -99,69 +92,23 @@ func loadSnapshot(path string) (*snapshotDoc, []endpoint, error) {
 	if doc.OpenAPI != openAPIVersion {
 		return nil, nil, refuse("snapshot declares OpenAPI %q, only %s is supported", doc.OpenAPI, openAPIVersion)
 	}
-	declared := map[string]bool{}
-	for name := range doc.Components.SecuritySchemes {
-		declared[name] = true
-	}
 	var eps []endpoint
 	for path, methods := range doc.Paths {
 		for method, op := range methods {
-			ep := endpoint{Method: upper(method), Path: path}
-			if op.Security == nil {
-				return nil, nil, refuse("endpoint %s %s has no security declaration; refusing to guess", upper(method), path)
+			method = strings.ToUpper(method)
+			scheme, perms, ok := contract.Security(op.Security)
+			if !ok {
+				return nil, nil, refuse("endpoint %s %s has missing or ambiguous security requirements", method, path)
 			}
-			switch sec := *op.Security; {
-			case len(sec) == 0:
-				// explicit public: no scheme, no perms
-			case len(sec) == 1:
-				for scheme, perms := range sec[0] {
-					if !declared[scheme] {
-						return nil, nil, refuse("endpoint %s %s references undeclared security scheme %q", upper(method), path, scheme)
-					}
-					ep.Scheme = scheme
-					ep.Perms = sorted(perms)
-				}
-			default:
-				return nil, nil, refuse("endpoint %s %s declares %d security requirements; ambiguous", upper(method), path, len(sec))
+			if _, declared := doc.Components.SecuritySchemes[scheme]; scheme != "" && !declared {
+				return nil, nil, refuse("endpoint %s %s references undeclared security scheme %q", method, path, scheme)
 			}
-			eps = append(eps, ep)
+			slices.Sort(perms)
+			eps = append(eps, endpoint{Method: method, Path: path, Scheme: scheme, Perms: perms})
 		}
 	}
-	sortByPath(eps)
+	slices.SortFunc(eps, func(a, b endpoint) int {
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Method, b.Method))
+	})
 	return &doc, eps, nil
-}
-
-func upper(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		if c >= 97 && c <= 122 {
-			b[i] = c - 32
-		}
-	}
-	return string(b)
-}
-
-func sorted(s []string) []string {
-	out := append([]string(nil), s...)
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && out[j] < out[j-1]; j-- {
-			out[j], out[j-1] = out[j-1], out[j]
-		}
-	}
-	return out
-}
-
-func sortByPath(eps []endpoint) {
-	for i := 1; i < len(eps); i++ {
-		for j := i; j > 0 && less(eps[j], eps[j-1]); j-- {
-			eps[j], eps[j-1] = eps[j-1], eps[j]
-		}
-	}
-}
-
-func less(a, b endpoint) bool {
-	if a.Path != b.Path {
-		return a.Path < b.Path
-	}
-	return a.Method < b.Method
 }

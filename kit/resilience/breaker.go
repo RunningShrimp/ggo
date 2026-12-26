@@ -46,7 +46,7 @@ type BreakerConfig struct {
 	ProbeLimit int
 	// ProbeSuccesses 是 Half-Open 态探测成功达到该值回到 Closed（缺省 1）。
 	ProbeSuccesses int
-	// IsFailure 判断 Execute 的错误是否计为失败；nil 表示所有非 nil 错误均计失败。
+	// IsFailure 在锁外判断错误是否计为失败，须支持并发调用。nil 表示所有错误均计失败。
 	IsFailure func(error) bool
 }
 
@@ -57,6 +57,7 @@ type CircuitBreaker struct {
 
 	mu          sync.Mutex
 	state       breakerState
+	generation  uint64
 	consecFails int // Closed 态连续失败计数
 	probes      int // Half-Open 放行中的探测数
 	probeOK     int // Half-Open 累计探测成功
@@ -95,78 +96,67 @@ func (b *CircuitBreaker) State() string {
 //   - Closed：放行；连续失败达阈值转 Open；
 //   - Open：未到冷却期立即返回 ErrCircuitOpen；到期则转为 Half-Open 并放行本次探测；
 //   - Half-Open：在 ProbeLimit 内放行探测；成功累计达 ProbeSuccesses 回 Closed，
-//     任一探测失败立即回 Open。
+//     任一探测失败立即回 Open。状态切换后，旧请求的结果不再影响新状态。
 func (b *CircuitBreaker) Execute(fn func() error) error {
 	b.mu.Lock()
-	now := time.Now()
-	switch b.state {
-	case breakerOpen:
-		if now.Sub(b.openedAt) < b.cfg.OpenTimeout {
+	if b.state == breakerOpen {
+		if time.Since(b.openedAt) < b.cfg.OpenTimeout {
 			b.mu.Unlock()
 			return ErrCircuitOpen
 		}
-		b.state = breakerHalfOpen
-		b.probes = 0
-		b.probeOK = 0
-		fallthrough
-	case breakerHalfOpen:
+		b.transition(breakerHalfOpen)
+	}
+	probe := b.state == breakerHalfOpen
+	if probe {
 		if b.probes >= b.cfg.ProbeLimit {
 			b.mu.Unlock()
 			return ErrCircuitOpen
 		}
 		b.probes++
-		b.mu.Unlock()
-
-		err := fn()
-
-		b.mu.Lock()
-		b.probes--
-		if err != nil && b.isFailure(err) {
-			// 任一探测失败：立即回 Open，重新计时。
-			b.tripOpen(now)
-		} else {
-			b.probeOK++
-			if b.probeOK >= b.cfg.ProbeSuccesses {
-				b.state = breakerClosed
-				b.consecFails = 0
-			}
-		}
-		b.mu.Unlock()
-		return err
-	default: // Closed
-		b.mu.Unlock()
 	}
-
-	err := fn()
-
-	b.mu.Lock()
-	if err != nil && b.isFailure(err) {
-		b.consecFails++
-		if b.consecFails >= b.cfg.FailureThreshold {
-			b.tripOpen(time.Now())
-		}
-	} else {
-		b.consecFails = 0
-	}
+	generation := b.generation
 	b.mu.Unlock()
+
+	// 用户回调在锁外执行。panic 仍向上传播，同时按失败归还探测名额。
+	failed := true
+	defer func() { b.record(generation, probe, failed) }()
+	err := fn()
+	failed = err != nil && (b.cfg.IsFailure == nil || b.cfg.IsFailure(err))
 	return err
 }
 
-// tripOpen 转入 Open（调用方须已持锁）。
-func (b *CircuitBreaker) tripOpen(now time.Time) {
-	b.state = breakerOpen
-	b.openedAt = now
+func (b *CircuitBreaker) record(generation uint64, probe, failed bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if probe {
+		b.probes--
+	}
+	if generation != b.generation {
+		return
+	}
+	if failed {
+		b.consecFails++
+		if probe || b.consecFails >= b.cfg.FailureThreshold {
+			b.transition(breakerOpen)
+		}
+		return
+	}
 	b.consecFails = 0
-	b.probes = 0
-	b.probeOK = 0
+	if probe {
+		b.probeOK++
+		if b.probeOK >= b.cfg.ProbeSuccesses {
+			b.transition(breakerClosed)
+		}
+	}
 }
 
-func (b *CircuitBreaker) isFailure(err error) bool {
-	if err == nil {
-		return false
+// transition 在锁内开启新一轮。旧探测仍占用并发名额，直到各自返回。
+func (b *CircuitBreaker) transition(state breakerState) {
+	b.state = state
+	b.generation++
+	b.consecFails = 0
+	b.probeOK = 0
+	if state == breakerOpen {
+		b.openedAt = time.Now()
 	}
-	if b.cfg.IsFailure == nil {
-		return true
-	}
-	return b.cfg.IsFailure(err)
 }

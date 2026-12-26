@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,22 +29,11 @@ func TestNewDBValidation(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := data.NewDB(tc.opts...)
-			if err == nil || !contains(err.Error(), tc.want) {
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("want error containing %q, got %v", tc.want, err)
 			}
 		})
 	}
-}
-
-func contains(s, sub string) bool {
-	return len(s) >= len(sub) && (func() bool {
-		for i := 0; i+len(sub) <= len(s); i++ {
-			if s[i:i+len(sub)] == sub {
-				return true
-			}
-		}
-		return false
-	})()
 }
 
 func TestNewTxManagerRequiresDB(t *testing.T) {
@@ -216,5 +206,37 @@ func TestExecutorFallback(t *testing.T) {
 	}
 	if sqltx.Executor(ctx, db) == nil {
 		t.Fatal("want db fallback executor")
+	}
+}
+
+func TestTransactionBoundToPool(t *testing.T) {
+	open := func() *sql.DB {
+		db, err := sql.Open("ggo_mem", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	a, b := open(), open()
+	outer, _ := data.NewTxManager(data.WithDB(a))
+	other, _ := data.NewTxManager(data.WithDB(b))
+	err := outer.WithinTx(t.Context(), func(ctx context.Context) error {
+		if sqltx.Executor(ctx, a) != sqltx.Current(ctx) {
+			t.Error("same pool lost its transaction")
+		}
+		if sqltx.Executor(ctx, nil) != sqltx.Current(ctx) {
+			t.Error("transaction lookup without a fallback pool lost its transaction")
+		}
+		if sqltx.Executor(ctx, b) != b {
+			t.Error("unrelated pool inherited the transaction")
+		}
+		return other.WithinTx(ctx, func(context.Context) error {
+			t.Error("cross-pool nested transaction executed")
+			return nil
+		})
+	})
+	if err == nil {
+		t.Error("expected cross-pool error")
 	}
 }

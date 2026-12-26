@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -73,7 +74,7 @@ func TestOptionValidationErrors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		_, err := NewApp(WithLogger(testLogger()), tc.opt)
-		if err == nil || !contains(err.Error(), tc.sub) {
+		if err == nil || !strings.Contains(err.Error(), tc.sub) {
 			t.Errorf("%s: err = %v want contains %q", tc.name, err, tc.sub)
 		}
 	}
@@ -84,29 +85,18 @@ func TestOptionValidationErrors(t *testing.T) {
 	// 重复模块名。
 	dup := &fnModule{name: "same", fn: func(*Router) {}}
 	_, err := NewApp(WithLogger(testLogger()), WithModules(dup, &fnModule{name: "same", fn: func(*Router) {}}))
-	if err == nil || !contains(err.Error(), "duplicate module name") {
+	if err == nil || !strings.Contains(err.Error(), "duplicate module name") {
 		t.Fatalf("dup module err = %v", err)
 	}
 	// 空模块名 / nil 模块。
 	_, err = NewApp(WithLogger(testLogger()), WithModules(&fnModule{name: "  ", fn: func(*Router) {}}))
-	if err == nil || !contains(err.Error(), "empty name") {
+	if err == nil || !strings.Contains(err.Error(), "empty name") {
 		t.Fatalf("empty name err = %v", err)
 	}
 	_, err = NewApp(WithLogger(testLogger()), WithModules(nil))
-	if err == nil || !contains(err.Error(), "is nil") {
+	if err == nil || !strings.Contains(err.Error(), "is nil") {
 		t.Fatalf("nil module err = %v", err)
 	}
-}
-
-func contains(s, sub string) bool {
-	return len(s) >= len(sub) && (func() bool {
-		for i := 0; i+len(sub) <= len(s); i++ {
-			if s[i:i+len(sub)] == sub {
-				return true
-			}
-		}
-		return false
-	})()
 }
 
 // ---- 用户中间件顺序 ----
@@ -184,7 +174,7 @@ func (m *healthMod) Health(context.Context) error {
 }
 
 func TestReadyzWithCheckers(t *testing.T) {
-	bad := &healthMod{name: "db", down: errors.New("db down")}
+	bad := &healthMod{name: "db: primary", down: errors.New("db not ok")}
 	a, err := NewApp(WithLogger(testLogger()), WithModules(bad))
 	if err != nil {
 		t.Fatalf("NewApp: %v", err)
@@ -204,7 +194,7 @@ func TestReadyzWithCheckers(t *testing.T) {
 		t.Fatalf("body = %v", m)
 	}
 	checks, _ := m["checks"].(map[string]any)
-	if checks["db"] != "db down" {
+	if checks["db: primary"] != "db not ok" {
 		t.Fatalf("checks = %v", checks)
 	}
 
@@ -214,6 +204,23 @@ func TestReadyzWithCheckers(t *testing.T) {
 	rec = doReq(t, h, http.MethodGet, "/readyz", nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("recovered: status = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+type panicChecker struct{ *healthMod }
+
+func (panicChecker) Health(context.Context) error { panic("private detail") }
+
+func TestReadyzIsolatesPanickingChecker(t *testing.T) {
+	a, _ := testApp(t, WithModules(panicChecker{&healthMod{name: "db"}}, &healthMod{name: "cache"}))
+	a.SetReady(true)
+	rec := doReq(t, a, http.MethodGet, "/readyz", nil, nil)
+	var body healthStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusServiceUnavailable || body.Ready || body.Checks["db"] != "health check failed" || body.Checks["cache"] != "ok" {
+		t.Fatalf("status = %d, body = %+v", rec.Code, body)
 	}
 }
 
@@ -309,7 +316,7 @@ func TestRunListenFailure(t *testing.T) {
 		t.Fatalf("NewApp: %v", err)
 	}
 	if err := a.Run(context.Background()); err == nil ||
-		!contains(err.Error(), "listen on") {
+		!strings.Contains(err.Error(), "listen on") {
 		t.Fatalf("Run err = %v want listen failure", err)
 	}
 }
@@ -382,5 +389,35 @@ func TestConcurrentRequests(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		t.Fatal(err)
+	}
+}
+
+func TestRunListenFailureStopsWithBudget(t *testing.T) {
+	stopErr := errors.New("close failed")
+	db := cleanupModule{fnModule{"db", func(*Router) {}}, func(ctx context.Context) error {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("unbounded cleanup after listener failure")
+		}
+		return stopErr
+	}}
+	app, _ := testApp(t, WithModules(db), WithAddr("missing-port"))
+	if err := app.Run(t.Context()); !errors.Is(err, stopErr) || !strings.Contains(err.Error(), "listen on") {
+		t.Fatalf("listen or cleanup error lost: %v", err)
+	}
+}
+
+func TestMiddlewareBuiltOncePerApp(t *testing.T) {
+	calls := 0
+	app, _ := testApp(t, WithMiddleware(func(next http.Handler) http.Handler {
+		calls++
+		return next
+	}))
+	for _, h := range []http.Handler{app, app.Handler(), app} {
+		if got := doReq(t, h, http.MethodGet, "/healthz", nil, nil).Code; got != http.StatusOK {
+			t.Fatalf("healthz status = %d", got)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("middleware built %d times, want 1", calls)
 	}
 }

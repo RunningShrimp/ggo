@@ -18,7 +18,7 @@ func writeDeltaSnap(t *testing.T, dir, name, raw string) string {
 	return p
 }
 
-// TestContractDelta covers the ten fixed samples of the R3 section:
+// TestContractDelta covers the fixed samples of the R3 section:
 // caller-visible changes are classified, permission widening and
 // tightening are reported separately, key order is not behaviour, and
 // untrusted inputs refuse a pass verdict.
@@ -37,6 +37,8 @@ func TestContractDelta(t *testing.T) {
 	digestNew := `{"openapi":"3.1.0","x-source-digest":"bbb222","paths":{"/a":{"get":{"security":[]}}}}`
 	emptyClaim := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[{}],"responses":{"200":{"description":"OK"}}}}}}`
 	base := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[],"responses":{"200":{"description":"OK"}}}}}}`
+	withInputs := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[],"responses":{"200":{"description":"OK"}},"parameters":[{"in":"query","name":"limit","required":true}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object"}}}}}}}}`
+	optionalInputs := strings.ReplaceAll(withInputs, `"required":true`, `"required":false`)
 	cases := []struct {
 		name     string
 		old, new string
@@ -47,6 +49,9 @@ func TestContractDelta(t *testing.T) {
 		{name: "route removed", old: list, new: removedRoute, wantKind: DeltaRouteRemoved, wantN: 1},
 		{name: "response field removed", old: list, new: fieldRemoved, wantKind: DeltaResponseFieldRemoved, wantN: 1},
 		{name: "required param added", old: list, new: requiredAdded, wantKind: DeltaRequiredParamAdded, wantN: 1},
+		{name: "new required body and parameter", old: base, new: withInputs, wantKind: DeltaRequiredParamAdded, wantN: 2},
+		{name: "new optional body and parameter", old: base, new: optionalInputs, wantN: 0},
+		{name: "existing inputs become required", old: optionalInputs, new: withInputs, wantKind: DeltaRequiredParamAdded, wantN: 2},
 		{name: "error code removed", old: list, new: errorCodeRemoved, wantKind: DeltaErrorCodeRemoved, wantN: 1},
 		{name: "perm widened", old: list, new: widened, wantKind: DeltaPermWidened, wantN: 1},
 		{name: "perm tightened", old: list, new: tightened, wantKind: DeltaPermTightened, wantN: 1},
@@ -102,6 +107,22 @@ func TestContractDelta(t *testing.T) {
 	}
 	if fs, err := contractDelta(oldP, tightP); err != nil || !strings.Contains(fs[0].Detail, "orders:admin") || fs[0].Kind != DeltaPermTightened {
 		t.Fatalf("tightened detail: %v %+v", err, fs)
+	}
+}
+
+func TestContractDeltaStableOrder(t *testing.T) {
+	dir := t.TempDir()
+	old := writeDeltaSnap(t, dir, "old.json", `{"openapi":"3.1.0","paths":{
+		"/b":{"post":{"security":[]}},
+		"/a":{"put":{"security":[]},"get":{"security":[],"responses":{"422":{},"409":{}}}}
+	}}`)
+	newer := writeDeltaSnap(t, dir, "new.json", `{"openapi":"3.1.0","paths":{
+		"/a":{"get":{"security":[]},"patch":{"security":[]}}, "/new":{"get":{"security":[]}}
+	}}`)
+	got, err := contractDelta(old, newer)
+	if err != nil || len(got) != 4 || !strings.Contains(got[0].Detail, "409") ||
+		!strings.Contains(got[1].Detail, "422") || got[2].Method != "PUT" || got[3].Path != "/b" {
+		t.Fatalf("unexpected findings: %+v (%v)", got, err)
 	}
 }
 

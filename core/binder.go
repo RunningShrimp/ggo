@@ -30,7 +30,6 @@ type bindPlan struct {
 	steps []fieldBinder
 	vals  []valueValidator
 
-	hasQuery        bool // 存在 query 绑定字段：bind 期才解析查询串（热路径零成本跳过）
 	hasMultiQuery   bool // query 含 []string（multi）字段：需整表 ParseQuery，否则单值零分配扫描
 	hasCustomVal    bool // *Req 实现 Validate() error
 	hasCustomValCtx bool // *Req 实现 ValidateWithContext(context.Context) error
@@ -89,7 +88,7 @@ func compileBindPlan(reqType reflect.Type, pattern string) (*bindPlan, error) {
 		return nil, fmt.Errorf("request type %s must be a struct (got %s)", reqType, reqType.Kind())
 	}
 	pathParams := map[string]bool{}
-	for _, seg := range splitSegments(pattern) {
+	for seg := range strings.SplitSeq(pattern, "/") {
 		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
 			name := strings.TrimSuffix(strings.TrimPrefix(seg, "{"), "}")
 			name = strings.TrimSuffix(name, "...")
@@ -104,11 +103,9 @@ func compileBindPlan(reqType reflect.Type, pattern string) (*bindPlan, error) {
 	}
 	plan.hasJSONBody = reqHasJSONField(reqType)
 	for _, s := range plan.steps {
-		if s.source == srcQuery {
-			plan.hasQuery = true
-			if s.multi != nil {
-				plan.hasMultiQuery = true
-			}
+		if s.source == srcQuery && s.multi != nil {
+			plan.hasMultiQuery = true
+			break
 		}
 	}
 	pt := reflect.PointerTo(reqType)
@@ -418,7 +415,7 @@ func (p *bindPlan) bind(r *http.Request, ptr unsafe.Pointer) []FieldViolation {
 	}
 	var out []FieldViolation
 	var q url.Values
-	if p.hasQuery && p.hasMultiQuery {
+	if p.hasMultiQuery {
 		q = r.URL.Query() // 仅 []string 字段需要整表；纯单值查询走 rawQueryValue 零分配扫描
 	}
 	for _, s := range p.steps {

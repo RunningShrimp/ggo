@@ -6,6 +6,7 @@ import (
 	"go/printer"
 	"go/token"
 	"go/types"
+	"path"
 	"regexp"
 	"strings"
 
@@ -175,16 +176,22 @@ func nodeText(pass *analysis.Pass, node ast.Node) string {
 	return text
 }
 
+// Configuration paths are relative to the enclosing go.mod. Drivers without
+// module metadata and callers supplying a full import path keep their prefix.
+func moduleImportPath(pass *analysis.Pass, prefix string) string {
+	prefix = path.Clean(prefix)
+	if pass.Module == nil || prefix == pass.Module.Path || strings.HasPrefix(prefix, pass.Module.Path+"/") {
+		return prefix
+	}
+	return path.Join(pass.Module.Path, prefix)
+}
+
 // moduleOf extracts the module segment (the path element right after
 // modulesRoot) from a package or import path. ok is false when the path is
 // not inside the modules tree.
 func moduleOf(path, modulesRoot string) (module string, rest string, ok bool) {
-	prefix := modulesRoot + "/"
-	if path != modulesRoot && !strings.HasPrefix(path, prefix) {
-		return "", "", false
-	}
-	rel := strings.TrimPrefix(path, prefix)
-	if rel == "" {
+	rel, ok := strings.CutPrefix(path, modulesRoot+"/")
+	if !ok || rel == "" {
 		return "", "", false
 	}
 	mod, sub, _ := strings.Cut(rel, "/")
@@ -193,25 +200,29 @@ func moduleOf(path, modulesRoot string) (module string, rest string, ok bool) {
 
 // GGO001 — module import boundary ----------------------------------------
 
-var ggo001 = &analysis.Analyzer{
-	Name: "GGO001",
-	Doc:  "reports cross-module implementation imports under internal/modules/<A> that bypass the <B>/contract boundary",
-	Flags: newFlagSet(map[string]string{
-		"modules-root":     DefaultConfig().ModulesRoot,
-		"public-contracts": strings.Join(DefaultConfig().PublicContracts, ","),
-		"allowed-shared":   strings.Join(DefaultConfig().AllowedShared, ","),
-	}),
-	Run: runGGO001,
+func (cfg Config) moduleBoundaryRule() *analysis.Analyzer {
+	return &analysis.Analyzer{
+		Name: "GGO001",
+		Doc:  "reports cross-module implementation imports under internal/modules/<A> that bypass the <B>/contract boundary",
+		Flags: newFlagSet(map[string]string{
+			"modules-root":     cfg.ModulesRoot,
+			"public-contracts": strings.Join(cfg.PublicContracts, ","),
+			"allowed-shared":   strings.Join(cfg.AllowedShared, ","),
+		}),
+		Run: runGGO001,
+	}
 }
 
 func runGGO001(pass *analysis.Pass) (interface{}, error) {
-	root := flagOr(pass, "modules-root", DefaultConfig().ModulesRoot)
-	contracts := splitList(flagOr(pass, "public-contracts", "contract"))
-	shared := splitList(flagOr(pass, "allowed-shared", ""))
-
+	root := moduleImportPath(pass, flagOr(pass, "modules-root", DefaultConfig().ModulesRoot))
 	curMod, _, inModules := moduleOf(pass.Pkg.Path(), root)
 	if !inModules {
 		return nil, nil
+	}
+	contracts := splitList(flagOr(pass, "public-contracts", "contract"))
+	shared := splitList(flagOr(pass, "allowed-shared", ""))
+	for i, prefix := range shared {
+		shared[i] = moduleImportPath(pass, prefix)
 	}
 	for _, f := range pass.Files {
 		if fileIsTest(pass, f) {
@@ -223,7 +234,7 @@ func runGGO001(pass *analysis.Pass) (interface{}, error) {
 			if !ok || other == curMod {
 				continue
 			}
-			if isShared(ipath, shared) {
+			if inPackageList(ipath, shared) {
 				continue
 			}
 			if isContractSuffix(sub, contracts) {
@@ -233,15 +244,6 @@ func runGGO001(pass *analysis.Pass) (interface{}, error) {
 		}
 	}
 	return nil, nil
-}
-
-func isShared(path string, shared []string) bool {
-	for _, s := range shared {
-		if s != "" && strings.HasPrefix(path, s) {
-			return true
-		}
-	}
-	return false
 }
 
 func isContractSuffix(sub string, contracts []string) bool {
@@ -382,13 +384,15 @@ func isAuthOptionCall(pass *analysis.Pass, call *ast.CallExpr) bool {
 
 // GGO003 — no init() / package-level stateful dependencies ----------------
 
-var ggo003 = &analysis.Analyzer{
-	Name: "GGO003",
-	Doc:  "reports func init() and package-level *sql.DB / *http.Client / redis client declarations in business modules, including their _test.go files (V-3, 2026-12-13); a // ggo:allow comment on the declaration line exempts sanctioned test stubs",
-	Flags: newFlagSet(map[string]string{
-		"modules-root": DefaultConfig().ModulesRoot,
-	}),
-	Run: runGGO003,
+func (cfg Config) moduleStateRule() *analysis.Analyzer {
+	return &analysis.Analyzer{
+		Name: "GGO003",
+		Doc:  "reports func init() and package-level *sql.DB / *http.Client / redis client declarations in business modules, including their _test.go files (V-3, 2026-12-13); a // ggo:allow comment on the declaration line exempts sanctioned test stubs",
+		Flags: newFlagSet(map[string]string{
+			"modules-root": cfg.ModulesRoot,
+		}),
+		Run: runGGO003,
+	}
 }
 
 // statefulDep matches pointer-to-named types that represent stateful
@@ -437,7 +441,8 @@ func runGGO003(pass *analysis.Pass) (interface{}, error) {
 		// and are never package main.
 		return nil, nil
 	}
-	if _, _, inModules := moduleOf(pass.Pkg.Path(), flagOr(pass, "modules-root", DefaultConfig().ModulesRoot)); !inModules {
+	root := moduleImportPath(pass, flagOr(pass, "modules-root", DefaultConfig().ModulesRoot))
+	if _, _, inModules := moduleOf(pass.Pkg.Path(), root); !inModules {
 		return nil, nil
 	}
 	for _, f := range pass.Files {
@@ -1065,5 +1070,9 @@ func isHTTPHotParam(t types.Type) bool {
 
 // All returns the built-in analyzers in stable rule order.
 func All() []*analysis.Analyzer {
-	return []*analysis.Analyzer{ggo001, ggo002, ggo003, ggo004, ggo005, ggo006, ggo007, ggo008, ggo009}
+	return DefaultConfig().analyzers()
+}
+
+func (cfg Config) analyzers() []*analysis.Analyzer {
+	return []*analysis.Analyzer{cfg.moduleBoundaryRule(), ggo002, cfg.moduleStateRule(), ggo004, ggo005, ggo006, ggo007, ggo008, ggo009}
 }

@@ -1,5 +1,5 @@
 // Package jobs 提供内存有界任务队列与工作池模块（docs/design/02 §6）：
-// 背压用 ErrQueueFull 显式拒绝、优雅停机先排空在途任务、ctx 携带 attempt。
+// 队列满时返回 ErrQueueFull，停机时停止接收并排空已入队的任务。
 package jobs
 
 import (
@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/RunningShrimp/ggo/core"
@@ -30,7 +29,7 @@ type Job struct {
 	Type string
 	// Payload 任意负载（内存队列不序列化；持久化实现需自行编码）。
 	Payload any
-	// IdempotencyKey 幂等键，同键任务在队列内去重。
+	// IdempotencyKey 透传给处理器，内存队列不做去重。
 	IdempotencyKey string
 	// Timeout 单次执行超时（缺省 30s）。
 	Timeout time.Duration
@@ -63,12 +62,15 @@ type WorkerConfig struct {
 type Worker struct {
 	NameValue string
 
-	cfg    WorkerConfig
-	ch     chan Job
-	h      map[string]Handler
-	mu     sync.RWMutex
-	closed atomic.Bool
-	wg     sync.WaitGroup // loop 协程：归零 ⟺ 在途任务全部执行完且缓冲排空
+	cfg       WorkerConfig
+	ch        chan Job
+	h         map[string]Handler
+	mu        sync.RWMutex
+	closed    bool
+	canceled  <-chan struct{}
+	stopWatch func() bool
+	active    int
+	done      chan struct{}
 }
 
 // WorkerOption 定制 WorkerConfig（V-1 functional options，映射见 docs/api-migration.md）。
@@ -105,6 +107,7 @@ func NewWorker(opts ...WorkerOption) (*Worker, error) {
 		cfg:       cfg,
 		ch:        make(chan Job, cfg.QueueSize),
 		h:         make(map[string]Handler),
+		done:      make(chan struct{}),
 	}, nil
 }
 
@@ -114,14 +117,14 @@ func (w *Worker) Name() string { return w.NameValue }
 // Routes 实现 core.Module（无 HTTP 面）。
 func (w *Worker) Routes(r *core.Router) {}
 
-// Register 绑定 Type→Handler（启动后注册返回错误，防运行期竞态）。
+// Register 绑定或替换指定类型的处理器，队列关闭后拒绝注册。
 func (w *Worker) Register(jobType string, h Handler) error {
 	if jobType == "" || h == nil {
 		return fmt.Errorf("jobs: type and handler are required")
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed.Load() {
+	if w.closing() {
 		return ErrQueueClosed
 	}
 	w.h[jobType] = h
@@ -136,7 +139,7 @@ func (w *Worker) Enqueue(ctx context.Context, job Job) error {
 	}
 	w.mu.RLock()
 	defer w.mu.RUnlock()
-	if w.closed.Load() {
+	if w.closing() {
 		return ErrQueueClosed
 	}
 	if _, ok := w.h[job.Type]; !ok {
@@ -150,36 +153,46 @@ func (w *Worker) Enqueue(ctx context.Context, job Job) error {
 	}
 }
 
-// OnStart 启动工作协程。
+// closing 在持锁时调用。取消信号可先于 AfterFunc 回调到达。
+func (w *Worker) closing() bool {
+	select {
+	case <-w.canceled:
+		return true
+	default:
+		return w.closed
+	}
+}
+
+// OnStart 启动工作协程。取消 ctx 和 OnStop 均触发排空。
 func (w *Worker) OnStart(ctx context.Context) error {
-	for i := 0; i < w.cfg.Concurrency; i++ {
-		w.wg.Add(1)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closing() {
+		return ErrQueueClosed
+	}
+	if w.active != 0 {
+		return nil
+	}
+	w.canceled = ctx.Done()
+	w.stopWatch = context.AfterFunc(ctx, w.closeQueue)
+	w.active = w.cfg.Concurrency
+	for range w.cfg.Concurrency {
 		go w.loop(ctx)
 	}
 	return nil
 }
 
 func (w *Worker) loop(ctx context.Context) {
-	defer w.wg.Done()
-	for {
-		// 在读锁内快照 channel：与 OnStop 的 close（写锁）互斥，消除字段读写竞争。
-		// 快照后对已关闭 channel 的接收先排空剩余缓冲任务、再得到 !ok——closed
-		// 标志不能让 loop 提前退出，否则 OnStop 落地时已入队的任务会被丢弃
-		// （JOBS-1，2026-12-13 裁决：修实现对齐注释"存量任务继续被消费"）。
-		// loop 只经由 ctx 取消或 channel 关闭退出。
-		w.mu.RLock()
-		ch := w.ch
-		w.mu.RUnlock()
-		select {
-		case <-ctx.Done():
-			return
-		case job, ok := <-ch:
-			if !ok {
-				return
-			}
-			w.run(ctx, job)
-		}
+	// 关闭只阻止新任务入队，range 会继续消费缓冲中已接收的任务。
+	for job := range w.ch {
+		w.run(ctx, job)
 	}
+	w.mu.Lock()
+	w.active--
+	if w.active == 0 {
+		close(w.done)
+	}
+	w.mu.Unlock()
 }
 
 func (w *Worker) run(ctx context.Context, job Job) {
@@ -196,37 +209,34 @@ func (w *Worker) run(ctx context.Context, job Job) {
 	jctx, cancel := DetachContext(ctx, timeout)
 	defer cancel()
 	if err := h(jctx, job); err != nil && job.attempt < job.MaxRetries {
-		// 重试：重新入队（读锁内校验未关闭；满/关即放弃）。
-		next := job
-		next.attempt++
-		w.mu.RLock()
-		if !w.closed.Load() {
-			select {
-			case w.ch <- next:
-			default:
-			}
-		}
-		w.mu.RUnlock()
+		// 重试仍受队列容量和停机约束，无法入队时放弃。
+		job.attempt++
+		_ = w.Enqueue(ctx, job)
 	}
 }
 
-// OnStop 停机：关队列 → 等待排空（DrainTimeout）→ 结束工作协程。
-func (w *Worker) OnStop(ctx context.Context) error {
+func (w *Worker) closeQueue() {
 	w.mu.Lock()
-	w.closed.Store(true)
-	close(w.ch) // 不再接收新任务；存量任务继续被消费
-	w.mu.Unlock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return
+	}
+	w.closed = true
+	close(w.ch)
+	if w.stopWatch != nil {
+		w.stopWatch()
+		w.stopWatch = nil
+	}
+	if w.active == 0 {
+		close(w.done)
+	}
+}
 
-	done := make(chan struct{})
-	go func() {
-		// 只等 loop 协程退出：loop 在关闭后的 channel 上先排空缓冲才收到 !ok，
-		// 因此 wg 归零即「在途任务执行完 + 缓冲清空」。不用独立的 inflight
-		// WaitGroup——它在排空窗口会被 Add-after-Wait 滥用（-race 报数据竞争）。
-		w.wg.Wait()
-		close(done)
-	}()
+// OnStop 停止接收并等待排空。超时后可再次调用，所有调用等待同一批工作协程。
+func (w *Worker) OnStop(ctx context.Context) error {
+	w.closeQueue()
 	select {
-	case <-done:
+	case <-w.done:
 		return nil
 	case <-ctx.Done():
 		return fmt.Errorf("jobs: drain interrupted: %w", ctx.Err())

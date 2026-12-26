@@ -616,3 +616,73 @@ func TestReadyzReflectsDrain(t *testing.T) {
 		t.Fatalf("ready readyz must 200, got %d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+type cleanupModule struct {
+	fnModule
+	stop func(context.Context) error
+}
+
+func (m cleanupModule) OnStop(ctx context.Context) error { return m.stop(ctx) }
+
+func TestStopOnlyModule(t *testing.T) {
+	calls := 0
+	db := cleanupModule{fnModule{"db", func(*Router) {}}, func(ctx context.Context) error {
+		calls++
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("missing shutdown budget")
+		}
+		return fmt.Errorf("db close")
+	}}
+	if _, err := NewApp(WithModules(db), WithModules(db)); err == nil {
+		t.Error("duplicate module across options accepted")
+	}
+	a, _ := testApp(t, WithModules(db))
+	if err := a.StartModules(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := a.StopModules(ctx); err == nil || !strings.Contains(err.Error(), "db close") {
+		t.Errorf("close error lost: %v", err)
+	}
+	a, _ = testApp(t, WithModules(db, &lifeModule{name: "bad", fail: true}))
+	if err := a.StartModules(t.Context()); err == nil || !strings.Contains(err.Error(), "startup failed") || !strings.Contains(err.Error(), "db close") {
+		t.Errorf("startup/rollback errors lost: %v", err)
+	}
+	if calls != 2 {
+		t.Errorf("normal stop and rollback: %d calls, want 2", calls)
+	}
+}
+
+func TestEndpointSnapshot(t *testing.T) {
+	a, r := testApp(t)
+	Post(r, "/orders", func(*Context, *createOrderReq) (*getUserResp, error) { return nil, nil },
+		RequirePerm("write"), Tags("orders"), Errors("BAD_ORDER"))
+	m := a.Endpoints()[0]
+	m.RequiredPerms[0], m.Tags[0], m.DeclaredErrors[0] = "x", "x", "x"
+	m.ReqSchema["required"].([]string)[0] = "x"
+	delete(m.RespSchema["properties"].(map[string]any), "id")
+	got := a.Endpoints()[0]
+	if got.RequiredPerms[0] != "write" || got.Tags[0] != "orders" || got.DeclaredErrors[0] != "BAD_ORDER" ||
+		got.ReqSchema["required"].([]string)[0] != "sku" || got.RespSchema["properties"].(map[string]any)["id"] == nil {
+		t.Error("mutating a snapshot changed the registered route")
+	}
+	if got.RespType == "" {
+		t.Error("missing response type")
+	}
+}
+
+func TestParameterInGroupPrefix(t *testing.T) {
+	app, err := NewApp(WithModules(fnModule{"users", func(r *Router) {
+		Get(r.Group("/v1").Group("/users/{id}"), "/name", func(_ *Context, req *getUserReq) (*getUserResp, error) {
+			return &getUserResp{ID: req.ID}, nil
+		}, Public())
+	}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(t, app, http.MethodGet, "/v1/users/42/name", nil, nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"id":42`) {
+		t.Fatal(rec.Body.String())
+	}
+}

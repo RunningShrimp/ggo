@@ -3,7 +3,6 @@ package testkit
 import (
 	"context"
 	"net/http"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -155,12 +154,8 @@ func TestAssertErrorCodeContractDrift(t *testing.T) {
 		t.Fatalf("status: %d", res.Status())
 	}
 	probe := &fakeTB{}
-	ra := &ResponseAssertion{
-		a: probe, app: ta.App,
-		method: http.MethodGet, path: "/drift/x",
-		status: res.Status(), body: res.Body(), header: res.Header(),
-	}
-	ra.AssertErrorCode("UNDECLARED_X")
+	res.a = probe
+	res.AssertErrorCode("UNDECLARED_X")
 	if !probe.fatalCalled {
 		t.Fatal("expected contract-drift Fatal, got none")
 	}
@@ -168,36 +163,63 @@ func TestAssertErrorCodeContractDrift(t *testing.T) {
 	// 已声明码 → 通过，无 Fatal。
 	res2 := ta.Get("/declared/y").Do()
 	probe2 := &fakeTB{}
-	ra2 := &ResponseAssertion{
-		a: probe2, app: ta.App,
-		method: http.MethodGet, path: "/declared/y",
-		status: res2.Status(), body: res2.Body(), header: res2.Header(),
-	}
-	ra2.AssertErrorCode("DECLARED_X")
+	res2.a = probe2
+	res2.AssertErrorCode("DECLARED_X")
 	if probe2.fatalCalled {
 		t.Fatalf("declared code should pass, got Fatal: %s", probe2.msg)
 	}
 }
 
-func TestPatternMatchesMatrix(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		pattern, path string
-		want          bool
-	}{
-		{"/orders/{id}", "/orders/o-1", true},
-		{"/orders/{id}", "/orders/o-1/sub", false},
-		{"/orders/{id}", "/orders", false},
-		{"/files/{p...}", "/files/a/b/c", true},
-		{"/files/{p...}", "/files", false},
-		{"/exact", "/exact", true},
-		{"/exact", "/other", false},
-		{"/orders/{$}", "/orders", true},
-		{"/orders/{$}", "/orders/", true},
+type dispatchModule struct{}
+
+func (dispatchModule) Name() string { return "dispatch" }
+func (dispatchModule) Routes(r *core.Router) {
+	register := func(method, pattern string, status int) {
+		core.Raw(r, method, pattern, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+		}), core.Public(), core.StatusCode(status))
 	}
-	for _, tc := range cases {
-		if got := patternMatches(tc.pattern, tc.path); got != tc.want {
-			t.Errorf("patternMatches(%q, %q) = %v, want %v", tc.pattern, tc.path, got, tc.want)
+	register("GET", "/orders/{id}", 200)
+	register("GET", "/orders/latest", 202)
+	register("HEAD", "/orders/latest", 204)
+	register("POST", "/orders/new", 201)
+	register("GET", "/files/{p...}", 200)
+	register("GET", "/orders/{$}", 200)
+}
+
+func TestAssertionUsesDispatchedEndpoint(t *testing.T) {
+	t.Parallel()
+	app := NewApp(t, dispatchModule{})
+	for _, tc := range []struct {
+		method, path string
+		status       int
+		want         string
+	}{
+		{"GET", "/orders/latest?full=1", 202, "GET /orders/latest"},
+		{"HEAD", "/orders/latest", 204, "HEAD /orders/latest"},
+		{"HEAD", "/orders/o-1", 200, "GET /orders/{id}"},
+		{"GET", "/orders/new", 405, ""},
+		{"POST", "/orders/new", 201, "POST /orders/new"},
+		{"GET", "/orders/o-1/sub", 404, ""},
+		{"GET", "/orders/", 200, "GET /orders/{$}"},
+		{"GET", "/files/a/b/c", 200, "GET /files/{p...}"},
+		{"GET", "/", 404, ""},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			res := newRequest(app, tc.method, tc.path).Do()
+			got := ""
+			if m := res.endpoint; m != nil {
+				got = m.Method + " " + m.Pattern
+			}
+			if res.Status() != tc.status || got != tc.want {
+				t.Fatalf("got %d %q, want %d %q", res.Status(), got, tc.status, tc.want)
+			}
+		})
+	}
+	for _, path := range []string{"/orders", "/files"} {
+		res := app.Get(path).Do()
+		if (res.Status() != 301 && res.Status() != 307) || res.Header().Get("Location") != path+"/" {
+			t.Errorf("expected slash redirect for %s, got %v", path, res)
 		}
 	}
 }
@@ -271,16 +293,6 @@ func TestTestAppNotFoundAnd405(t *testing.T) {
 
 	ta.Get("/nope").Do().AssertStatus(http.StatusNotFound)
 	ta.Delete("/auth/ping").Do().AssertStatus(http.StatusMethodNotAllowed)
-}
-
-func TestSplitSegmentsTrailingSlash(t *testing.T) {
-	t.Parallel()
-	if got := splitSegments("/orders/"); strings.Join(got, "|") != "orders" {
-		t.Fatalf("splitSegments trailing slash: %#v", got)
-	}
-	if got := splitSegments("/"); got != nil {
-		t.Fatalf("root: %#v", got)
-	}
 }
 
 // ctxCaptureModule 捕获 OnStart 收到的 ctx（回归：模块启动 ctx 必须活过构造返回）。

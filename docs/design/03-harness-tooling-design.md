@@ -32,16 +32,15 @@ modules:
   root: "internal/modules"
   public_contracts:
     - "contract"       # 允许导入 internal/modules/<B>/contract 子包
-    - "contract.go"    # 或同一模块公开导出的契约符号（推荐独立 contract 子包实现最严格包级隔离）
   allowed_shared:
     - "internal/platform"
     - "pkg/shared"
 
 rules:
   GGO001_module_boundary: error
-  GGO002_explicit_auth: error
+  GGO002_single_error_handling: error
   GGO003_no_init_or_global_dep: error
-  GGO004_single_error_handling: error
+  GGO004_explicit_auth: error
   GGO005_context_propagation: error
   GGO006_http_client_timeout: warn
   GGO007_low_cardinality_metric: warn
@@ -56,9 +55,9 @@ baseline: ".ggo-baseline.json"
 | 规则 ID | AST / Type 静态分析判定逻辑 | 误报规避策略 |
 | :--- | :--- | :--- |
 | `GGO001` | 解析 `file.Imports`；若当前包路径匹配 `internal/modules/<A>/...` 且导入路径匹配 `internal/modules/<B>/...`（`A != B`），且目标不以允许契约子包结尾（如 `/contract`），则报错 | 排除 `*_test.go` 集成测试文件与 `cmd/` 装配根 |
-| `GGO002` | 检查所有调用签名匹配 `core.(Get\|Post\|Put\|Patch\|Delete\|Raw)` 的 `ast.CallExpr`，遍历其可变参数列表，核验是否包含 `core.Public` / `core.RequireAuth` / `core.RequirePerm`（或其包装选项） | 支持读取静态常量切片或识别显式 `//ggo:auth-inherited`（路由组已统一声明鉴权时） |
+| `GGO002` | 遍历 `ast.IfStmt`（条件判定 `err != nil`），若同一 Block 内同时出现 `slog.Error*` 调用与包含该 `err` 的 `return` 语句，则报告违背 Single Handling Rule | 排除 HTTP 顶层统一错误编码器包 `core/` |
 | `GGO003` | 在 `internal/modules/` 下扫描所有 `ast.FuncDecl`（名称为 `init` 且无接收者）以及包级 `var` 声明（类型指向 `*sql.DB`、`*http.Client`、`*redis.Client` 等有状态外部依赖） | 允许包级只读哨兵错误 `Err*`、编译期正则 `regexp.MustCompile` 与 `embed.FS` |
-| `GGO004` | 遍历 `ast.IfStmt`（条件判定 `err != nil`），若同一 Block 内同时出现 `slog.Error*` 调用与包含该 `err` 的 `return` 语句，则报告违背 Single Handling Rule | 排除 HTTP 顶层统一错误编码器包 `core/` |
+| `GGO004` | 检查所有调用签名匹配 `core.(Get\|Post\|Put\|Patch\|Delete\|Raw)` 的 `ast.CallExpr`，遍历其可变参数列表，核验是否包含 `core.Public` / `core.RequireAuth` / `core.RequirePerm`（或其包装选项） | 支持读取静态常量切片或识别显式 `//ggo:auth-inherited`（路由组已统一声明鉴权时） |
 | `GGO005` | 若当前函数参数列表包含 `context.Context` 类型形参，而函数体内调用 `context.Background()` 或 `context.TODO()`，则报错提示改用入参 `ctx` 或 `context.WithoutCancel(ctx)` | 排除 `main()`、测试函数 `Test*`/`Benchmark*` 与显式标注的异步分离辅助函数 |
 | `GGO006` | 检查 `&http.Client{...}` 复合字面量或 `http.DefaultClient` 引用，核验是否显式设置 `Timeout` 字段 | 排除 `*_test.go` |
 | `GGO007` | 检查指标记录方法（如 `WithLabelValues(...)` / `attribute.String(...)`）的实参表达式，若出现 `r.URL.Path`、`r.RequestURI` 或变量名匹配 `(?i)(user|order|trace|request|session)_?id` 则告警 | 仅针对指标包调用点触发，不影响 `slog` 结构化日志（日志允许高基数字段） |
