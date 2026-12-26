@@ -561,7 +561,10 @@ func TestAuthGateRawPrincipalAndPipeline(t *testing.T) {
 	}), httpx.RequirePerm("secret:admin"))
 
 	s.Raw(http.MethodGet, "/public", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p, _ := contract.PrincipalFromContext(r.Context())
+		p, ok := contract.PrincipalFromContext(r.Context())
+		if ok || p.Subject != "" {
+			t.Errorf("expected cleared principal on Public route, got %+v ok=%v", p, ok)
+		}
 		_, _ = io.WriteString(w, p.Subject)
 	}), httpx.Public())
 
@@ -577,13 +580,16 @@ func TestAuthGateRawPrincipalAndPipeline(t *testing.T) {
 		t.Fatalf("post-auth saw pattern=%q sub=%q", seenPattern, seenSub)
 	}
 
-	// 403 must not leak internal perm name to client.
+	// 403 must not leak internal perm name to client, and AccessLog records principal.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/admin", nil)
 	req.AddCookie(&http.Cookie{Name: "session", Value: "ok"})
 	s.ServeHTTP(rec, req)
 	if rec.Code != 403 || strings.Contains(rec.Body.String(), "secret:admin") {
 		t.Fatalf("403 leaked perm or wrong code: %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), `"principal":"alice"`) || !strings.Contains(logBuf.String(), `"status":403`) {
+		t.Fatalf("403 access log missing principal alice: %s", logBuf.String())
 	}
 
 	// 401 infra error logs cause_chain.
@@ -800,4 +806,241 @@ func TestHostTransportLifecycle(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("Serve returned error: %v", err)
 	}
+}
+
+type failingRespCodec struct{}
+
+func (failingRespCodec) Encode(http.ResponseWriter, *http.Request, int, any) error {
+	return errors.New("encode boom")
+}
+
+func TestReviewRegressionSuite(t *testing.T) {
+	t.Run("JSON cannot override path/query/header fields", func(t *testing.T) {
+		type Req struct {
+			ID  string `path:"id"`
+			Key string `header:"X-Key"`
+			SKU string `json:"sku"`
+		}
+		s, err := httpx.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		httpx.Post(s, "/o/{id}", func(_ context.Context, r Req) (Req, error) { return r, nil }, httpx.Public())
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/o/real", strings.NewReader(`{"id":"evil","sku":"ok"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Key", "k")
+		s.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 overriding path field, got %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("duplicate and malformed routes fail Build without panic and ServeHTTP returns generic 500", func(t *testing.T) {
+		s, err := httpx.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Raw(http.MethodGet, "/dup", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), httpx.Public())
+		s.Raw(http.MethodGet, "/dup", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), httpx.Public())
+		s.Raw(http.MethodGet, "/bad/{unclosed", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), httpx.Public())
+		if err := s.Build(); err == nil {
+			t.Fatal("expected Build error")
+		}
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dup", nil))
+		if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "service misconfigured") || strings.Contains(rec.Body.String(), "unclosed") {
+			t.Fatalf("expected generic 500 JSON, got %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("handleErr logs 5xx and 499 at LogLevel", func(t *testing.T) {
+		var buf syncBuffer
+		s, err := httpx.New(httpx.WithLogger(slog.New(slog.NewJSONHandler(&buf, nil))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		httpx.Get(s, "/e500", func(context.Context, httpx.Empty) (httpx.Empty, error) {
+			return httpx.Empty{}, contract.NewError(contract.KindInternal, "DB_ERR", "secret").WithCause(errors.New("root-cause"))
+		}, httpx.Public())
+		httpx.Get(s, "/e499", func(context.Context, httpx.Empty) (httpx.Empty, error) {
+			return httpx.Empty{}, context.Canceled
+		}, httpx.Public())
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/e500", nil))
+		if rec.Code != 500 || !strings.Contains(buf.String(), "root-cause") {
+			t.Fatalf("500 log missing cause: %d logs=%s", rec.Code, buf.String())
+		}
+		rec = httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/e499", nil))
+		if rec.Code != 499 || !strings.Contains(buf.String(), `"level":"INFO"`) {
+			t.Fatalf("499 log expected INFO: %d logs=%s", rec.Code, buf.String())
+		}
+	})
+
+	t.Run("WithTimeout and per-endpoint Timeout enforce context deadline", func(t *testing.T) {
+		s, err := httpx.New(httpx.WithTimeout(50 * time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		httpx.Get(s, "/slow", func(ctx context.Context, _ httpx.Empty) (httpx.Empty, error) {
+			_, ok := ctx.Deadline()
+			if !ok {
+				t.Error("expected deadline on ctx")
+			}
+			return httpx.Empty{}, nil
+		}, httpx.Public(), httpx.Timeout(20*time.Millisecond))
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/slow", nil))
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("status=%d", rec.Code)
+		}
+	})
+
+	t.Run("Endpoints exposes FieldMeta and ErrorSpecs; docs mounts /docs and /docs/", func(t *testing.T) {
+		type Req struct {
+			ID string `path:"id" validate:"required"`
+		}
+		docs := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, "docs:"+r.URL.Path)
+		})
+		s, err := httpx.New(httpx.WithDocsEnabled(true), httpx.WithDocsHandler(docs))
+		if err != nil {
+			t.Fatal(err)
+		}
+		httpx.Get(s, "/items/{id}", func(context.Context, Req) (httpx.Empty, error) { return httpx.Empty{}, nil },
+			httpx.Public(), httpx.Errors(contract.ErrorSpec{Status: 404, Code: "NOT_FOUND"}))
+		eps := s.Endpoints()
+		if len(eps) != 1 || len(eps[0].Fields) != 1 || len(eps[0].ErrorSpecs) != 1 || eps[0].ErrorSpecs[0].Code != "NOT_FOUND" {
+			t.Fatalf("unexpected Endpoints: %+v", eps)
+		}
+		for _, p := range []string{"/docs", "/docs/openapi.json"} {
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+			if rec.Code != 200 || rec.Body.String() != "docs:"+p {
+				t.Fatalf("%s failed: %d %q", p, rec.Code, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("401 cause_chain walks contract.Error cause", func(t *testing.T) {
+		var buf syncBuffer
+		v := stubVerifier{fn: func(context.Context, *http.Request) (contract.Principal, error) {
+			return contract.Principal{}, contract.NewError(contract.KindUnavailable, "AUTH_DOWN", "down").WithCause(errors.New("redis-down"))
+		}}
+		s, err := httpx.New(httpx.WithLogger(slog.New(slog.NewJSONHandler(&buf, nil))), httpx.WithAuthVerifier(v))
+		if err != nil {
+			t.Fatal(err)
+		}
+		httpx.Get(s, "/p", func(context.Context, httpx.Empty) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.RequireAuth())
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/p", nil))
+		if rec.Code != 401 || !strings.Contains(buf.String(), "redis-down") {
+			t.Fatalf("expected 401 with redis-down cause_chain: %d logs=%s", rec.Code, buf.String())
+		}
+	})
+
+	t.Run("respCodec Encode failure returns 500 JSON when uncommitted", func(t *testing.T) {
+		s, err := httpx.New(httpx.WithResponseCodec(failingRespCodec{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		httpx.Get(s, "/enc", func(context.Context, httpx.Empty) (map[string]string, error) { return map[string]string{"a": "b"}, nil }, httpx.Public())
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/enc", nil))
+		if rec.Code != 500 || !strings.Contains(rec.Body.String(), "internal server error") {
+			t.Fatalf("expected 500 JSON on encode failure: %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("pre/post dive, dive required, omitempty, nested struct, NaN query", func(t *testing.T) {
+		type Meta struct {
+			Owner string `json:"owner" validate:"required"`
+		}
+		type Req struct {
+			Tags  []string `json:"tags" validate:"min=1,dive,required,min=2"`
+			Email string   `json:"email" validate:"omitempty,email"`
+			Meta  Meta     `json:"meta"`
+			Score float64  `query:"score" validate:"min=0"`
+		}
+		s, err := httpx.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		httpx.Post(s, "/nest", func(context.Context, Req) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/nest?score=NaN", strings.NewReader(`{"tags":["","a"],"email":"","meta":{"owner":""}}`))
+		req.Header.Set("Content-Type", "application/json")
+		s.ServeHTTP(rec, req)
+		body := rec.Body.String()
+		if rec.Code != 422 {
+			t.Fatalf("expected 422, got %d body=%s", rec.Code, body)
+		}
+		for _, want := range []string{"tags[0]", "tags[1]", "meta.owner", "score"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("missing %q in %s", want, body)
+			}
+		}
+		if strings.Contains(body, `"email"`) {
+			t.Errorf("omitempty,email should allow empty string: %s", body)
+		}
+	})
+
+	t.Run("Group nil middleware fails Build and Allow deduplicates HEAD", func(t *testing.T) {
+		s, err := httpx.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = s.Group("/g", nil)
+		if err := s.Build(); err == nil {
+			t.Fatal("expected Build error for nil group middleware")
+		}
+
+		s2, err := httpx.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s2.Raw(http.MethodGet, "/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), httpx.Public())
+		s2.Raw(http.MethodHead, "/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), httpx.Public())
+		rec := httptest.NewRecorder()
+		s2.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/r", nil))
+		if allow := rec.Header().Get("Allow"); rec.Code != 405 || strings.Count(allow, "HEAD") != 1 {
+			t.Fatalf("expected single HEAD in Allow, got %d allow=%q", rec.Code, allow)
+		}
+	})
+
+	t.Run("BindMultipart wrong Content-Type and 413 MaxBytesError", func(t *testing.T) {
+		s, err := httpx.New(httpx.WithMaxBodyBytes(16))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Raw(http.MethodPost, "/up", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, err := httpx.BindMultipart(r, 1024); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				var u interface{ Unwrap() error }
+				if errors.As(err, &u) {
+					_, _ = io.WriteString(w, u.Unwrap().Error())
+				}
+			}
+		}), httpx.Public())
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/up", strings.NewReader("plain"))
+		req.Header.Set("Content-Type", "text/plain")
+		s.ServeHTTP(rec, req)
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "INVALID_MULTIPART") {
+			t.Fatalf("wrong ct: %d %s", rec.Code, rec.Body.String())
+		}
+		var mb bytes.Buffer
+		mw := multipart.NewWriter(&mb)
+		fw, _ := mw.CreateFormFile("f", "big.txt")
+		_, _ = io.WriteString(fw, strings.Repeat("x", 128))
+		_ = mw.Close()
+		req = httptest.NewRequest(http.MethodPost, "/up", &mb)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		rec = httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if !strings.Contains(rec.Body.String(), "PAYLOAD_TOO_LARGE") {
+			t.Fatalf("expected PAYLOAD_TOO_LARGE, got %d %s", rec.Code, rec.Body.String())
+		}
+	})
 }

@@ -65,6 +65,12 @@ func ContextWithPrincipal(ctx context.Context, p Principal) context.Context {
 	return context.WithValue(ctx, principalKey{}, p.Clone())
 }
 
+// ClearPrincipal clears any principal previously stored in ctx so
+// PrincipalFromContext returns (Principal{}, false).
+func ClearPrincipal(ctx context.Context) context.Context {
+	return context.WithValue(ctx, principalKey{}, nil)
+}
+
 // PrincipalFromContext retrieves a cloned copy of the principal stored in ctx.
 func PrincipalFromContext(ctx context.Context) (Principal, bool) {
 	p, ok := ctx.Value(principalKey{}).(Principal)

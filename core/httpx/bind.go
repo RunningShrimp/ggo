@@ -1,11 +1,13 @@
 package httpx
 
 import (
+	"bytes"
 	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"net/textproto"
@@ -21,44 +23,34 @@ import (
 type bindSource uint8
 
 const (
-	srcJSON bindSource = iota
-	srcPath
+	srcPath bindSource = iota + 1
 	srcQuery
 	srcHeader
 )
 
 // FieldMeta describes a single request field collected during startup compilation.
 type FieldMeta struct {
-	Name     string
-	Source   string
-	Type     string
-	Required bool
-	Default  string
-	Validate string
+	Name, Source, Type, Default, Validate string
+	Required                              bool
 }
 
 type fieldBinder struct {
-	name       string
-	canon      string
-	source     bindSource
-	path       []int
-	defaultVal string
-	hasDefault bool
-	required   bool
-	assign     func(reflect.Value, string) error
-	multi      func(reflect.Value, []string) error
+	name, canon, defaultVal string
+	source                  bindSource
+	path                    []int
+	hasDefault, required    bool
+	assign                  func(reflect.Value, string) error
+	multi                   func(reflect.Value, []string) error
 }
 
 type bindPlan struct {
-	reqEmpty        bool
-	respEmpty       bool
-	hasJSONBody     bool
-	hasQuery        bool
-	hasCustomVal    bool
-	hasCustomValCtx bool
-	steps           []fieldBinder
-	vals            []valueValidator
-	fields          []FieldMeta
+	reqEmpty, respEmpty           bool
+	hasJSONBody, hasQuery         bool
+	hasCustomVal, hasCustomValCtx bool
+	nonJSONKeys                   map[string]struct{}
+	steps                         []fieldBinder
+	vals                          []valueValidator
+	fields                        []FieldMeta
 }
 
 var (
@@ -91,50 +83,46 @@ func compileBindPlan(reqType, respType reflect.Type, pattern string) (*bindPlan,
 		return nil, err
 	}
 	pt := reflect.PointerTo(reqType)
-	plan.hasCustomVal = pt.Implements(validatorType)
-	plan.hasCustomValCtx = pt.Implements(validatorCtxType)
+	plan.hasCustomVal, plan.hasCustomValCtx = pt.Implements(validatorType), pt.Implements(validatorCtxType)
 	return plan, nil
 }
 
 func walkFields(t reflect.Type, prefix []int, pathParams map[string]bool, plan *bindPlan) error {
-	for i := 0; i < t.NumField(); i++ {
+	for i := range t.NumField() {
 		f := t.Field(i)
 		if !f.IsExported() {
 			continue
 		}
 		path := appendIndex(prefix, f.Index)
-		src, name, srcName, srcCount := extractSource(f.Tag)
+		src, name, srcName, count := extractSource(f.Tag)
 		defVal, hasDef := f.Tag.Lookup("default")
 		jsonTag, hasJSON := f.Tag.Lookup("json")
 		valTag := f.Tag.Get("validate")
-		if srcCount > 1 {
-			return fmt.Errorf("field %s: multiple source tags (path/query/header)", f.Name)
+		if count > 1 || (count == 1 && hasJSON && jsonTag != "-") {
+			return fmt.Errorf("field %s: conflicting source/json tags", f.Name)
 		}
-		if srcCount == 1 && hasJSON && jsonTag != "-" {
-			return fmt.Errorf("field %s: path/query/header conflicts with json tag", f.Name)
-		}
-		if srcCount == 0 && f.Anonymous && f.Type.Kind() == reflect.Struct && !hasJSON {
+		if count == 0 && f.Anonymous && f.Type.Kind() == reflect.Struct && !hasJSON {
 			if err := walkFields(f.Type, path, pathParams, plan); err != nil {
 				return err
 			}
 			continue
 		}
-
-		rules, err := parseValidateRules(valTag)
+		pv, err := parseValidateRules(valTag)
 		if err != nil {
 			return fmt.Errorf("field %s: %w", f.Name, err)
 		}
-
-		if srcCount == 1 {
-			if name == "" {
-				return fmt.Errorf("field %s: empty %s tag", f.Name, srcName)
+		if count == 1 {
+			if name == "" || (src == srcPath && !pathParams[name]) {
+				return fmt.Errorf("field %s: invalid %s tag %q", f.Name, srcName, name)
 			}
-			if src == srcPath && !pathParams[name] {
-				return fmt.Errorf("field %s: path param %q not in pattern", f.Name, name)
+			if plan.nonJSONKeys == nil {
+				plan.nonJSONKeys = map[string]struct{}{}
 			}
+			plan.nonJSONKeys[strings.ToLower(f.Name)] = struct{}{}
+			plan.nonJSONKeys[strings.ToLower(name)] = struct{}{}
 			step := fieldBinder{
 				name: name, canon: textproto.CanonicalMIMEHeaderKey(name),
-				source: src, path: path, defaultVal: defVal, hasDefault: hasDef, required: rules.required,
+				source: src, path: path, defaultVal: defVal, hasDefault: hasDef, required: pv.pre.required,
 			}
 			if src == srcQuery {
 				plan.hasQuery = true
@@ -146,34 +134,36 @@ func walkFields(t reflect.Type, prefix []int, pathParams map[string]bool, plan *
 				if err != nil {
 					return fmt.Errorf("field %s: %w", f.Name, err)
 				}
-				step.assign = assign
 				if hasDef {
 					if err := assign(reflect.New(f.Type).Elem(), defVal); err != nil {
 						return fmt.Errorf("field %s: invalid default %q: %w", f.Name, defVal, err)
 					}
 				}
+				step.assign = assign
 			}
 			plan.steps = append(plan.steps, step)
-			plan.fields = append(plan.fields, FieldMeta{Name: name, Source: srcName, Type: f.Type.String(), Required: rules.required, Default: defVal, Validate: valTag})
-			fvs, err := makeFieldValidators(name, f.Type, path, rules, rules.required)
+			plan.fields = append(plan.fields, FieldMeta{name, srcName, f.Type.String(), defVal, valTag, pv.pre.required})
+			fvs, err := makeFieldValidators(name, f.Type, path, pv)
 			if err != nil {
 				return err
 			}
 			plan.vals = append(plan.vals, fvs...)
 			continue
 		}
-
 		jname := jsonFieldName(f)
 		if jname == "-" {
 			continue
 		}
 		plan.hasJSONBody = true
-		plan.fields = append(plan.fields, FieldMeta{Name: jname, Source: "json", Type: f.Type.String(), Required: rules.required, Default: defVal, Validate: valTag})
-		fvs, err := makeFieldValidators(jname, f.Type, path, rules, rules.required)
+		plan.fields = append(plan.fields, FieldMeta{jname, "json", f.Type.String(), defVal, valTag, pv.pre.required})
+		fvs, err := makeFieldValidators(jname, f.Type, path, pv)
 		if err != nil {
 			return err
 		}
 		plan.vals = append(plan.vals, fvs...)
+		if err := appendNestedStructValidators(&plan.vals, jname, f.Type, path); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -201,11 +191,10 @@ func makeAssign(ft reflect.Type) (func(reflect.Value, string) error, error) {
 	if ft == durationType {
 		return func(v reflect.Value, raw string) error {
 			d, err := time.ParseDuration(raw)
-			if err != nil {
-				return err
+			if err == nil {
+				v.SetInt(int64(d))
 			}
-			v.SetInt(int64(d))
-			return nil
+			return err
 		}, nil
 	}
 	switch ft.Kind() {
@@ -214,38 +203,35 @@ func makeAssign(ft reflect.Type) (func(reflect.Value, string) error, error) {
 	case reflect.Bool:
 		return func(v reflect.Value, raw string) error {
 			b, err := strconv.ParseBool(raw)
-			if err != nil {
-				return err
+			if err == nil {
+				v.SetBool(b)
 			}
-			v.SetBool(b)
-			return nil
+			return err
 		}, nil
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		bits := ft.Bits()
 		return func(v reflect.Value, raw string) error {
 			n, err := strconv.ParseInt(raw, 10, bits)
-			if err != nil {
-				return err
+			if err == nil {
+				v.SetInt(n)
 			}
-			v.SetInt(n)
-			return nil
+			return err
 		}, nil
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		bits := ft.Bits()
 		return func(v reflect.Value, raw string) error {
 			n, err := strconv.ParseUint(raw, 10, bits)
-			if err != nil {
-				return err
+			if err == nil {
+				v.SetUint(n)
 			}
-			v.SetUint(n)
-			return nil
+			return err
 		}, nil
 	case reflect.Float32, reflect.Float64:
 		bits := ft.Bits()
 		return func(v reflect.Value, raw string) error {
 			f, err := strconv.ParseFloat(raw, bits)
-			if err != nil {
-				return err
+			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+				return fmt.Errorf("invalid finite float %q", raw)
 			}
 			v.SetFloat(f)
 			return nil
@@ -255,9 +241,54 @@ func makeAssign(ft reflect.Type) (func(reflect.Value, string) error, error) {
 	}
 }
 
+func (p *bindPlan) decodeJSON(r *http.Request, dst reflect.Value) error {
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		return &statusError{http.StatusUnsupportedMediaType, contract.NewError(contract.KindInvalidArgument, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json")}
+	}
+	dec := json.NewDecoder(r.Body)
+	if len(p.nonJSONKeys) == 0 {
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(dst.Addr().Interface()); err != nil && !errors.Is(err, io.EOF) {
+			return jsonDecodeError(err)
+		}
+		if err := dec.Decode(&struct{}{}); err != io.EOF {
+			return jsonDecodeError(err)
+		}
+		return nil
+	}
+	var raw json.RawMessage
+	if err := dec.Decode(&raw); err != nil && !errors.Is(err, io.EOF) {
+		return jsonDecodeError(err)
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return jsonDecodeError(err)
+	}
+	var keys map[string]json.RawMessage
+	if len(raw) > 0 && json.Unmarshal(raw, &keys) == nil {
+		for k := range keys {
+			if _, bad := p.nonJSONKeys[strings.ToLower(k)]; bad {
+				return &statusError{http.StatusBadRequest, contract.NewError(contract.KindInvalidArgument, "INVALID_JSON", "json body cannot override path/query/header field")}
+			}
+		}
+	}
+	if len(raw) > 0 {
+		d2 := json.NewDecoder(bytes.NewReader(raw))
+		d2.DisallowUnknownFields()
+		if err := d2.Decode(dst.Addr().Interface()); err != nil {
+			return jsonDecodeError(err)
+		}
+	}
+	return nil
+}
+
 func (p *bindPlan) bind(r *http.Request, dst reflect.Value) error {
 	if p.reqEmpty {
 		return nil
+	}
+	if p.hasJSONBody && r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
+		if err := p.decodeJSON(r, dst); err != nil {
+			return err
+		}
 	}
 	var violations []contract.FieldViolation
 	var qvals map[string][]string
@@ -268,11 +299,9 @@ func (p *bindPlan) bind(r *http.Request, dst reflect.Value) error {
 		st := &p.steps[i]
 		fv := dst.FieldByIndex(st.path)
 		if st.multi != nil {
-			var vs []string
+			vs := r.Header[st.canon]
 			if st.source == srcQuery {
 				vs = qvals[st.name]
-			} else {
-				vs = r.Header[st.canon]
 			}
 			if len(vs) > 0 {
 				_ = st.multi(fv, vs)
@@ -299,41 +328,17 @@ func (p *bindPlan) bind(r *http.Request, dst reflect.Value) error {
 			}
 		}
 	}
-	if p.hasJSONBody && r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
-		mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || mt != "application/json" {
-			return &statusError{
-				status: http.StatusUnsupportedMediaType,
-				ce:     contract.NewError(contract.KindInvalidArgument, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json"),
-			}
-		}
-		dec := json.NewDecoder(r.Body)
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(dst.Addr().Interface()); err != nil && !errors.Is(err, io.EOF) {
-			return jsonDecodeError(err)
-		}
-		var trailing struct{}
-		if err := dec.Decode(&trailing); err != io.EOF {
-			return jsonDecodeError(err)
-		}
-	}
 	for _, v := range p.vals {
 		v.check(v.field, dst.FieldByIndex(v.path), &violations)
 	}
 	if len(violations) > 0 {
-		return &statusError{
-			status: http.StatusUnprocessableEntity,
-			ce:     contract.NewError(contract.KindInvalidArgument, "VALIDATION_FAILED", "request validation failed").WithViolations(violations...),
-		}
+		return &statusError{http.StatusUnprocessableEntity, contract.NewError(contract.KindInvalidArgument, "VALIDATION_FAILED", "request validation failed").WithViolations(violations...)}
 	}
 	if p.hasCustomValCtx {
-		if err := dst.Addr().Interface().(ValidatorCtx).ValidateWithContext(r.Context()); err != nil {
-			return err
-		}
-	} else if p.hasCustomVal {
-		if err := dst.Addr().Interface().(Validator).Validate(); err != nil {
-			return err
-		}
+		return dst.Addr().Interface().(ValidatorCtx).ValidateWithContext(r.Context())
+	}
+	if p.hasCustomVal {
+		return dst.Addr().Interface().(Validator).Validate()
 	}
 	return nil
 }
@@ -341,15 +346,22 @@ func (p *bindPlan) bind(r *http.Request, dst reflect.Value) error {
 func jsonDecodeError(err error) error {
 	var mbe *http.MaxBytesError
 	if errors.As(err, &mbe) {
-		return &statusError{
-			status: http.StatusRequestEntityTooLarge,
-			ce:     contract.NewError(contract.KindInvalidArgument, "PAYLOAD_TOO_LARGE", "request body too large"),
+		return &statusError{http.StatusRequestEntityTooLarge, contract.NewError(contract.KindInvalidArgument, "PAYLOAD_TOO_LARGE", "request body too large")}
+	}
+	return &statusError{http.StatusBadRequest, contract.NewError(contract.KindInvalidArgument, "INVALID_JSON", "invalid JSON request body").WithCause(err)}
+}
+
+func extractSource(tag reflect.StructTag) (src bindSource, name, srcName string, count int) {
+	for _, item := range []struct {
+		s     bindSource
+		key   string
+		label string
+	}{{srcPath, "path", "path"}, {srcQuery, "query", "query"}, {srcHeader, "header", "header"}} {
+		if v, ok := tag.Lookup(item.key); ok {
+			src, name, srcName, count = item.s, v, item.label, count+1
 		}
 	}
-	return &statusError{
-		status: http.StatusBadRequest,
-		ce:     contract.NewError(contract.KindInvalidArgument, "INVALID_JSON", "invalid JSON request body").WithCause(err),
-	}
+	return
 }
 
 func jsonFieldName(f reflect.StructField) string {
@@ -357,30 +369,12 @@ func jsonFieldName(f reflect.StructField) string {
 	if tag == "-" {
 		return "-"
 	}
-	name, _, _ := strings.Cut(tag, ",")
-	if name == "" {
-		return f.Name
+	if name, _, _ := strings.Cut(tag, ","); name != "" {
+		return name
 	}
-	return name
-}
-
-func extractSource(tag reflect.StructTag) (src bindSource, name, srcName string, count int) {
-	if v, ok := tag.Lookup("path"); ok {
-		src, name, srcName = srcPath, v, "path"
-		count++
-	}
-	if v, ok := tag.Lookup("query"); ok {
-		src, name, srcName = srcQuery, v, "query"
-		count++
-	}
-	if v, ok := tag.Lookup("header"); ok {
-		src, name, srcName = srcHeader, v, "header"
-		count++
-	}
-	return src, name, srcName, count
+	return f.Name
 }
 
 func appendIndex(base, idx []int) []int {
-	out := slices.Grow(slices.Clone(base), len(idx))
-	return append(out, idx...)
+	return append(slices.Grow(slices.Clone(base), len(idx)), idx...)
 }

@@ -267,3 +267,14 @@ func TestAuthPolicyAndSchemeValidation(t *testing.T) {
 		t.Fatal("expected error for duplicate scheme name")
 	}
 }
+
+func TestClearPrincipal(t *testing.T) {
+	ctx := contract.ContextWithPrincipal(context.Background(), contract.Principal{Subject: "alice"})
+	if p, ok := contract.PrincipalFromContext(ctx); !ok || p.Subject != "alice" {
+		t.Fatalf("expected alice, got %+v ok=%v", p, ok)
+	}
+	cleared := contract.ClearPrincipal(ctx)
+	if p, ok := contract.PrincipalFromContext(cleared); ok || p.Subject != "" {
+		t.Fatalf("expected cleared principal, got %+v ok=%v", p, ok)
+	}
+}
