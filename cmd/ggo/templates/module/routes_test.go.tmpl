@@ -1,0 +1,35 @@
+package httpx
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	corehttpx "github.com/RunningShrimp/ggo/core/httpx"
+	"{{.Module}}/internal/modules/{{.Name}}/adapter/sqlrepo"
+	"{{.Module}}/internal/modules/{{.Name}}/app"
+)
+
+func TestRoutes(t *testing.T) {
+	srv, err := corehttpx.New(corehttpx.WithName("{{.Name}}-test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	Register(srv, app.NewService(sqlrepo.NewMemory()))
+	if err := srv.Build(); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/{{.Name}}s", bytes.NewBufferString(`{"name":"demo"}`))
+	req.Header.Set("Content-Type", "application/json")
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	recGet := httptest.NewRecorder()
+	srv.ServeHTTP(recGet, httptest.NewRequest(http.MethodGet, "/v1/{{.Name}}s/{{.Name}}-1", nil))
+	if recGet.Code != http.StatusOK {
+		t.Fatalf("GET status=%d body=%s", recGet.Code, recGet.Body.String())
+	}
+}

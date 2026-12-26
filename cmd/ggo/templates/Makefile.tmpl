@@ -1,0 +1,10 @@
+.PHONY: build test-race audit
+
+build:
+	go build ./...
+
+test-race:
+	go test -race -count=1 ./...
+
+audit:
+	ggo check --mode=audit --format=json --root .

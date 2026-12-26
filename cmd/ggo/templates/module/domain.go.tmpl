@@ -1,0 +1,10 @@
+package domain
+
+import "errors"
+
+var ErrNotFound = errors.New("{{.Name}} not found")
+
+type {{.Pascal}} struct {
+	ID   string
+	Name string
+}

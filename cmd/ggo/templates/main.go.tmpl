@@ -1,0 +1,36 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"os"
+
+	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/httpx"
+	orderhttp "{{.Module}}/internal/modules/order/adapter/httpx"
+	orderrepo "{{.Module}}/internal/modules/order/adapter/sqlrepo"
+	orderapp "{{.Module}}/internal/modules/order/app"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	srv, err := httpx.New(httpx.WithName("{{.AppName}}"))
+	if err != nil {
+		return err
+	}
+	orderhttp.Register(srv, orderapp.NewService(orderrepo.NewMemory()))
+	if err := srv.Build(); err != nil {
+		return err
+	}
+	h, err := host.New(host.WithTransports(srv))
+	if err != nil {
+		return err
+	}
+	return h.Run(context.Background())
+}

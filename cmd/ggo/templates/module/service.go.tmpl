@@ -1,0 +1,38 @@
+package app
+
+import (
+	"context"
+	"fmt"
+
+	"{{.Module}}/internal/modules/{{.Name}}/contract"
+	"{{.Module}}/internal/modules/{{.Name}}/domain"
+)
+
+type Repository interface {
+	Save(ctx context.Context, item domain.{{.Pascal}}) error
+	FindByID(ctx context.Context, id string) (domain.{{.Pascal}}, error)
+}
+
+type Service struct {
+	repo Repository
+}
+
+func NewService(repo Repository) *Service {
+	return &Service{repo: repo}
+}
+
+func (s *Service) Create(ctx context.Context, req contract.CreateReq) (contract.View, error) {
+	item := domain.{{.Pascal}}{ID: "{{.Name}}-1", Name: req.Name}
+	if err := s.repo.Save(ctx, item); err != nil {
+		return contract.View{}, fmt.Errorf("save {{.Name}}: %w", err)
+	}
+	return contract.View{ID: item.ID, Name: item.Name}, nil
+}
+
+func (s *Service) Get(ctx context.Context, id string) (contract.View, error) {
+	item, err := s.repo.FindByID(ctx, id)
+	if err != nil {
+		return contract.View{}, fmt.Errorf("get {{.Name}}: %w", err)
+	}
+	return contract.View{ID: item.ID, Name: item.Name}, nil
+}

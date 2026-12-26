@@ -1,0 +1,12 @@
+# {{.AppName}} — Agent Entrypoint
+
+- Build: `make build`
+- Test: `make test-race`
+- Audit: `make audit`
+
+## Boundaries
+- `internal/modules/<name>/domain` imports stdlib only.
+- `internal/modules/<name>/app` imports `domain`, `contract`, and stdlib only.
+- `internal/modules/<name>/adapter/*` wires HTTP/DB adapters to `app`.
+- Every HTTP endpoint MUST declare `Public()`, `RequireAuth()`, or `RequirePerm(...)`.
+- Follow the Single Handling Rule for errors: wrap (`%w`) OR log once at boundary.

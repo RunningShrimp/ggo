@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/RunningShrimp/ggo/cmd/ggo/internal/contract"
 )
 
 func writeDeltaSnap(t *testing.T, dir, name, raw string) string {
@@ -18,10 +20,13 @@ func writeDeltaSnap(t *testing.T, dir, name, raw string) string {
 	return p
 }
 
-// TestContractDelta covers the fixed samples of the R3 section:
+// TestContractDelta covers cross-version contract comparison:
 // caller-visible changes are classified, permission widening and
-// tightening are reported separately, key order is not behaviour, and
-// untrusted inputs refuse a pass verdict.
+// tightening are reported separately, key order is not behaviour,
+// cross-version x-source-digest differences are allowed while identical
+// digests with changed contracts are refused, and bidirectional checks
+// catch new unprotected routes, nested envelope field removals, and
+// ErrorSpec code removals.
 func TestContractDelta(t *testing.T) {
 	list := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[{"demo-key":["orders:pay","orders:cancel"]}],"responses":{"200":{"content":{"application/json":{"schema":{"properties":{"id":{"type":"string"},"total":{"type":"integer"}},"type":"object"}}},"description":"OK"},"409":{"description":"conflict"}},"requestBody":{"content":{"application/json":{"schema":{"properties":{"sku":{"type":"string"}},"required":["sku"],"type":"object"}}},"required":true},"parameters":[{"name":"limit","in":"query","required":false}]}}}}`
 	removedRoute := `{"openapi":"3.1.0","paths":{}}`
@@ -35,10 +40,18 @@ func TestContractDelta(t *testing.T) {
 	sameTwice := keyOrderOld
 	digestOld := `{"openapi":"3.1.0","x-source-digest":"aaa111","paths":{"/a":{"get":{"security":[]}}}}`
 	digestNew := `{"openapi":"3.1.0","x-source-digest":"bbb222","paths":{"/a":{"get":{"security":[]}}}}`
+	digestSameChangedOld := `{"openapi":"3.1.0","x-source-digest":"aaa111","paths":{"/a":{"get":{"security":[]}}}}`
+	digestSameChangedNew := `{"openapi":"3.1.0","x-source-digest":"aaa111","paths":{}}`
 	emptyClaim := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[{}],"responses":{"200":{"description":"OK"}}}}}}`
 	base := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[],"responses":{"200":{"description":"OK"}}}}}}`
 	withInputs := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[],"responses":{"200":{"description":"OK"}},"parameters":[{"in":"query","name":"limit","required":true}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object"}}}}}}}}`
 	optionalInputs := strings.ReplaceAll(withInputs, `"required":true`, `"required":false`)
+	newUnprotected := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[],"responses":{"200":{"description":"OK"}}}},"\/new-open":{"post":{"security":[],"responses":{"200":{"description":"OK"}}}}}}`
+	nestedOld := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[],"responses":{"200":{"content":{"application/json":{"schema":{"type":"object","properties":{"data":{"type":"object","properties":{"order":{"type":"object","properties":{"id":{"type":"string"},"total":{"type":"integer"}}}}}}}}}}}}}}}`
+	nestedNew := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[],"responses":{"200":{"content":{"application/json":{"schema":{"type":"object","properties":{"data":{"type":"object","properties":{"order":{"type":"object","properties":{"id":{"type":"string"}}}}}}}}}}}}}}}`
+	errSpecOld := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[],"responses":{"409":{"description":"conflict","x-error-codes":["ORDER_STATE_INVALID","ORDER_LOCKED"]}}}}}}`
+	errSpecNew := `{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[],"responses":{"409":{"description":"conflict","x-error-codes":["ORDER_STATE_INVALID"]}}}}}}`
+
 	cases := []struct {
 		name     string
 		old, new string
@@ -46,29 +59,32 @@ func TestContractDelta(t *testing.T) {
 		wantKind string
 		wantN    int
 	}{
-		{name: "route removed", old: list, new: removedRoute, wantKind: DeltaRouteRemoved, wantN: 1},
-		{name: "response field removed", old: list, new: fieldRemoved, wantKind: DeltaResponseFieldRemoved, wantN: 1},
-		{name: "required param added", old: list, new: requiredAdded, wantKind: DeltaRequiredParamAdded, wantN: 1},
-		{name: "new required body and parameter", old: base, new: withInputs, wantKind: DeltaRequiredParamAdded, wantN: 2},
+		{name: "route removed", old: list, new: removedRoute, wantKind: contract.DeltaRouteRemoved, wantN: 1},
+		{name: "response field removed", old: list, new: fieldRemoved, wantKind: contract.DeltaResponseFieldRemoved, wantN: 1},
+		{name: "nested envelope field removed", old: nestedOld, new: nestedNew, wantKind: contract.DeltaResponseFieldRemoved, wantN: 1},
+		{name: "required param added", old: list, new: requiredAdded, wantKind: contract.DeltaRequiredParamAdded, wantN: 1},
+		{name: "new required body and parameter", old: base, new: withInputs, wantKind: contract.DeltaRequiredParamAdded, wantN: 2},
 		{name: "new optional body and parameter", old: base, new: optionalInputs, wantN: 0},
-		{name: "existing inputs become required", old: optionalInputs, new: withInputs, wantKind: DeltaRequiredParamAdded, wantN: 2},
-		{name: "error code removed", old: list, new: errorCodeRemoved, wantKind: DeltaErrorCodeRemoved, wantN: 1},
-		{name: "perm widened", old: list, new: widened, wantKind: DeltaPermWidened, wantN: 1},
-		{name: "perm tightened", old: list, new: tightened, wantKind: DeltaPermTightened, wantN: 1},
+		{name: "existing inputs become required", old: optionalInputs, new: withInputs, wantKind: contract.DeltaRequiredParamAdded, wantN: 2},
+		{name: "error code removed", old: list, new: errorCodeRemoved, wantKind: contract.DeltaErrorCodeRemoved, wantN: 1},
+		{name: "error spec business code removed", old: errSpecOld, new: errSpecNew, wantKind: contract.DeltaErrorCodeRemoved, wantN: 1},
+		{name: "perm widened", old: list, new: widened, wantKind: contract.DeltaPermWidened, wantN: 1},
+		{name: "perm tightened", old: list, new: tightened, wantKind: contract.DeltaPermTightened, wantN: 1},
+		{name: "new unprotected route reported", old: base, new: newUnprotected, wantKind: contract.DeltaRouteAddedUnprotected, wantN: 1},
 		{name: "key order only", old: keyOrderOld, new: keyOrderNew, wantN: 0},
 		{name: "identical snapshots", old: sameTwice, new: sameTwice, wantN: 0},
-		{name: "digest mismatch refused", old: digestOld, new: digestNew, wantErr: true, wantKind: DeltaInputProblem, wantN: 1},
-		{name: "protected without mapping refused", old: base, new: emptyClaim, wantErr: true, wantKind: DeltaInputProblem, wantN: 1},
+		{name: "different digest cross-version allowed", old: digestOld, new: digestNew, wantN: 0},
+		{name: "same digest with changed contract refused", old: digestSameChangedOld, new: digestSameChangedNew, wantErr: true, wantKind: contract.DeltaInputProblem, wantN: 2},
+		{name: "protected without mapping refused", old: base, new: emptyClaim, wantErr: true, wantKind: contract.DeltaInputProblem, wantN: 1},
 	}
 	for _, tc := range cases {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			oldP := writeDeltaSnap(t, dir, "old.json", tc.old)
 			newP := writeDeltaSnap(t, dir, "new.json", tc.new)
-			findings, err := contractDelta(oldP, newP)
+			findings, err := contract.Diff(oldP, newP, "")
 			if tc.wantErr {
-				if !errors.Is(err, ErrInputProblem) {
+				if !errors.Is(err, contract.ErrInputProblem) {
 					t.Fatalf("want ErrInputProblem, got %v", err)
 				}
 			} else if err != nil {
@@ -78,14 +94,19 @@ func TestContractDelta(t *testing.T) {
 				t.Fatalf("want %d findings, got %d: %+v", tc.wantN, len(findings), findings)
 			}
 			if tc.wantKind != "" {
-				if findings[0].Kind != tc.wantKind {
-					t.Fatalf("want kind %s, got %s (%+v)", tc.wantKind, findings[0].Kind, findings[0])
+				found := false
+				for _, f := range findings {
+					if f.Kind == tc.wantKind {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("want kind %s in %+v", tc.wantKind, findings)
 				}
 			}
 		})
 	}
-	// Detail pointers required by the spec: the removed field name, the
-	// removed error code and the exact permission names must appear.
 	dir := t.TempDir()
 	oldP := writeDeltaSnap(t, dir, "old.json", list)
 	fieldP := writeDeltaSnap(t, dir, "f.json", fieldRemoved)
@@ -93,20 +114,30 @@ func TestContractDelta(t *testing.T) {
 	reqP := writeDeltaSnap(t, dir, "r.json", requiredAdded)
 	wideP := writeDeltaSnap(t, dir, "w.json", widened)
 	tightP := writeDeltaSnap(t, dir, "t.json", tightened)
-	if fs, err := contractDelta(oldP, fieldP); err != nil || !strings.Contains(fs[0].Detail, "total") {
+	if fs, err := contract.Diff(oldP, fieldP, ""); err != nil || !strings.Contains(fs[0].Detail, "total") {
 		t.Fatalf("field detail: %v %+v", err, fs)
 	}
-	if fs, err := contractDelta(oldP, codeP); err != nil || !strings.Contains(fs[0].Detail, "409") {
+	if fs, err := contract.Diff(oldP, codeP, ""); err != nil || !strings.Contains(fs[0].Detail, "409") {
 		t.Fatalf("code detail: %v %+v", err, fs)
 	}
-	if fs, err := contractDelta(oldP, reqP); err != nil || !strings.Contains(fs[0].Detail, "qty") {
+	if fs, err := contract.Diff(oldP, reqP, ""); err != nil || !strings.Contains(fs[0].Detail, "qty") {
 		t.Fatalf("required detail: %v %+v", err, fs)
 	}
-	if fs, err := contractDelta(oldP, wideP); err != nil || !strings.Contains(fs[0].Detail, "orders:pay") || !strings.Contains(fs[0].Detail, "orders:cancel") {
+	if fs, err := contract.Diff(oldP, wideP, ""); err != nil || !strings.Contains(fs[0].Detail, "orders:pay") || !strings.Contains(fs[0].Detail, "orders:cancel") {
 		t.Fatalf("widened detail: %v %+v", err, fs)
 	}
-	if fs, err := contractDelta(oldP, tightP); err != nil || !strings.Contains(fs[0].Detail, "orders:admin") || fs[0].Kind != DeltaPermTightened {
+	if fs, err := contract.Diff(oldP, tightP, ""); err != nil || !strings.Contains(fs[0].Detail, "orders:admin") || fs[0].Kind != contract.DeltaPermTightened {
 		t.Fatalf("tightened detail: %v %+v", err, fs)
+	}
+	nOld := writeDeltaSnap(t, dir, "no.json", nestedOld)
+	nNew := writeDeltaSnap(t, dir, "nn.json", nestedNew)
+	if fs, err := contract.Diff(nOld, nNew, ""); err != nil || !strings.Contains(fs[0].Detail, "data.order.total") {
+		t.Fatalf("nested field detail: %v %+v", err, fs)
+	}
+	eOld := writeDeltaSnap(t, dir, "eo.json", errSpecOld)
+	eNew := writeDeltaSnap(t, dir, "en.json", errSpecNew)
+	if fs, err := contract.Diff(eOld, eNew, ""); err != nil || !strings.Contains(fs[0].Detail, "ORDER_LOCKED") {
+		t.Fatalf("error spec code detail: %v %+v", err, fs)
 	}
 }
 
@@ -119,18 +150,20 @@ func TestContractDeltaStableOrder(t *testing.T) {
 	newer := writeDeltaSnap(t, dir, "new.json", `{"openapi":"3.1.0","paths":{
 		"/a":{"get":{"security":[]},"patch":{"security":[]}}, "/new":{"get":{"security":[]}}
 	}}`)
-	got, err := contractDelta(old, newer)
-	if err != nil || len(got) != 4 || !strings.Contains(got[0].Detail, "409") ||
-		!strings.Contains(got[1].Detail, "422") || got[2].Method != "PUT" || got[3].Path != "/b" {
-		t.Fatalf("unexpected findings: %+v (%v)", got, err)
+	got, err := contract.Diff(old, newer, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 6 {
+		t.Fatalf("want 6 findings (incl. 2 new unprotected routes), got %d: %+v", len(got), got)
+	}
+	if !strings.Contains(got[0].Detail, "409") || !strings.Contains(got[1].Detail, "422") ||
+		got[2].Kind != contract.DeltaRouteAddedUnprotected || got[3].Method != "PUT" ||
+		got[4].Path != "/b" || got[5].Path != "/new" {
+		t.Fatalf("unexpected findings order: %+v", got)
 	}
 }
 
-// TestContractDeltaRepoSnapshots compares the frozen pre-migration
-// snapshot against the post-migration snapshot. The pre snapshot carries
-// empty security claims (protected operations with no credential
-// mapping), so the engine must refuse the comparison for all five order
-// endpoints - the Decision 2 documentation defect, detected.
 func TestContractDeltaRepoSnapshots(t *testing.T) {
 	_, thisFile, _, ok := runtime.Caller(0)
 	if !ok {
@@ -145,17 +178,17 @@ func TestContractDeltaRepoSnapshots(t *testing.T) {
 	if _, err := os.Stat(post); err != nil {
 		t.Skip("post-migration snapshot not present")
 	}
-	findings, err := contractDelta(pre, post)
-	if !errors.Is(err, ErrInputProblem) {
+	findings, err := contract.Diff(pre, post, "")
+	if !errors.Is(err, contract.ErrInputProblem) {
 		t.Fatalf("want ErrInputProblem for pre-snapshot empty claims, got %v", err)
 	}
 	problems := 0
 	for _, f := range findings {
-		if f.Kind == DeltaInputProblem {
+		if f.Kind == contract.DeltaInputProblem {
 			problems++
 		}
 	}
 	if problems < 5 {
-		t.Fatalf("want at least 5 input problems (five protected endpoints without credential mapping), got %d: %+v", problems, findings)
+		t.Fatalf("want at least 5 input problems, got %d: %+v", problems, findings)
 	}
 }
