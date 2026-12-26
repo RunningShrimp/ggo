@@ -157,7 +157,16 @@ func (s *Service) Create(ctx context.Context, cmd CreateCommand) (*domain.Order,
 	if ttl <= 0 {
 		ttl = defaultOrderTTL
 	}
-	o, err := domain.NewOrder(s.nextID(), cmd.Actor.Tenant, cmd.Actor.Subject, cmd.SKU, cmd.Quantity, quote.UnitCents, cmd.IdempotencyKey, now, now.Add(ttl))
+	o, err := domain.NewOrder(
+		domain.WithID(s.nextID()),
+		domain.WithTenant(cmd.Actor.Tenant),
+		domain.WithOwnerID(cmd.Actor.Subject),
+		domain.WithSKU(cmd.SKU),
+		domain.WithQuantity(cmd.Quantity),
+		domain.WithUnitCents(quote.UnitCents),
+		domain.WithIdempotencyKey(cmd.IdempotencyKey),
+		domain.WithTimestamps(now, now.Add(ttl)),
+	)
 	if err != nil {
 		return nil, err
 	}

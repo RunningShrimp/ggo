@@ -46,31 +46,53 @@ type Order struct {
 	CreatedAt      time.Time
 }
 
+// OrderOption configures NewOrder construction (GGO008).
+type OrderOption func(*Order) error
+
+func WithID(v string) OrderOption { return func(o *Order) error { o.ID = v; return nil } }
+func WithTenant(v string) OrderOption {
+	return func(o *Order) error { o.Tenant = v; return nil }
+}
+func WithOwnerID(v string) OrderOption {
+	return func(o *Order) error { o.OwnerID = v; return nil }
+}
+func WithSKU(v string) OrderOption { return func(o *Order) error { o.SKU = v; return nil } }
+func WithQuantity(v int) OrderOption {
+	return func(o *Order) error { o.Quantity = v; return nil }
+}
+func WithUnitCents(v int64) OrderOption {
+	return func(o *Order) error { o.UnitCents = v; return nil }
+}
+func WithIdempotencyKey(v string) OrderOption {
+	return func(o *Order) error { o.IdempotencyKey = v; return nil }
+}
+func WithTimestamps(now, expiresAt time.Time) OrderOption {
+	return func(o *Order) error { o.CreatedAt, o.ExpiresAt = now, expiresAt; return nil }
+}
+
 // NewOrder constructs a validated pending order with checked cents multiplication.
-func NewOrder(id, tenant, ownerID, sku string, qty int, unitCents int64, idemKey string, now, expiresAt time.Time) (*Order, error) {
-	if id == "" || tenant == "" || ownerID == "" || sku == "" {
+func NewOrder(opts ...OrderOption) (*Order, error) {
+	o := &Order{Status: StatusPending}
+	for _, opt := range opts {
+		if opt == nil {
+			return nil, ErrInvalidInput
+		}
+		if err := opt(o); err != nil {
+			return nil, err
+		}
+	}
+	if o.ID == "" || o.Tenant == "" || o.OwnerID == "" || o.SKU == "" {
 		return nil, ErrInvalidInput
 	}
-	if qty <= 0 || unitCents <= 0 {
+	if o.Quantity <= 0 || o.UnitCents <= 0 {
 		return nil, ErrInvalidInput
 	}
-	amount, err := CheckedTotalCents(unitCents, qty)
+	amount, err := CheckedTotalCents(o.UnitCents, o.Quantity)
 	if err != nil {
 		return nil, err
 	}
-	return &Order{
-		ID:             id,
-		Tenant:         tenant,
-		OwnerID:        ownerID,
-		SKU:            sku,
-		Quantity:       qty,
-		UnitCents:      unitCents,
-		AmountCents:    amount,
-		Status:         StatusPending,
-		IdempotencyKey: idemKey,
-		ExpiresAt:      expiresAt,
-		CreatedAt:      now,
-	}, nil
+	o.AmountCents = amount
+	return o, nil
 }
 
 // CheckedTotalCents computes unitCents * qty while rejecting int64 overflow.

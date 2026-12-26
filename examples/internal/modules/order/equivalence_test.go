@@ -72,7 +72,7 @@ func newFakeClock(t time.Time) *fakeClock {
 	c.cur.Store(t.UnixNano())
 	return c
 }
-func (c *fakeClock) Now() time.Time        { return time.Unix(0, c.cur.Load()).UTC() }
+func (c *fakeClock) Now() time.Time          { return time.Unix(0, c.cur.Load()).UTC() }
 func (c *fakeClock) Advance(d time.Duration) { c.cur.Add(int64(d)) }
 
 type testEnv struct {
