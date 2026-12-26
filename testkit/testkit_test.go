@@ -2,18 +2,21 @@ package testkit
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/core/contract"
+	"github.com/RunningShrimp/ggo/core/httpx"
 )
 
-// ---- 测试夹具：最小订单模块 ----
-
 type orderReq struct {
-	ID   string `bind:"path:id"`
+	ID   string `path:"id"`
 	Note string `json:"note"`
 }
 
@@ -22,81 +25,72 @@ type orderResp struct {
 	Note string `json:"note"`
 }
 
-type emptyReq struct{}
-
-// createReq 是 POST /orders 的请求体：无路径参数。
 type createReq struct {
 	Note string `json:"note"`
 }
 
-type pingResp struct {
-	Subject string `json:"subject"`
+type whoamiResp struct {
+	Subject string   `json:"subject"`
+	Tenant  string   `json:"tenant"`
+	Roles   []string `json:"roles"`
+	CtxVal  string   `json:"ctx_val"`
 }
 
-// orderModule 覆盖三类鉴权策略与一个带 Errors 声明的端点。
-type orderModule struct{}
+type ctxTestKey struct{}
 
-func (orderModule) Name() string { return "orders" }
+func registerOrderRoutes(s *httpx.Server) {
+	httpx.Get(s, "/orders/{id}",
+		func(_ context.Context, req orderReq) (orderResp, error) {
+			return orderResp{ID: req.ID, Note: "n"}, nil
+		}, httpx.Public())
 
-func (orderModule) Routes(r *core.Router) {
-	core.Get[orderReq, orderResp](r, "/orders/{id}",
-		func(_ *core.Context, req *orderReq) (*orderResp, error) {
-			return &orderResp{ID: req.ID, Note: "n"}, nil
-		}, core.Public())
+	httpx.Get(s, "/auth/ping",
+		func(ctx context.Context, _ httpx.Empty) (whoamiResp, error) {
+			p, _ := contract.PrincipalFromContext(ctx)
+			v, _ := ctx.Value(ctxTestKey{}).(string)
+			return whoamiResp{Subject: p.Subject, Tenant: p.Tenant, Roles: p.Roles, CtxVal: v}, nil
+		}, httpx.RequireAuth())
 
-	core.Get[emptyReq, pingResp](r, "/auth/ping",
-		func(c *core.Context, _ *emptyReq) (*pingResp, error) {
-			p, _ := c.Principal()
-			return &pingResp{Subject: p.Subject}, nil
-		}, core.RequireAuth())
+	httpx.Post(s, "/orders",
+		func(_ context.Context, req createReq) (orderResp, error) {
+			return orderResp{ID: "new", Note: req.Note}, nil
+		}, httpx.RequirePerm("orders:write"))
 
-	core.Post[createReq, orderResp](r, "/orders",
-		func(_ *core.Context, req *createReq) (*orderResp, error) {
-			return &orderResp{ID: "new", Note: req.Note}, nil
-		}, core.RequirePerm("orders:write"))
+	httpx.Get(s, "/drift/{id}",
+		func(_ context.Context, _ orderReq) (orderResp, error) {
+			return orderResp{}, contract.NewError(contract.KindConflict, "UNDECLARED_X", "boom")
+		}, httpx.Public(), httpx.Errors(contract.ErrorSpec{Status: http.StatusConflict, Code: "ORDER_CLOSED"}))
 
-	// 返回未在 Errors(...) 清单声明的业务码 → 契约漂移检测用。
-	core.Get[orderReq, orderResp](r, "/drift/{id}",
-		func(_ *core.Context, _ *orderReq) (*orderResp, error) {
-			return nil, core.NewError(core.KindNotFound, "UNDECLARED_X", "boom")
-		}, core.Public(), core.Errors("OTHER_X"))
-
-	// 返回已声明业务码 → 漂移校验通过。
-	core.Get[orderReq, orderResp](r, "/declared/{id}",
-		func(_ *core.Context, _ *orderReq) (*orderResp, error) {
-			return nil, core.NewError(core.KindNotFound, "DECLARED_X", "boom")
-		}, core.Public(), core.Errors("DECLARED_X"))
+	httpx.Get(s, "/declared/{id}",
+		func(_ context.Context, _ orderReq) (orderResp, error) {
+			return orderResp{}, contract.NewError(contract.KindConflict, "ORDER_CLOSED", "closed")
+		}, httpx.Public(), httpx.Errors(contract.ErrorSpec{Status: http.StatusConflict, Code: "ORDER_CLOSED"}))
 }
 
-// lifecycleModule 验证 testkit 启停钩子接线。
-type lifecycleModule struct {
-	started bool
-	stopped bool
-}
-
-func (*lifecycleModule) Name() string                    { return "lifecycle" }
-func (*lifecycleModule) Routes(*core.Router)             {}
-func (m *lifecycleModule) OnStart(context.Context) error { m.started = true; return nil }
-func (m *lifecycleModule) OnStop(context.Context) error  { m.stopped = true; return nil }
-
-// fakeTB 承接断言器 Fatal，验证契约漂移与错误分支。
 type fakeTB struct {
-	fatalCalled bool
-	msg         string
+	helperCalled bool
+	fatalCalled  bool
+	msg          string
 }
 
-func (f *fakeTB) Fatalf(format string, args ...any) {
-	f.fatalCalled = true
-	f.msg = format
-	_ = args
-}
-func (f *fakeTB) Errorf(string, ...any) {}
+func (f *fakeTB) Helper()                        { f.helperCalled = true }
+func (f *fakeTB) Fatalf(format string, _ ...any) { f.fatalCalled = true; f.msg = format }
+func (f *fakeTB) Errorf(string, ...any)          {}
 
-// ---- 用例 ----
+type headerVerifier struct {
+	header, value, subject string
+}
+
+func (v headerVerifier) Verify(_ context.Context, r *http.Request) (contract.Principal, error) {
+	if got := r.Header.Get(v.header); got != v.value {
+		return contract.Principal{}, contract.NewError(contract.KindUnauthenticated, "", "bad cred")
+	}
+	return contract.Principal{Subject: v.subject}, nil
+}
 
 func TestTestAppInMemoryRoundTrip(t *testing.T) {
 	t.Parallel()
-	ta := NewApp(t, orderModule{})
+	ta := NewApp(t, registerOrderRoutes)
 
 	res := ta.Get("/orders/o-123").Do()
 	res.AssertStatus(http.StatusOK).AssertJSONPath("id", "o-123")
@@ -108,88 +102,292 @@ func TestTestAppInMemoryRoundTrip(t *testing.T) {
 	}
 }
 
-func TestTestAppIdentitySimulation(t *testing.T) {
+func TestTestAppIdentityAndPermGate(t *testing.T) {
 	t.Parallel()
-	ta := NewApp(t, orderModule{})
+	ta := NewApp(t, registerOrderRoutes)
 
-	// AsUser 注入身份头 → RequireAuth 端点可见主体。
 	ta.Get("/auth/ping").AsUser("u-1", "orders:write").
 		Do().AssertStatus(http.StatusOK).AssertJSONPath("subject", "u-1")
 
-	// Anonymous → 401 结构化错误。
 	ta.Get("/auth/ping").Anonymous().
 		Do().AssertStatus(http.StatusUnauthorized).AssertErrorCode("UNAUTHENTICATED")
-}
-
-func TestTestAppPermGate(t *testing.T) {
-	t.Parallel()
-	ta := NewApp(t, orderModule{})
 
 	ta.Post("/orders").AsUser("u-2", "orders:write").
-		JSON(createReq{Note: "hi"}).
-		Do().AssertStatus(http.StatusOK).AssertJSONPath("note", "hi")
+		JSON(createReq{Note: "中文备注"}).
+		Do().AssertStatus(http.StatusOK).AssertJSONPath("note", "中文备注")
 
-	// 缺权限 → 403。
 	ta.Post("/orders").AsUser("u-3").JSON(createReq{}).
 		Do().AssertStatus(http.StatusForbidden).AssertErrorCode("FORBIDDEN")
 }
 
-func TestTestAppJSONBodyBind(t *testing.T) {
+func TestRequestBuilderTenantRolesContext(t *testing.T) {
 	t.Parallel()
-	ta := NewApp(t, orderModule{})
+	ta := NewApp(t, registerOrderRoutes)
 
-	// JSON 请求体绑定 + 校验（Note 无 required 标签，仅验证通路）。
-	ta.Post("/orders").AsUser("u-4", "orders:write").
-		JSON(map[string]any{"note": "中文备注"}).
-		Do().AssertStatus(http.StatusOK).AssertJSONPath("note", "中文备注")
+	ctx := context.WithValue(context.Background(), ctxTestKey{}, "trace-xyz")
+	var got whoamiResp
+	ta.Get("/auth/ping").
+		AsUser("alice", "orders:read").
+		AsTenant("tenant-42").
+		AsRoles("admin", "auditor").
+		WithContext(ctx).
+		Do().
+		AssertStatus(http.StatusOK).
+		Decode(&got)
+
+	if got.Subject != "alice" || got.Tenant != "tenant-42" || got.CtxVal != "trace-xyz" {
+		t.Fatalf("unexpected identity: %+v", got)
+	}
+	if len(got.Roles) != 2 || got.Roles[0] != "admin" || got.Roles[1] != "auditor" {
+		t.Fatalf("unexpected roles: %+v", got.Roles)
+	}
 }
 
-func TestAssertErrorCodeContractDrift(t *testing.T) {
+func TestTestkitWithNamedAuthSchemes(t *testing.T) {
 	t.Parallel()
-	ta := NewApp(t, orderModule{})
+	bearer := contract.AuthScheme{Name: "bearer", Type: "http", Scheme: "bearer"}
+	apiKey := contract.AuthScheme{Name: "apiKey", Type: "apiKey", In: "header", HeaderName: "X-API-Key"}
 
-	// 未声明码 → AssertErrorCode 必须 Fatal 报契约漂移。
-	res := ta.Get("/drift/x").Do()
-	if res.Status() != http.StatusNotFound {
-		t.Fatalf("status: %d", res.Status())
+	ta := NewAppWithOptions(t, func(s *httpx.Server) {
+		httpx.Get(s, "/bearer", func(ctx context.Context, _ httpx.Empty) (whoamiResp, error) {
+			p, _ := contract.PrincipalFromContext(ctx)
+			return whoamiResp{Subject: p.Subject}, nil
+		}, httpx.RequireAuth(), httpx.UseAuthScheme("bearer"))
+
+		httpx.Get(s, "/apikey", func(ctx context.Context, _ httpx.Empty) (whoamiResp, error) {
+			p, _ := contract.PrincipalFromContext(ctx)
+			return whoamiResp{Subject: p.Subject}, nil
+		}, httpx.RequireAuth(), httpx.UseAuthScheme("apiKey"))
+	},
+		httpx.WithAuthScheme(bearer, headerVerifier{"Authorization", "Bearer tok", "bearer-user"}),
+		httpx.WithAuthScheme(apiKey, headerVerifier{"X-API-Key", "k-1", "key-user"}),
+	)
+
+	ta.Get("/bearer").Header("Authorization", "Bearer tok").
+		Do().AssertStatus(http.StatusOK).AssertJSONPath("subject", "bearer-user")
+	ta.Get("/bearer").Header("X-API-Key", "k-1").
+		Do().AssertStatus(http.StatusUnauthorized).AssertErrorCode("UNAUTHENTICATED")
+
+	ta.Get("/apikey").Header("X-API-Key", "k-1").
+		Do().AssertStatus(http.StatusOK).AssertJSONPath("subject", "key-user")
+	ta.Get("/apikey").Header("Authorization", "Bearer tok").
+		Do().AssertStatus(http.StatusUnauthorized).AssertErrorCode("UNAUTHENTICATED")
+
+	// Explicit WithAuthVerifier must not be overwritten by default TestAuthVerifier.
+	customTA := NewAppWithOptions(t, func(s *httpx.Server) {
+		httpx.Get(s, "/custom", func(ctx context.Context, _ httpx.Empty) (whoamiResp, error) {
+			p, _ := contract.PrincipalFromContext(ctx)
+			return whoamiResp{Subject: p.Subject}, nil
+		}, httpx.RequireAuth())
+	}, httpx.WithAuthVerifier(headerVerifier{"X-Custom-Auth", "secret", "custom-user"}))
+
+	customTA.Get("/custom").AsUser("spoofed").
+		Do().AssertStatus(http.StatusUnauthorized)
+	customTA.Get("/custom").Header("X-Custom-Auth", "secret").
+		Do().AssertStatus(http.StatusOK).AssertJSONPath("subject", "custom-user")
+}
+
+func TestDecodeExplicitEnvelopeMode(t *testing.T) {
+	t.Parallel()
+	const bigID int64 = 9007199254740993 // 2^53 + 1
+
+	type bareDoc struct {
+		Data string `json:"data"`
+		ID   int64  `json:"id"`
 	}
+	type envPayload struct {
+		ID   int64  `json:"id"`
+		Note string `json:"note"`
+	}
+
+	ta := NewApp(t, func(s *httpx.Server) {
+		httpx.Get(s, "/bare", func(_ context.Context, _ httpx.Empty) (bareDoc, error) {
+			return bareDoc{Data: "not-an-envelope", ID: bigID}, nil
+		}, httpx.Public())
+		httpx.Get(s, "/env", func(_ context.Context, _ httpx.Empty) (map[string]any, error) {
+			return map[string]any{"code": 200, "data": envPayload{ID: bigID, Note: "ok"}}, nil
+		}, httpx.Public())
+	})
+
+	// Bare Decode must NOT blindly strip "data" and must preserve int64 > 2^53.
+	var bare bareDoc
+	bareRes := ta.Get("/bare").Do().AssertStatus(http.StatusOK).Decode(&bare)
+	if bare.Data != "not-an-envelope" || bare.ID != bigID {
+		t.Fatalf("bare Decode mismatch: got %+v, want data=not-an-envelope id=%d", bare, bigID)
+	}
+	var generic map[string]any
+	bareRes.Decode(&generic)
+	num, ok := generic["id"].(json.Number)
+	if !ok || num.String() != "9007199254740993" {
+		t.Fatalf("bare generic Decode lost precision: got %T %v", generic["id"], generic["id"])
+	}
+
+	// AssertJSONPath must also preserve int64 > 2^53 precision.
+	bareRes.AssertJSONPath("id", bigID)
+
+	// Explicit DecodeEnvelope unwraps the named field and preserves int64 > 2^53.
+	var env envPayload
+	envRes := ta.Get("/env").Do().AssertStatus(http.StatusOK).DecodeEnvelope("data", &env)
+	if env.ID != bigID || env.Note != "ok" {
+		t.Fatalf("DecodeEnvelope mismatch: got %+v, want id=%d", env, bigID)
+	}
+
 	probe := &fakeTB{}
-	res.a = probe
-	res.AssertErrorCode("UNDECLARED_X")
-	if !probe.fatalCalled {
-		t.Fatal("expected contract-drift Fatal, got none")
+	envRes.a = probe
+	envRes.DecodeEnvelope("missing", &env)
+	if !probe.fatalCalled || !probe.helperCalled {
+		t.Fatalf("expected Fatal + Helper on missing envelope field, got %+v", probe)
+	}
+}
+
+func TestLookupPathOverflowAndEmptySegment(t *testing.T) {
+	t.Parallel()
+	doc := map[string]any{
+		"items": []any{
+			map[string]any{"id": "a"},
+			map[string]any{"id": "b"},
+		},
 	}
 
-	// 已声明码 → 通过，无 Fatal。
-	res2 := ta.Get("/declared/y").Do()
+	if got, ok := lookupPath(doc, "items.0.id"); !ok || got != "a" {
+		t.Fatalf("items.0.id: got %v, %v", got, ok)
+	}
+	for _, bad := range []string{
+		"",
+		"items.",
+		".items",
+		"items..0",
+		"items.-1",
+		"items.+0",
+		"items.2",
+		"items.99999999999999999999999",
+		"items.18446744073709551615",
+		"items.abc",
+	} {
+		if got, ok := lookupPath(doc, bad); ok {
+			t.Errorf("lookupPath(%q) = %v, true; want false", bad, got)
+		}
+	}
+}
+
+func TestFrameworkErrorNoDrift(t *testing.T) {
+	t.Parallel()
+	ta := NewApp(t, registerOrderRoutes)
+
+	// Undeclared business error must fail drift check.
+	driftRes := ta.Get("/drift/x").Do().AssertStatus(http.StatusConflict)
+	probe := &fakeTB{}
+	driftRes.a = probe
+	driftRes.AssertErrorCode("UNDECLARED_X")
+	if !probe.fatalCalled || !probe.helperCalled {
+		t.Fatalf("expected contract-drift Fatal + Helper, got %+v", probe)
+	}
+
+	// Declared business error must pass.
+	declRes := ta.Get("/declared/y").Do().AssertStatus(http.StatusConflict)
 	probe2 := &fakeTB{}
-	res2.a = probe2
-	res2.AssertErrorCode("DECLARED_X")
+	declRes.a = probe2
+	declRes.AssertErrorCode("ORDER_CLOSED")
 	if probe2.fatalCalled {
 		t.Fatalf("declared code should pass, got Fatal: %s", probe2.msg)
 	}
+
+	// Framework-level errors must NOT trigger drift against endpoint ErrorSpecs.
+	for _, code := range []string{
+		"UNAUTHENTICATED",
+		"FORBIDDEN",
+		"VALIDATION_FAILED",
+		"METHOD_NOT_ALLOWED",
+		"NOT_FOUND",
+		"RATE_LIMITED",
+	} {
+		body, _ := json.Marshal(map[string]any{"error": map[string]any{"code": code}})
+		p := &fakeTB{}
+		ra := &ResponseAssertion{
+			a:        p,
+			endpoint: driftRes.endpoint,
+			method:   http.MethodGet,
+			path:     "/drift/x",
+			status:   http.StatusBadRequest,
+			body:     body,
+		}
+		ra.AssertErrorCode(code)
+		if p.fatalCalled {
+			t.Errorf("framework error %q triggered false drift: %s", code, p.msg)
+		}
+	}
 }
 
-type dispatchModule struct{}
+// Minimal stub driver for testing WithRollbackTx with zero external deps and no init().
+type stubConnector struct {
+	begins    atomic.Int64
+	rollbacks atomic.Int64
+	commits   atomic.Int64
+}
 
-func (dispatchModule) Name() string { return "dispatch" }
-func (dispatchModule) Routes(r *core.Router) {
-	register := func(method, pattern string, status int) {
-		core.Raw(r, method, pattern, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(status)
-		}), core.Public(), core.StatusCode(status))
+func (c *stubConnector) Connect(context.Context) (driver.Conn, error) { return &stubConn{c: c}, nil }
+func (c *stubConnector) Driver() driver.Driver                        { return stubDriver{} }
+
+type stubDriver struct{}
+
+func (stubDriver) Open(string) (driver.Conn, error) { return nil, errors.New("unused") }
+
+type stubConn struct{ c *stubConnector }
+
+func (*stubConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unused") }
+func (*stubConn) Close() error                        { return nil }
+func (s *stubConn) Begin() (driver.Tx, error)         { s.c.begins.Add(1); return &stubTx{c: s.c}, nil }
+
+type stubTx struct{ c *stubConnector }
+
+func (t *stubTx) Commit() error   { t.c.commits.Add(1); return nil }
+func (t *stubTx) Rollback() error { t.c.rollbacks.Add(1); return nil }
+
+func TestWithRollbackTx(t *testing.T) {
+	t.Parallel()
+	conn := &stubConnector{}
+	db := sql.OpenDB(conn)
+	defer func() { _ = db.Close() }()
+
+	t.Run("rolls back on cleanup", func(t *testing.T) {
+		tx := WithRollbackTx(t, db)
+		if tx == nil {
+			t.Fatal("expected non-nil tx")
+		}
+		if conn.begins.Load() != 1 || conn.rollbacks.Load() != 0 {
+			t.Fatalf("before cleanup: begins=%d rollbacks=%d", conn.begins.Load(), conn.rollbacks.Load())
+		}
+	})
+	if conn.rollbacks.Load() != 1 || conn.commits.Load() != 0 {
+		t.Fatalf("after cleanup: rollbacks=%d commits=%d", conn.rollbacks.Load(), conn.commits.Load())
 	}
-	register("GET", "/orders/{id}", 200)
-	register("GET", "/orders/latest", 202)
-	register("HEAD", "/orders/latest", 204)
-	register("POST", "/orders/new", 201)
-	register("GET", "/files/{p...}", 200)
-	register("GET", "/orders/{$}", 200)
+
+	t.Run("tolerates already committed tx", func(t *testing.T) {
+		tx := WithRollbackTx(t, db)
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("Commit: %v", err)
+		}
+	})
+	if conn.commits.Load() != 1 {
+		t.Fatalf("expected 1 commit, got %d", conn.commits.Load())
+	}
 }
 
 func TestAssertionUsesDispatchedEndpoint(t *testing.T) {
 	t.Parallel()
-	app := NewApp(t, dispatchModule{})
+	app := NewApp(t, func(s *httpx.Server) {
+		register := func(method, pattern string, status int) {
+			s.Raw(method, pattern, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+			}), httpx.Public(), httpx.SuccessStatus(status))
+		}
+		register("GET", "/orders/{id}", 200)
+		register("GET", "/orders/latest", 202)
+		register("HEAD", "/orders/latest", 204)
+		register("POST", "/only-post", 201)
+		register("GET", "/files/{p...}", 200)
+		register("GET", "/orders/{$}", 200)
+	})
 	for _, tc := range []struct {
 		method, path string
 		status       int
@@ -198,15 +396,16 @@ func TestAssertionUsesDispatchedEndpoint(t *testing.T) {
 		{"GET", "/orders/latest?full=1", 202, "GET /orders/latest"},
 		{"HEAD", "/orders/latest", 204, "HEAD /orders/latest"},
 		{"HEAD", "/orders/o-1", 200, "GET /orders/{id}"},
-		{"GET", "/orders/new", 405, ""},
-		{"POST", "/orders/new", 201, "POST /orders/new"},
+		{"GET", "/orders/new", 200, "GET /orders/{id}"},
+		{"GET", "/only-post", 405, ""},
+		{"POST", "/only-post", 201, "POST /only-post"},
 		{"GET", "/orders/o-1/sub", 404, ""},
 		{"GET", "/orders/", 200, "GET /orders/{$}"},
 		{"GET", "/files/a/b/c", 200, "GET /files/{p...}"},
 		{"GET", "/", 404, ""},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
-			res := newRequest(app, tc.method, tc.path).Do()
+			res := app.req(tc.method, tc.path).Do()
 			got := ""
 			if m := res.endpoint; m != nil {
 				got = m.Method + " " + m.Pattern
@@ -216,68 +415,14 @@ func TestAssertionUsesDispatchedEndpoint(t *testing.T) {
 			}
 		})
 	}
-	for _, path := range []string{"/orders", "/files"} {
-		res := app.Get(path).Do()
-		if (res.Status() != 301 && res.Status() != 307) || res.Header().Get("Location") != path+"/" {
-			t.Errorf("expected slash redirect for %s, got %v", path, res)
-		}
-	}
-}
-
-func TestTestAppModuleLifecycle(t *testing.T) {
-	t.Parallel()
-	mod := &lifecycleModule{}
-	NewApp(t, mod)
-	if !mod.started {
-		t.Fatal("OnStart not called by testkit")
-	}
-	if err := mod.OnStop(context.Background()); err != nil {
-		t.Fatalf("OnStop: %v", err)
-	}
-	if !mod.stopped {
-		t.Fatal("OnStop not wired")
-	}
-}
-
-func TestFakeClockDeterminism(t *testing.T) {
-	t.Parallel()
-	t0 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	fc := NewFakeClock(t0)
-	if !fc.Now().Equal(t0) {
-		t.Fatalf("Now: %v", fc.Now())
-	}
-	fc.Advance(90 * time.Minute)
-	if got := fc.Now(); !got.Equal(t0.Add(90 * time.Minute)) {
-		t.Fatalf("Advance: %v", got)
-	}
-	fc.Set(t0)
-	if !fc.Now().Equal(t0) {
-		t.Fatalf("Set: %v", fc.Now())
-	}
-}
-
-func TestTestAppEnvelopeMode(t *testing.T) {
-	t.Parallel()
-	ta := NewAppWithOptions(t, core.WithModules(orderModule{}), core.WithResponseEnvelope(true))
-
-	ta.Get("/orders/e-1").Do().
-		AssertStatus(http.StatusOK).
-		AssertJSONPath("data.id", "e-1")
-
-	var got orderResp
-	ta.Get("/orders/e-2").Do().Decode(&got)
-	if got.ID != "e-2" {
-		t.Fatalf("Decode envelope unwrap: %+v", got)
-	}
 }
 
 func TestTestAppParallelRequests(t *testing.T) {
 	t.Parallel()
-	ta := NewApp(t, orderModule{})
+	ta := NewApp(t, registerOrderRoutes)
 
 	var wg sync.WaitGroup
-	ids := []string{"a", "b", "c", "d", "e", "f", "g", "h"}
-	for _, id := range ids {
+	for _, id := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
 		wg.Add(1)
 		go func(id string) {
 			defer wg.Done()
@@ -289,58 +434,8 @@ func TestTestAppParallelRequests(t *testing.T) {
 
 func TestTestAppNotFoundAnd405(t *testing.T) {
 	t.Parallel()
-	ta := NewApp(t, orderModule{})
+	ta := NewApp(t, registerOrderRoutes)
 
-	ta.Get("/nope").Do().AssertStatus(http.StatusNotFound)
-	ta.Delete("/auth/ping").Do().AssertStatus(http.StatusMethodNotAllowed)
-}
-
-// ctxCaptureModule 捕获 OnStart 收到的 ctx（回归：模块启动 ctx 必须活过构造返回）。
-type ctxCaptureModule struct {
-	mu   sync.Mutex
-	ctx  context.Context
-	got  bool
-	done bool // Cleanup 后置位，验证 OnStop 仍被调用
-}
-
-func (*ctxCaptureModule) Name() string        { return "ctx-capture" }
-func (*ctxCaptureModule) Routes(*core.Router) {}
-func (m *ctxCaptureModule) OnStart(ctx context.Context) error {
-	m.mu.Lock()
-	m.ctx, m.got = ctx, true
-	m.mu.Unlock()
-	return nil
-}
-func (m *ctxCaptureModule) OnStop(context.Context) error {
-	m.mu.Lock()
-	m.done = true
-	m.mu.Unlock()
-	return nil
-}
-func (m *ctxCaptureModule) snapshot() (context.Context, bool, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.ctx, m.got, m.done
-}
-
-// TestModuleStartContextStaysAlive 回归：NewAppWithOptions 返回后，传给模块
-// OnStart 的 ctx 必须仍然存活（对齐 core.App.Run 的 app-lifetime 语义）。
-// 历史缺陷：startCtx 用 5s WithTimeout + defer cancel，构造函数返回即取消，
-// 长期持有该 ctx 的模块（kit/jobs.Worker 工作循环）在测试里静默死亡——
-// 入队成功、无人消费、OnStop 还报成功，症状极具迷惑性。
-func TestModuleStartContextStaysAlive(t *testing.T) {
-	t.Parallel()
-	mod := &ctxCaptureModule{}
-	_ = NewApp(t, mod)
-
-	ctx, got, _ := mod.snapshot()
-	if !got || ctx == nil {
-		t.Fatal("OnStart not called by testkit")
-	}
-	select {
-	case <-ctx.Done():
-		t.Fatalf("module start ctx canceled right after NewAppWithOptions: %v", ctx.Err())
-	default:
-		// 期望路径：ctx 仍存活
-	}
+	ta.Get("/nope").Do().AssertStatus(http.StatusNotFound).AssertErrorCode("NOT_FOUND")
+	ta.Delete("/auth/ping").Do().AssertStatus(http.StatusMethodNotAllowed).AssertErrorCode("METHOD_NOT_ALLOWED")
 }
