@@ -26,13 +26,16 @@ const (
 
 // EndpointMeta exposes read-only compiled endpoint metadata for OpenAPI/tooling.
 type EndpointMeta struct {
-	Method     string
-	Pattern    string
-	Policy     contract.AuthPolicy
-	Perm       string
-	AuthScheme string
-	ErrorSpecs []contract.ErrorSpec
-	Fields     []FieldMeta
+	Method        string
+	Pattern       string
+	Policy        contract.AuthPolicy
+	Perm          string
+	AuthScheme    string
+	SuccessStatus int
+	ReqType       reflect.Type
+	RespType      reflect.Type
+	ErrorSpecs    []contract.ErrorSpec
+	Fields        []FieldMeta
 }
 
 // Server implements host.Transport (RoleEntry) and http.Handler over Go 1.22+ ServeMux.
@@ -49,6 +52,7 @@ type Server struct {
 	traceExtractor          spi.TraceExtractor
 	verifier                contract.AuthVerifier
 	namedAuth               map[string]contract.AuthVerifier
+	authSchemes             []contract.AuthScheme
 	preAuthMws, postAuthMws []Middleware
 	endpoints               []*endpoint
 	buildErrs               []error
@@ -134,7 +138,11 @@ func WithAuthScheme(scheme contract.AuthScheme, v contract.AuthVerifier) Option 
 		if s.namedAuth == nil {
 			s.namedAuth = map[string]contract.AuthVerifier{}
 		}
-		return contract.RegisterAuthScheme(s.namedAuth, scheme, v)
+		if err := contract.RegisterAuthScheme(s.namedAuth, scheme, v); err != nil {
+			return err
+		}
+		s.authSchemes = append(s.authSchemes, scheme)
+		return nil
 	}
 }
 func WithErrorMapper(m contract.ErrorMapper) Option {
@@ -286,6 +294,7 @@ type endpoint struct {
 	timeout                           time.Duration
 	errorSpecs                        []contract.ErrorSpec
 	fields                            []FieldMeta
+	reqType, respType                 reflect.Type
 	groupMws                          []Middleware
 	handler                           http.Handler
 }
@@ -322,6 +331,7 @@ func registerTyped[Req, Resp any](r Router, method, pattern string, fn func(cont
 		status = http.StatusNoContent
 	}
 	ep := s.newEndpoint(r, method, pattern, plan.fields, status, opts)
+	ep.reqType, ep.respType = reflect.TypeFor[Req](), reflect.TypeFor[Resp]()
 	ep.handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		d := s.timeout
 		if ep.timeout > 0 {
@@ -383,10 +393,12 @@ func registerRaw(r Router, method, pattern string, h http.Handler, opts ...Endpo
 	s.endpoints = append(s.endpoints, ep)
 }
 
+func (s *Server) AuthSchemes() []contract.AuthScheme { return slices.Clone(s.authSchemes) }
+
 func (s *Server) Endpoints() []EndpointMeta {
 	out := make([]EndpointMeta, len(s.endpoints))
 	for i, ep := range s.endpoints {
-		out[i] = EndpointMeta{ep.method, ep.pattern, ep.policy, ep.perm, ep.authScheme, slices.Clone(ep.errorSpecs), slices.Clone(ep.fields)}
+		out[i] = EndpointMeta{ep.method, ep.pattern, ep.policy, ep.perm, ep.authScheme, ep.status, ep.reqType, ep.respType, slices.Clone(ep.errorSpecs), slices.Clone(ep.fields)}
 	}
 	return out
 }

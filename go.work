@@ -6,6 +6,11 @@ use (
 	.
 	./analyzer
 	./cmd/ggo
+	./contrib/auth/oidc
+	./contrib/config/yaml
+	./contrib/obs/otel
+	./contrib/obs/prom
+	./contrib/openapi
 	./core
 	./examples
 	./kit

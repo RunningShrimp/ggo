@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -1153,5 +1154,61 @@ func TestRawTimeoutWithSuccessStatus(t *testing.T) {
 	}
 	if !hasDeadline || remaining <= 0 || remaining > time.Second {
 		t.Fatalf("expected raw route context deadline ~100ms, got hasDeadline=%v remaining=%v", hasDeadline, remaining)
+	}
+}
+
+func TestEndpointMetaAndAuthSchemes(t *testing.T) {
+	type CreateReq struct {
+		Name string `json:"name"`
+	}
+	type CreateResp struct {
+		ID string `json:"id"`
+	}
+	bearer := contract.AuthScheme{Name: "bearerAuth", Type: "http", Scheme: "bearer", Description: "JWT"}
+	apiKey := contract.AuthScheme{Name: "keyAuth", Type: "apiKey", In: "header", HeaderName: "X-API-Key"}
+	verifier := stubVerifier{fn: func(_ context.Context, _ *http.Request) (contract.Principal, error) {
+		return contract.Principal{Subject: "u1"}, nil
+	}}
+	s, err := httpx.New(
+		httpx.WithAuthScheme(bearer, verifier),
+		httpx.WithAuthScheme(apiKey, verifier),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Failed duplicate registration must not pollute AuthSchemes().
+	if _, err := httpx.New(httpx.WithAuthScheme(bearer, verifier), httpx.WithAuthScheme(bearer, verifier)); err == nil {
+		t.Fatal("expected duplicate auth scheme error")
+	}
+	// Cloned slice mutation must not affect server state.
+	gotSchemes := s.AuthSchemes()
+	if len(gotSchemes) != 2 || gotSchemes[0] != bearer || gotSchemes[1] != apiKey {
+		t.Fatalf("AuthSchemes() = %+v", gotSchemes)
+	}
+	gotSchemes[0].Name = "mutated"
+	if s.AuthSchemes()[0].Name != "bearerAuth" {
+		t.Fatalf("AuthSchemes() did not return cloned slice: %+v", s.AuthSchemes())
+	}
+
+	httpx.Post(s, "/items", func(_ context.Context, _ CreateReq) (CreateResp, error) {
+		return CreateResp{ID: "1"}, nil
+	}, httpx.RequireAuth(), httpx.UseAuthScheme("bearerAuth"), httpx.SuccessStatus(http.StatusCreated))
+	httpx.Delete(s, "/items/{id}", func(_ context.Context, _ httpx.Empty) (httpx.Empty, error) {
+		return httpx.Empty{}, nil
+	}, httpx.Public())
+	s.Raw(http.MethodGet, "/raw", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), httpx.Public())
+
+	eps := s.Endpoints()
+	if len(eps) != 3 {
+		t.Fatalf("len(Endpoints) = %d, want 3", len(eps))
+	}
+	if eps[0].SuccessStatus != http.StatusCreated || eps[0].ReqType != reflect.TypeFor[CreateReq]() || eps[0].RespType != reflect.TypeFor[CreateResp]() {
+		t.Fatalf("POST meta mismatch: %+v", eps[0])
+	}
+	if eps[1].SuccessStatus != http.StatusNoContent || eps[1].ReqType != reflect.TypeFor[httpx.Empty]() || eps[1].RespType != reflect.TypeFor[httpx.Empty]() {
+		t.Fatalf("DELETE meta mismatch: %+v", eps[1])
+	}
+	if eps[2].SuccessStatus != 0 || eps[2].ReqType != nil || eps[2].RespType != nil {
+		t.Fatalf("Raw meta mismatch: %+v", eps[2])
 	}
 }
