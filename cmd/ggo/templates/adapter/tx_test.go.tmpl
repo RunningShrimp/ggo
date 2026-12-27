@@ -1,0 +1,54 @@
+package {{.Name}}{{.Port}}
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"testing"
+
+	"github.com/RunningShrimp/ggo/core/spi"
+	"github.com/RunningShrimp/ggo/testkit/spitest"
+)
+
+type txKey struct{}
+type rows map[string]bool
+
+// Copy-on-write transaction fixture. A panic or error discards pending writes.
+func (db rows) WithinTx(ctx context.Context, fn func(context.Context) error, opts ...spi.TxOption) error {
+	var cfg spi.TxOptions
+	for _, opt := range opts {
+		if err := opt(&cfg); err != nil {
+			return err
+		}
+	}
+	parent, ok := ctx.Value(txKey{}).(rows)
+	if !ok {
+		parent = db
+	}
+	pending := maps.Clone(parent)
+	if err := fn(context.WithValue(ctx, txKey{}, pending)); err != nil {
+		return err
+	}
+	maps.Copy(parent, pending)
+	return nil
+}
+func (db rows) Insert(ctx context.Context, key string) error {
+	pending, ok := ctx.Value(txKey{}).(rows)
+	if !ok {
+		return errors.New("missing transaction")
+	}
+	pending[key] = true
+	return nil
+}
+func (db rows) Exists(ctx context.Context, key string) (bool, error) { return db[key], ctx.Err() }
+
+func TestTxManager(t *testing.T) {
+	spitest.TestTxManager(t, func(t *testing.T) (spi.TxManager, spitest.TxProbe) {
+		db := rows{}
+		a, err := New(WithClient(db))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a, db
+	})
+}

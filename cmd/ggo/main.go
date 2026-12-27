@@ -31,6 +31,8 @@ func run(args []string) int {
 		return 2
 	}
 	switch args[0] {
+	case "add":
+		return cmdAdd(args[1:])
 	case "new":
 		return cmdNew(args[1:])
 	case "gen":
@@ -258,6 +260,8 @@ func usage() {
 	fmt.Print(`ggo — gGo framework harness CLI
 Usage:
   ggo new <app> [flags]       scaffold Clean Arch starter project
+  ggo add <contrib> [flags]   add a catalog adapter (--root=DIR, --dry-run)
+  ggo gen adapter <port> <name>  scaffold an independent adapter (--root=DIR)
   ggo gen module <name>       generate vertical-slice module
   ggo check [flags]           run analyzer gate (--config=ggo.json)
   ggo map [flags]             AST route/auth/dep map (optional --snapshot)

@@ -1,0 +1,30 @@
+package {{.Name}}{{.Port}}
+
+import (
+	"context"
+	"testing"
+
+	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/testkit/spitest"
+)
+
+func TestComponentLifecycle(t *testing.T) {
+	spitest.TestComponentLifecycle(t, func(t *testing.T) host.Component {
+		client, err := host.NewWorkerTransport(host.WithWorkerName("worker"), host.WithWorkerRun(func(ctx context.Context, stop <-chan struct{}) error {
+			select {
+			case <-ctx.Done():
+			case <-stop:
+			}
+			return nil
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := New(WithClient(client))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var tr host.Transport = a
+		return tr
+	})
+}

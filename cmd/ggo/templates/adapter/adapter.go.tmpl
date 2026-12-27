@@ -1,0 +1,66 @@
+// Package {{.Name}}{{.Port}} adapts a {{.Port}} client to the gGo host lifecycle.
+package {{.Name}}{{.Port}}
+
+import (
+	"context"
+	"errors"
+
+	"github.com/RunningShrimp/ggo/core/contract"
+	"github.com/RunningShrimp/ggo/core/host"
+	{{if ne .Port "transport"}}"github.com/RunningShrimp/ggo/core/spi"{{end}}
+)
+
+// Backend is the SDK boundary. Add vendor-specific translation here.
+type Backend interface {
+{{if eq .Port "config"}}spi.ConfigSource
+{{else if eq .Port "registry"}}spi.Registry
+spi.Discovery
+{{else if eq .Port "tx"}}spi.TxManager
+{{else if eq .Port "limiter"}}spi.Limiter
+{{else if eq .Port "broker"}}spi.Publisher
+spi.Subscriber
+{{else}}host.Transport
+{{end}}}
+
+type backend = Backend
+type Adapter struct{ backend }
+type Option func(*Adapter) error
+
+func WithClient(c Backend) Option {
+	return func(a *Adapter) error {
+		if contract.IsNil(c) {
+			return errors.New("{{.Name}}: nil client")
+		}
+		a.backend = c
+		return nil
+	}
+}
+
+func New(opts ...Option) (*Adapter, error) {
+	a := &Adapter{}
+	for _, opt := range opts {
+		if opt == nil { return nil, errors.New("{{.Name}}: nil option") }
+		if err := opt(a); err != nil { return nil, err }
+	}
+	if contract.IsNil(a.backend) { return nil, errors.New("{{.Name}}: missing client") }
+	return a, nil
+}
+
+// Client returns the native handle for operations beyond the SPI.
+func (a *Adapter) Client() Backend { return a.backend }
+func (a *Adapter) Name() string { return "{{.Name}}" }
+
+func (a *Adapter) OnStart(ctx context.Context) error {
+	if s,ok:=a.backend.(host.Starter);ok {return s.OnStart(ctx)}
+	return ctx.Err()
+}
+
+func (a *Adapter) OnStop(ctx context.Context) error {
+	if s,ok:=a.backend.(host.Stopper);ok{return s.OnStop(ctx)}
+	return nil
+}
+
+func (a *Adapter) Health(ctx context.Context) error {
+	if h,ok:=a.backend.(host.HealthChecker);ok{return h.Health(ctx)}
+	return ctx.Err()
+}

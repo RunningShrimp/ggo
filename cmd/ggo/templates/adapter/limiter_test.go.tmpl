@@ -1,0 +1,23 @@
+package {{.Name}}{{.Port}}
+
+import (
+	"testing"
+
+	"github.com/RunningShrimp/ggo/core/spi"
+	"github.com/RunningShrimp/ggo/kit/resilience"
+	"github.com/RunningShrimp/ggo/testkit/spitest"
+)
+
+func TestLimiter(t *testing.T) {
+	spitest.TestLimiter(t, func(t *testing.T) spi.Limiter {
+		client, err := resilience.NewLocalLimiter(resilience.WithKeyLimit(0.01, 2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := New(WithClient(client))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	})
+}

@@ -1,0 +1,29 @@
+//go:build integration
+
+package {{.Name}}{{.Port}}
+
+import (
+	"net"
+	"os"
+	"testing"
+	"time"
+)
+
+// Start the vendor service with rootless Podman, for example
+// podman run --rm -p 127.0.0.1:18080:8080 IMAGE
+// GGO_ADAPTER_ADDR=127.0.0.1:18080 go test -tags=integration -race ./...
+// Extend this reachability check with a vendor-specific {{.Port}} round trip.
+func TestPodmanEndpoint(t *testing.T) {
+	addr := os.Getenv("GGO_ADAPTER_ADDR")
+	if addr == "" {
+		t.Fatal("set GGO_ADAPTER_ADDR to the Podman endpoint")
+	}
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dialer.DialContext(t.Context(), "tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

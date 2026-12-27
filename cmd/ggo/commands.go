@@ -58,8 +58,11 @@ func cmdNew(args []string) int {
 }
 
 func cmdGen(args []string) int {
+	if len(args) > 0 && args[0] == "adapter" {
+		return cmdAdapter(args[1:])
+	}
 	if len(args) < 2 || args[0] != "module" || strings.HasPrefix(args[1], "-") {
-		return failMsg("ggo gen", errors.New("usage: ggo gen module <name> [--root=DIR]"))
+		return failMsg("ggo gen", errors.New("usage: ggo gen module <name> | adapter <port> <name> [--root=DIR]"))
 	}
 	name, fs := args[1], newFlags("ggo gen module")
 	root := fs.String("root", ".", "project root")
@@ -104,25 +107,31 @@ func renderModule(root, mod, name string) error {
 	}, scaffoldData{Module: mod, Name: name, Pascal: strings.Join(parts, ""), Upper: strings.ToUpper(name)})
 }
 
+func renderTemplate(src string, data any) ([]byte, error) {
+	raw, err := scaffoldFS.ReadFile(src)
+	if err != nil {
+		return nil, err
+	}
+	tmpl, err := template.New(src).Parse(string(raw))
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	err = tmpl.Execute(&buf, data)
+	return buf.Bytes(), err
+}
+
 func renderFiles(root string, mapping map[string]string, data scaffoldData) error {
 	for src, dst := range mapping {
-		raw, err := scaffoldFS.ReadFile(src)
+		raw, err := renderTemplate(src, data)
 		if err != nil {
-			return err
-		}
-		tmpl, err := template.New(src).Parse(string(raw))
-		if err != nil {
-			return err
-		}
-		var buf bytes.Buffer
-		if err := tmpl.Execute(&buf, data); err != nil {
 			return err
 		}
 		out := filepath.Join(root, dst)
 		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(out, buf.Bytes(), 0o644); err != nil {
+		if err := os.WriteFile(out, raw, 0o644); err != nil {
 			return err
 		}
 	}

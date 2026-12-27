@@ -1,0 +1,13 @@
+module {{.Module}}
+
+go 1.26.0
+
+toolchain go1.27.5
+
+require (
+	github.com/RunningShrimp/ggo/core {{.Version}}
+{{- if eq .Port "limiter"}}
+	github.com/RunningShrimp/ggo/kit {{.Version}}
+{{- end}}
+	github.com/RunningShrimp/ggo/testkit {{.Version}}
+)

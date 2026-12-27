@@ -1,0 +1,62 @@
+package {{.Name}}{{.Port}}
+
+import (
+	"context"
+	"testing"
+
+	"github.com/RunningShrimp/ggo/core/spi"
+	"github.com/RunningShrimp/ggo/testkit/spitest"
+)
+
+// Single-instance registry fixture for the discovery contract.
+type directory struct {
+	rows    []spi.ServiceInstance
+	changes chan []spi.ServiceInstance
+}
+
+func (d *directory) Register(ctx context.Context, s spi.ServiceInstance) error {
+	d.rows = []spi.ServiceInstance{s}
+	select {
+	case d.changes <- d.rows:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (d *directory) Deregister(ctx context.Context, _ spi.ServiceInstance) error {
+	d.rows = nil
+	return ctx.Err()
+}
+func (d *directory) Instances(ctx context.Context, _ string) ([]spi.ServiceInstance, error) {
+	return d.rows, ctx.Err()
+}
+
+type watcher struct {
+	context.Context
+	stop    context.CancelFunc
+	changes <-chan []spi.ServiceInstance
+}
+
+func (d *directory) Watch(ctx context.Context, _ string) (spi.Watcher, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	return &watcher{ctx, cancel, d.changes}, nil
+}
+func (w *watcher) Next() ([]spi.ServiceInstance, error) {
+	select {
+	case rows := <-w.changes:
+		return rows, nil
+	case <-w.Done():
+		return nil, w.Err()
+	}
+}
+func (w *watcher) Stop() error { w.stop(); return nil }
+
+func TestRegistryDiscovery(t *testing.T) {
+	spitest.TestRegistryDiscovery(t, func(t *testing.T) (spi.Registry, spi.Discovery) {
+		a, err := New(WithClient(&directory{changes: make(chan []spi.ServiceInstance, 1)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a, a
+	})
+}
