@@ -244,3 +244,20 @@ func TestConnectStreamCancellation(t *testing.T) {
 		t.Fatal("handler not canceled")
 	}
 }
+
+func TestConnectMountedTransportLifecycle(t *testing.T) {
+	spitest.TestComponentLifecycle(t, func(t *testing.T) host.Component {
+		s, err := httpx.New(httpx.WithAddr("127.0.0.1:0"), httpx.WithH2C(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := adapter(t, WithAuthenticator(&auth{}), WithProcedurePolicy(proc, ProcedurePolicy{Policy: contract.PolicyRequireAuth}))
+		h := connect.NewUnaryHandler(proc, func(_ context.Context, req *connect.Request[str]) (*connect.Response[str], error) {
+			return connect.NewResponse(req.Msg), nil
+		}, a.HandlerOptions()...)
+		if err := a.Mount(s, "/demo.Echo/", h); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	})
+}
