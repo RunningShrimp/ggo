@@ -21,6 +21,7 @@ type AdminOption func(*adminCfg) error
 type adminCfg struct {
 	name, addr      string
 	health          *host.HealthRunner
+	readinessGate   func() bool
 	metrics         http.Handler
 	logger          *slog.Logger
 	pprof           *bool
@@ -29,6 +30,15 @@ type adminCfg struct {
 
 func WithAdminName(v string) AdminOption { return func(c *adminCfg) error { c.name = v; return nil } }
 func WithAdminAddr(v string) AdminOption { return func(c *adminCfg) error { c.addr = v; return nil } }
+func WithReadinessGate(fn func() bool) AdminOption {
+	return func(c *adminCfg) error {
+		if fn == nil {
+			return errors.New("obs: nil readiness gate")
+		}
+		c.readinessGate = fn
+		return nil
+	}
+}
 func WithHealthRunner(h *host.HealthRunner) AdminOption {
 	return func(c *adminCfg) error { c.health = h; return nil }
 }
@@ -79,7 +89,9 @@ func NewAdminServer(opts ...AdminOption) (*AdminServer, error) {
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		rep := host.HealthReport{Status: "ok", Ready: true}
-		if c.health != nil {
+		if c.readinessGate != nil && !c.readinessGate() {
+			rep = host.HealthReport{Status: "draining"}
+		} else if c.health != nil {
 			rep = c.health.Check(r.Context())
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -106,7 +107,18 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err := srv.Build(); err != nil {
 		return err
 	}
+
+	hr, err := host.NewHealthRunner(host.WithHealthLogger(logger), host.WithHealthComponents(db, corp, srv))
+	if err != nil {
+		return err
+	}
+	var hostRef atomic.Pointer[host.Host]
 	admin, err := obs.NewAdminServer(
+		obs.WithHealthRunner(hr),
+		obs.WithReadinessGate(func() bool {
+			h := hostRef.Load()
+			return h != nil && h.Ready()
+		}),
 		obs.WithAdminAddr("127.0.0.1:9091"),
 		obs.WithAdminLogger(logger),
 		obs.WithMetricsHandler(pm.Handler()),
@@ -115,6 +127,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 	hOpts := []host.Option{
+		host.WithHealthRunner(hr),
 		host.WithLogger(logger),
 		host.WithComponents(db, corp),
 		host.WithTransports(srv, admin),
@@ -137,5 +150,6 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	hostRef.Store(h)
 	return h.Run(ctx)
 }

@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -140,15 +141,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	admin, err := obs.NewAdminServer(
-		obs.WithAdminAddr("127.0.0.1:9091"),
-		obs.WithAdminLogger(logger),
-		obs.WithMetricsHandler(pm.Handler()),
-	)
-	if err != nil {
-		return err
-	}
-	transports := []host.Transport{httpSrv, grpcSrv, admin}
+
+	transports := []host.Transport{httpSrv, grpcSrv}
 	var pub spi.Publisher = logPublisher{logger: logger}
 	if natsURL := os.Getenv("NATS_URL"); natsURL != "" {
 		broker, err := natsbroker.New(natsbroker.WithURL(natsURL), natsbroker.WithLogger(logger))
@@ -188,11 +182,35 @@ func run(ctx context.Context, logger *slog.Logger) error {
 			}),
 		)
 	}
-	hOpts = append(hOpts, host.WithComponents(components...), host.WithTransports(transports...))
+	healthOpts := []host.HealthOption{host.WithHealthLogger(logger), host.WithHealthComponents(components...)}
+	for _, tr := range transports {
+		healthOpts = append(healthOpts, host.WithHealthComponents(tr))
+	}
+	hr, err := host.NewHealthRunner(healthOpts...)
+	if err != nil {
+		return err
+	}
+	var hostRef atomic.Pointer[host.Host]
+	admin, err := obs.NewAdminServer(
+		obs.WithHealthRunner(hr),
+		obs.WithReadinessGate(func() bool {
+			h := hostRef.Load()
+			return h != nil && h.Ready()
+		}),
+		obs.WithAdminAddr("127.0.0.1:9091"),
+		obs.WithAdminLogger(logger),
+		obs.WithMetricsHandler(pm.Handler()),
+	)
+	if err != nil {
+		return err
+	}
+	transports = append(transports, admin)
+	hOpts = append(hOpts, host.WithHealthRunner(hr), host.WithComponents(components...), host.WithTransports(transports...))
 	h, err := host.New(hOpts...)
 	if err != nil {
 		return err
 	}
+	hostRef.Store(h)
 	return h.Run(ctx)
 }
 

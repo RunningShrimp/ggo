@@ -40,6 +40,8 @@ type EndpointAddr struct {
 }
 
 // Transport represents a network listener or background worker loop managed by Host.
+// RoleWorker.Drain must signal its own loop to exit without waiting for Serve's
+// context to be canceled. Serve must observe both signals.
 type Transport interface {
 	Component
 	Role() TransportRole

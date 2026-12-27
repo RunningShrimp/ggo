@@ -102,13 +102,8 @@ type Host struct {
 
 func New(opts ...Option) (*Host, error) {
 	h := &Host{logger: slog.Default(), shutdownTimeout: defaultShutdownTimeout}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, errors.New("host: nil option")
-		}
-		if err := opt(h); err != nil {
-			return nil, err
-		}
+	if err := WithSuite(opts)(h); err != nil {
+		return nil, err
 	}
 	seen := make(map[string]struct{}, len(h.components)+len(h.transports))
 	hrOpts := []HealthOption{WithHealthLogger(h.logger), WithHealthComponents(h.components...)}

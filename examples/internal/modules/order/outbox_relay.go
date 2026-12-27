@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"sync"
+
 	"time"
 
 	"github.com/RunningShrimp/ggo/core/contract"
@@ -73,8 +73,7 @@ type OutboxRelay struct {
 	interval  time.Duration
 	batchSize int
 	logger    *slog.Logger
-	done      chan struct{}
-	once      sync.Once
+	worker    *host.WorkerTransport
 }
 
 var _ host.Transport = (*OutboxRelay)(nil)
@@ -84,7 +83,6 @@ func NewOutboxRelay(opts ...RelayOption) (*OutboxRelay, error) {
 		interval:  time.Second,
 		batchSize: 32,
 		logger:    slog.Default(),
-		done:      make(chan struct{}),
 	}
 	for _, opt := range opts {
 		if opt == nil {
@@ -97,13 +95,12 @@ func NewOutboxRelay(opts ...RelayOption) (*OutboxRelay, error) {
 	if r.repo == nil || r.pub == nil {
 		return nil, errors.New("order/relay: repo and publisher are required")
 	}
+	worker, err := host.NewWorkerTransport(host.WithWorkerName("order-outbox-relay"), host.WithWorkerRun(r.run))
+	if err != nil {
+		return nil, err
+	}
+	r.worker = worker
 	return r, nil
-}
-
-func (r *OutboxRelay) Name() string             { return "order-outbox-relay" }
-func (r *OutboxRelay) Role() host.TransportRole { return host.RoleWorker }
-func (r *OutboxRelay) Bind(context.Context) (host.EndpointAddr, error) {
-	return host.EndpointAddr{Protocol: "inproc", Addr: r.Name()}, nil
 }
 
 // Flush publishes one batch of pending outbox events and marks them published.
@@ -131,12 +128,13 @@ func (r *OutboxRelay) Flush(ctx context.Context) (int, error) {
 	return sent, nil
 }
 
-func (r *OutboxRelay) Serve(ctx context.Context) error {
-	defer r.once.Do(func() { close(r.done) })
+func (r *OutboxRelay) run(ctx context.Context, stop <-chan struct{}) error {
 	t := time.NewTicker(r.interval)
 	defer t.Stop()
 	for {
 		select {
+		case <-stop:
+			return nil
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
@@ -147,11 +145,8 @@ func (r *OutboxRelay) Serve(ctx context.Context) error {
 	}
 }
 
-func (r *OutboxRelay) Drain(ctx context.Context) error {
-	select {
-	case <-r.done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
+func (r *OutboxRelay) Name() string                                        { return r.worker.Name() }
+func (r *OutboxRelay) Role() host.TransportRole                            { return r.worker.Role() }
+func (r *OutboxRelay) Bind(ctx context.Context) (host.EndpointAddr, error) { return r.worker.Bind(ctx) }
+func (r *OutboxRelay) Serve(ctx context.Context) error                     { return r.worker.Serve(ctx) }
+func (r *OutboxRelay) Drain(ctx context.Context) error                     { return r.worker.Drain(ctx) }
