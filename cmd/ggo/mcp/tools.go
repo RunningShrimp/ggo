@@ -142,7 +142,7 @@ func (h *harness) toolCheck(_ context.Context, _ *sdkmcp.CallToolRequest, in che
 }
 
 func (h *harness) toolMap(_ context.Context, _ *sdkmcp.CallToolRequest, in mapIn) (*sdkmcp.CallToolResult, contract.MapReport, error) {
-	rep, err := contract.Map(h.opts.Root, in.Module, in.Snapshot, h.opts.Root)
+	rep, err := contract.Map(h.opts.Root, in.Module, in.Snapshot, h.opts.Root, false)
 	if err == nil {
 		trimSlice(&rep.Endpoints, &rep.Truncated, &rep, h.opts.MaxChars)
 	}

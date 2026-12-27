@@ -66,6 +66,7 @@ func run(args []string) int {
 
 func cmdCheck(args []string) int {
 	fs := newFlags("ggo check")
+	workspace := fs.Bool("workspace", false, "check all go.work modules")
 	root := fs.String("root", ".", "project root")
 	mode := fs.String("mode", analyzer.ModeDiff, "diff | audit")
 	base := fs.String("base", "HEAD", "git diff base")
@@ -75,7 +76,7 @@ func cmdCheck(args []string) int {
 	if fs.Parse(args) != nil || fs.NArg() > 0 || (*mode != analyzer.ModeDiff && *mode != analyzer.ModeAudit) || (*format != "text" && *format != "json") {
 		return 2
 	}
-	rep, err := analyzer.Run(analyzer.Options{Root: *root, Mode: *mode, DiffBase: *base, MaxItems: *maxItems, ConfigPath: *config})
+	rep, err := analyzer.Run(analyzer.Options{Root: *root, Mode: *mode, DiffBase: *base, Workspace: *workspace, MaxItems: *maxItems, ConfigPath: *config})
 	if err != nil {
 		if *format == "json" {
 			_ = writeJSON(map[string]any{"tool": "ggo-analyzer", "mode": *mode, "passed": false, "error": err.Error()}, false)
@@ -266,8 +267,8 @@ Usage:
   ggo add <contrib> [flags]   add a catalog adapter (--root=DIR, --dry-run)
   ggo gen adapter <port> <name>  scaffold an independent adapter (--root=DIR)
   ggo gen module <name>       generate vertical-slice module
-  ggo check [flags]           run analyzer gate (--config=ggo.json)
-  ggo map [flags]             AST route/auth/dep map (optional --snapshot)
+  ggo check [flags]           run analyzer gate (--workspace, --config=ggo.json)
+  ggo map [flags]             AST route/auth/dep map (--workspace, --snapshot)
   ggo docs [flags]            emit OpenAPI and layered llms indexes
   ggo sdk gen [flags]         wrap oapi-codegen / openapi-generator
   ggo delta [flags]           contract diff (--kind=openapi|proto|asyncapi)

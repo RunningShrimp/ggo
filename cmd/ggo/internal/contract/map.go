@@ -11,7 +11,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/RunningShrimp/ggo/analyzer"
 	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/types/typeutil"
 )
 
 type ErrorRef struct {
@@ -38,6 +40,9 @@ type Reconciliation struct {
 }
 
 type MapReport struct {
+	Services       []ServiceNode       `json:"services,omitempty"`
+	Edges          []TopologyEdge      `json:"edges,omitempty"`
+	Impact         map[string][]string `json:"impact,omitempty"`
 	Tool           string              `json:"tool"`
 	Count          int                 `json:"count"`
 	Endpoints      []Route             `json:"endpoints"`
@@ -46,15 +51,27 @@ type MapReport struct {
 	Truncated      bool                `json:"truncated,omitempty"`
 }
 
-func Map(root, filter, snap, snapRoot string) (MapReport, error) {
+func Map(root, filter, snap, snapRoot string, workspace bool) (MapReport, error) {
 	rootAbs, err := filepath.Abs(cmp.Or(root, "."))
 	if err != nil {
 		return MapReport{}, err
 	}
-	pkgs, err := packages.Load(&packages.Config{
-		Dir: rootAbs, Env: os.Environ(),
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedModule,
-	}, "./...")
+	cfg := &packages.Config{Dir: rootAbs, Env: os.Environ(), Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedModule}
+	patterns := []string{"./..."}
+	rep := MapReport{Tool: "ggo-map", Impact: map[string][]string{}}
+	nodes := map[string]*ServiceNode{}
+	if workspace {
+		work, mods, err := analyzer.DiscoverWorkspace(rootAbs)
+		if err != nil {
+			return rep, err
+		}
+		cfg.Dir, cfg.Env, patterns = filepath.Dir(work), append(cfg.Env, "GOWORK="+work), nil
+		for _, m := range mods {
+			patterns = append(patterns, filepath.Join(m.Dir, "..."))
+			nodes[m.Path] = &ServiceNode{Module: m.Path}
+		}
+	}
+	pkgs, err := packages.Load(cfg, patterns...)
 	if err != nil {
 		return MapReport{}, err
 	}
@@ -63,11 +80,20 @@ func Map(root, filter, snap, snapRoot string) (MapReport, error) {
 		if p.TypesInfo == nil || strings.HasSuffix(p.PkgPath, ".test") {
 			continue
 		}
-		if filter != "" && !strings.Contains(p.PkgPath, filter) && !slices.ContainsFunc(p.GoFiles, func(f string) bool { return strings.Contains(relPath(rootAbs, f), filter) }) {
+		if filter != "" && !strings.Contains(p.PkgPath, filter) && !slices.ContainsFunc(p.GoFiles, func(f string) bool { return strings.Contains(relPath(cfg.Dir, f), filter) }) {
 			continue
 		}
+		var node *ServiceNode
 		if p.Module != nil {
-			for imp := range p.Imports {
+			node = nodes[p.Module.Path]
+			if node != nil {
+				rep.Impact[p.PkgPath] = append(rep.Impact[p.PkgPath], node.Module)
+			}
+			for imp, dep := range p.Imports {
+				if node != nil && dep.Module != nil && nodes[dep.Module.Path] != nil {
+					rep.Impact[imp] = append(rep.Impact[imp], node.Module)
+					rep.Impact[dep.Module.Path] = append(rep.Impact[dep.Module.Path], node.Module)
+				}
 				if strings.HasPrefix(imp, p.Module.Path) {
 					deps[p.PkgPath] = append(deps[p.PkgPath], imp)
 				}
@@ -77,24 +103,31 @@ func Map(root, filter, snap, snapRoot string) (MapReport, error) {
 		groups, dyn := collectGroups(p.Syntax, p.TypesInfo)
 		for _, f := range p.Syntax {
 			fn := p.Fset.Position(f.Pos()).Filename
-			rel := relPath(rootAbs, fn)
+			rel := relPath(cfg.Dir, fn)
 			if strings.HasSuffix(fn, "_test.go") || (filter != "" && !strings.Contains(p.PkgPath, filter) && !strings.Contains(rel, filter)) {
 				continue
 			}
-			ast.Inspect(f, func(n ast.Node) bool {
+			for n := range ast.Preorder(f) {
 				if c, ok := n.(*ast.CallExpr); ok {
 					if r, ok := extractRoute(p, c, groups, dyn, rel); ok {
 						routes = append(routes, r)
+						if node != nil {
+							node.HTTP = append(node.HTTP, r)
+						}
+					} else if node != nil {
+						rep.scan(node, p, c, rel)
 					}
 				}
-				return true
-			})
+			}
 		}
 	}
 	slices.SortFunc(routes, func(a, b Route) int {
 		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Method, b.Method), cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line))
 	})
-	rep := MapReport{Tool: "ggo-map", Count: len(routes), Endpoints: routes, Dependencies: deps}
+	rep.Count, rep.Endpoints, rep.Dependencies = len(routes), routes, deps
+	if workspace {
+		rep.link(nodes)
+	}
 	if snap != "" {
 		_, eps, _, err := Load(snap, LoadOptions{Root: snapRoot, RequireDeclaredSchemes: true})
 		if err != nil {
@@ -116,19 +149,19 @@ func collectGroups(files []*ast.File, info *types.Info) (map[*types.Var]string, 
 	groups, dyn := map[*types.Var]string{}, map[*types.Var]bool{}
 	for range 3 {
 		for _, f := range files {
-			ast.Inspect(f, func(n ast.Node) bool {
+			for n := range ast.Preorder(f) {
 				as, ok := n.(*ast.AssignStmt)
 				if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
-					return true
+					continue
 				}
 				c, _ := as.Rhs[0].(*ast.CallExpr)
 				lhs := varObj(info, as.Lhs[0])
 				if c == nil || lhs == nil || len(c.Args) == 0 {
-					return true
+					continue
 				}
-				sel := unwrapSel(c.Fun)
+				sel, _ := ast.Unparen(c.Fun).(*ast.SelectorExpr)
 				if sel == nil || sel.Sel.Name != "Group" {
-					return true
+					continue
 				}
 				pfx, ok := strConst(info, c.Args[0])
 				rv := varObj(info, sel.X)
@@ -137,25 +170,24 @@ func collectGroups(files []*ast.File, info *types.Info) (map[*types.Var]string, 
 				} else {
 					groups[lhs] = joinRoute(groups[rv], pfx)
 				}
-				return true
-			})
+			}
 		}
 	}
 	return groups, dyn
 }
 
 func extractRoute(p *packages.Package, c *ast.CallExpr, groups map[*types.Var]string, dyn map[*types.Var]bool, rel string) (Route, bool) {
-	sel := unwrapSel(c.Fun)
-	if sel == nil || len(c.Args) < 3 {
-		return Route{}, false
-	}
-	fn, _ := p.TypesInfo.ObjectOf(sel.Sel).(*types.Func)
-	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "github.com/RunningShrimp/ggo/core/httpx" {
+	fn, _ := typeutil.Callee(p.TypesInfo, c).(*types.Func)
+	if len(c.Args) < 3 || fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "github.com/RunningShrimp/ggo/core/httpx" {
 		return Route{}, false
 	}
 	method, rExpr := strings.ToUpper(fn.Name()), c.Args[0]
 	pat, _ := strConst(p.TypesInfo, c.Args[1])
 	if fn.Name() == "Raw" {
+		sel, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+		if !ok {
+			return Route{}, false
+		}
 		m, _ := strConst(p.TypesInfo, c.Args[0])
 		method, rExpr = strings.ToUpper(m), sel.X
 	} else if !slices.Contains([]string{"Get", "Post", "Put", "Patch", "Delete"}, fn.Name()) {
@@ -172,13 +204,13 @@ func extractRoute(p *packages.Package, c *ast.CallExpr, groups map[*types.Var]st
 		if oc == nil {
 			continue
 		}
-		osel := unwrapSel(oc.Fun)
+		osel := typeutil.Callee(p.TypesInfo, oc)
 		if osel == nil {
 			continue
 		}
-		switch osel.Sel.Name {
+		switch osel.Name() {
 		case "Public", "RequireAuth":
-			r.Policy = osel.Sel.Name
+			r.Policy = osel.Name()
 		case "RequirePerm":
 			r.Policy = "RequirePerm"
 			for _, pa := range oc.Args {
@@ -194,17 +226,10 @@ func extractRoute(p *packages.Package, c *ast.CallExpr, groups map[*types.Var]st
 			for _, ea := range oc.Args {
 				if lit, ok := ea.(*ast.CompositeLit); ok {
 					var ref ErrorRef
-					for _, elt := range lit.Elts {
-						if kv, ok := elt.(*ast.KeyValueExpr); ok {
-							if k, ok := kv.Key.(*ast.Ident); ok && k.Name == "Status" {
-								if tv := p.TypesInfo.Types[kv.Value]; tv.Value != nil {
-									n, _ := constant.Int64Val(tv.Value)
-									ref.Status = int(n)
-								}
-							} else if ok && k.Name == "Code" {
-								ref.Code, _ = strConst(p.TypesInfo, kv.Value)
-							}
-						}
+					ref.Code, _ = strConst(p.TypesInfo, literalField(lit, "Code"))
+					if status := p.TypesInfo.Types[literalField(lit, "Status")].Value; status != nil && status.Kind() == constant.Int {
+						n, _ := constant.Int64Val(status)
+						ref.Status = int(n)
 					}
 					r.Errors = append(r.Errors, ref)
 				}
@@ -223,21 +248,17 @@ func varObj(info *types.Info, e ast.Expr) *types.Var {
 	return nil
 }
 
-func unwrapSel(e ast.Expr) *ast.SelectorExpr {
-	for {
-		switch v := e.(type) {
-		case *ast.SelectorExpr:
-			return v
-		case *ast.IndexExpr:
-			e = v.X
-		case *ast.IndexListExpr:
-			e = v.X
-		case *ast.ParenExpr:
-			e = v.X
-		default:
-			return nil
+func literalField(expr ast.Expr, name string) ast.Expr {
+	if lit, ok := expr.(*ast.CompositeLit); ok {
+		for _, v := range lit.Elts {
+			if kv, ok := v.(*ast.KeyValueExpr); ok {
+				if k, ok := kv.Key.(*ast.Ident); ok && k.Name == name {
+					return kv.Value
+				}
+			}
 		}
 	}
+	return nil
 }
 
 func strConst(info *types.Info, e ast.Expr) (string, bool) {

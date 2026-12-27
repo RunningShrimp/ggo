@@ -12,6 +12,7 @@ const (
 func (s Severity) Failing() bool { return s == SevError }
 
 type Violation struct {
+	Module       string `json:"module,omitempty"`
 	Rule         string `json:"rule"`
 	Severity     string `json:"severity"`
 	Path         string `json:"path"`

@@ -139,6 +139,7 @@ func renderFiles(root string, mapping map[string]string, data scaffoldData) erro
 
 func cmdMap(args []string) int {
 	fs := newFlags("ggo map")
+	workspace := fs.Bool("workspace", false, "map go.work service topology")
 	root, module, snap := fs.String("root", ".", "root"), fs.String("module", "", "module filter"), fs.String("snapshot", "", "snapshot")
 	compact, format := fs.Bool("compact", false, "compact JSON"), fs.String("format", "json", "json|md|text")
 	if fs.Parse(args) != nil || fs.NArg() > 0 || !slices.Contains([]string{"json", "md", "text"}, *format) {
@@ -146,14 +147,14 @@ func cmdMap(args []string) int {
 	}
 	var rows []contract.Endpoint
 	var out any
-	if *snap != "" && !slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "--root") || strings.HasPrefix(a, "-root") }) {
+	if !*workspace && *snap != "" && !slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "--root") || strings.HasPrefix(a, "-root") }) {
 		_, eps, _, err := contract.Load(*snap, contract.LoadOptions{RequireDeclaredSchemes: true})
 		if err != nil {
 			return refuseExport("ggo map", err)
 		}
 		rows, out = eps, map[string]any{"tool": "ggo-map", "openapi": contract.OpenAPIVersion, "count": len(eps), "endpoints": eps}
 	} else {
-		rep, err := contract.Map(*root, *module, *snap, "")
+		rep, err := contract.Map(*root, *module, *snap, "", *workspace)
 		if err != nil {
 			return refuseExport("ggo map", err)
 		}

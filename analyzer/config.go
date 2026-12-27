@@ -37,21 +37,24 @@ func DefaultConfig() Config {
 }
 
 func projectConfig(root, explicit string) (Config, string, error) {
-	if explicit != "" {
-		abs, err := filepath.Abs(explicit)
-		if err != nil {
-			return Config{}, "", err
-		}
-		cfg, err := LoadConfig(abs)
-		return cfg, filepath.Dir(abs), err
+	if explicit == "" {
+		explicit = filepath.Join(findUp(root, "ggo.json"), "ggo.json")
 	}
+	abs, err := filepath.Abs(explicit)
+	if err != nil {
+		return Config{}, "", err
+	}
+	cfg, err := LoadConfig(abs)
+	return cfg, filepath.Dir(abs), err
+}
+
+func findUp(root, name string) string {
 	for dir := root; ; dir = filepath.Dir(dir) {
-		if _, err := os.Stat(filepath.Join(dir, "ggo.json")); !errors.Is(err, os.ErrNotExist) {
-			cfg, err := LoadConfig(filepath.Join(dir, "ggo.json"))
-			return cfg, dir, err
+		if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			return dir
 		}
 		if filepath.Dir(dir) == dir {
-			return DefaultConfig(), root, nil
+			return root
 		}
 	}
 }

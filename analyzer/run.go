@@ -25,6 +25,7 @@ const (
 )
 
 type Options struct {
+	Workspace                        bool
 	Root, Mode, DiffBase, ConfigPath string
 	MaxItems                         int
 	Now                              time.Time
@@ -41,40 +42,27 @@ func Run(opt Options) (Report, error) {
 	if opt.Now.IsZero() {
 		opt.Now = time.Now()
 	}
-	rootAbs, err := filepath.Abs(opt.Root)
+	work, modules, err := workspace(opt)
 	if err != nil {
 		return Report{}, err
 	}
-	cfg, cfgDir, err := projectConfig(rootAbs, opt.ConfigPath)
-	if err != nil {
-		return Report{}, err
-	}
-	var changed map[string]bool
-	if opt.Mode == ModeDiff {
-		if changed, err = ChangedFiles(rootAbs, opt.DiffBase); err != nil {
-			return Report{}, fmt.Errorf("diff mode needs a git work tree: %w", err)
+	vs := []Violation{}
+	var hints []string
+	for _, m := range modules {
+		res, err := runModule(opt, m.Dir, work)
+		if err != nil {
+			return Report{}, err
 		}
-	}
-	all, enclosing, err := analyzePackages(rootAbs, cfg)
-	if err != nil {
-		return Report{}, err
-	}
-	base, err := LoadBaseline(cfgDir, cfg.BaselinePath)
-	if err != nil {
-		return Report{}, err
-	}
-	res, err := applyBaseline(all, base, enclosing, opt.Now)
-	if err != nil {
-		return Report{}, err
-	}
-	vs := res.violations
-	if opt.Mode == ModeDiff {
-		vs = slices.DeleteFunc(vs, func(v Violation) bool { return v.Rule != "GOCOMPILE" && !changed[v.Path] })
+		for i := range res.violations {
+			res.violations[i].Module = m.Path
+		}
+		vs = append(vs, res.violations...)
+		hints = append(hints, res.pruneHints...)
 	}
 	slices.SortStableFunc(vs, func(a, b Violation) int {
-		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Rule, b.Rule))
+		return cmp.Or(cmp.Compare(a.Module, b.Module), cmp.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Rule, b.Rule))
 	})
-	rep := Report{Tool: toolName, Mode: opt.Mode, Total: len(vs), PruneHints: res.pruneHints, Passed: !slices.ContainsFunc(vs, func(v Violation) bool { return Severity(v.Severity).Failing() })}
+	rep := Report{Tool: toolName, Mode: opt.Mode, Total: len(vs), PruneHints: hints, Passed: !slices.ContainsFunc(vs, func(v Violation) bool { return Severity(v.Severity).Failing() })}
 	if len(vs) > opt.MaxItems {
 		rep.Truncated, vs = true, vs[:opt.MaxItems]
 	}
@@ -82,9 +70,39 @@ func Run(opt Options) (Report, error) {
 	return rep, nil
 }
 
-func analyzePackages(root string, cfg Config) ([]Violation, map[string]string, error) {
+func runModule(opt Options, rootAbs, work string) (baselineResult, error) {
+	cfg, cfgDir, err := projectConfig(rootAbs, opt.ConfigPath)
+	if err != nil {
+		return baselineResult{}, err
+	}
+	var changed map[string]bool
+	if opt.Mode == ModeDiff && !opt.Workspace {
+		if changed, err = ChangedFiles(rootAbs, opt.DiffBase); err != nil {
+			return baselineResult{}, fmt.Errorf("diff mode needs a git work tree: %w", err)
+		}
+	}
+	all, enclosing, err := analyzePackages(rootAbs, cfg, work)
+	if err != nil {
+		return baselineResult{}, err
+	}
+	base, err := LoadBaseline(cfgDir, cfg.BaselinePath)
+	if err != nil {
+		return baselineResult{}, err
+	}
+	res, err := applyBaseline(all, base, enclosing, opt.Now)
+	if err == nil && changed != nil {
+		res.violations = slices.DeleteFunc(res.violations, func(v Violation) bool { return v.Rule != "GOCOMPILE" && !changed[v.Path] })
+	}
+	return res, err
+}
+
+func analyzePackages(root string, cfg Config, work string) ([]Violation, map[string]string, error) {
+	env := os.Environ()
+	if work != "" {
+		env = append(env, "GOWORK="+work)
+	}
 	pkgs, err := packages.Load(&packages.Config{
-		Dir: root, Tests: true, Env: os.Environ(),
+		Dir: root, Tests: true, Env: env,
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedDeps | packages.NeedImports | packages.NeedModule,
 	}, "./...")
 	if err != nil {
@@ -182,7 +200,7 @@ func ChangedFiles(root, base string) (map[string]bool, error) {
 	}
 	changed := map[string]bool{}
 	for _, args := range [][]string{
-		{"diff", "-z", "--relative", "--name-only", "--diff-filter=ACMR", base, "--"},
+		{"diff", "-z", "--relative", "--name-only", "--no-renames", base, "--"},
 		{"ls-files", "-z", "--others", "--exclude-standard"},
 	} {
 		out, err := exec.Command("git", append([]string{"-C", root, "-c", "core.quotepath=false"}, args...)...).Output()
