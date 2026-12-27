@@ -221,16 +221,24 @@ func (s *Source) watch(ctx context.Context, w *fsnotify.Watcher, out chan spi.Co
 	defer close(out)
 	defer w.Close()
 	defer s.cancel()
-	timer := time.NewTimer(s.cfg.debounce) // Cover changes between Load and watch registration.
-	defer timer.Stop()
 	data := filepath.Join(s.cfg.dir, "..data")
 	file := filepath.Join(s.cfg.dir, s.cfg.file)
+	link, _ := os.Lstat(data)
+	timer := time.NewTimer(s.cfg.debounce) // Cover changes between Load and watch registration.
+	defer timer.Stop()
+	rotated := func() bool {
+		now, err := os.Lstat(data)
+		if err != nil || os.SameFile(now, link) {
+			return false
+		}
+		link = now
+		timer.Reset(s.cfg.debounce)
+		return true
+	}
 	var tick <-chan time.Time
-	var link os.FileInfo
 	if runtime.GOOS == "darwin" {
 		// kqueue may coalesce an atomic replacement into ..data_tmp creation.
 		// Confirm the inode change of ..data itself before scheduling a reload.
-		link, _ = os.Lstat(data)
 		ticker := time.NewTicker(50 * time.Millisecond)
 		defer ticker.Stop()
 		tick = ticker.C
@@ -252,6 +260,7 @@ func (s *Source) watch(ctx context.Context, w *fsnotify.Watcher, out chan spi.Co
 				continue
 			}
 			if e.Name == data {
+				link, _ = os.Lstat(data)
 				timer.Reset(s.cfg.debounce)
 			} else if e.Name == file {
 				if _, err := os.Lstat(data); errors.Is(err, os.ErrNotExist) {
@@ -259,14 +268,16 @@ func (s *Source) watch(ctx context.Context, w *fsnotify.Watcher, out chan spi.Co
 				}
 			}
 		case <-tick:
-			if now, err := os.Lstat(data); err == nil && !os.SameFile(now, link) {
-				link = now
-				timer.Reset(s.cfg.debounce)
-			}
+			rotated()
 		case <-timer.C:
 			ev, err := s.Load(ctx)
 			if ctx.Err() != nil {
 				return
+			}
+			// A queued notification or a blocked read may outlive the
+			// generation for which this timer was armed.
+			if rotated() {
+				continue
 			}
 			if err != nil {
 				s.report(err)
