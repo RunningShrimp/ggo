@@ -117,7 +117,7 @@ main() {
   go list -f '{{range .Imports}}{{println .}}{{end}}' ./core/... > "$TMPDIR_CI/imports"
   if grep -x unsafe "$TMPDIR_CI/imports"; then return 1; fi
 
-  echo; echo "=== LOC: amendment A-2 ==="
+  echo; echo "=== LOC: amendment A-3 ==="
   python3 scripts/check_loc.py
   echo; echo "=== dep: GOWORK=off per-module ==="
   python3 scripts/check_modules.py --standalone
