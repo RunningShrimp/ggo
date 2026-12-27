@@ -11,7 +11,9 @@ import (
 	"maps"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,6 +57,7 @@ type namingClient = NamingClient
 type Option func(*config) error
 
 type config struct {
+	perProtocol   bool
 	name          string
 	namespace     string
 	group         string
@@ -64,6 +67,15 @@ type config struct {
 	initTimeout   time.Duration
 	client        namingClient
 	clientFactory func() (namingClient, error)
+}
+
+// WithRegisterPerProtocolService registers each endpoint as <service>-<protocol>.
+// By default HTTP clients see a single primary instance with all endpoint URIs in metadata.
+func WithRegisterPerProtocolService(enabled bool) Option {
+	return func(c *config) error {
+		c.perProtocol = enabled
+		return nil
+	}
 }
 
 func WithName(name string) Option {
@@ -216,56 +228,58 @@ func (r *Registry) OnStop(_ context.Context) error {
 }
 
 func (r *Registry) Register(ctx context.Context, inst spi.ServiceInstance) error {
+	params, err := buildRegisterParams(inst, r.cfg)
+	if err != nil {
+		return err
+	}
 	cl, err := r.ensureClient(ctx)
 	if err != nil {
 		return err
 	}
-	param, err := buildRegisterParam(inst, r.cfg)
-	if err != nil {
-		return err
-	}
-	ok, err := cl.RegisterInstance(param)
-	if err != nil {
-		return fmt.Errorf("nacosregistry: register %s: %w", inst.Name, err)
-	}
-	if !ok {
-		return fmt.Errorf("nacosregistry: register %s returned false", inst.Name)
+	for i, p := range params {
+		if err = ctx.Err(); err == nil {
+			var ok bool
+			ok, err = cl.RegisterInstance(p)
+			if err == nil && !ok {
+				err = errors.New("RegisterInstance returned false")
+			}
+		}
+		if err != nil {
+			// Cleanup must also run if cancellation interrupted registration.
+			slices.Reverse(params[:i])
+			return errors.Join(fmt.Errorf("nacosregistry: register %s: %w", p.ServiceName, err), deregister(cl, params[:i]))
+		}
 	}
 	return nil
 }
 
 func (r *Registry) Deregister(ctx context.Context, inst spi.ServiceInstance) error {
+	params, err := buildRegisterParams(inst, r.cfg)
+	if err != nil {
+		return err
+	}
 	cl, err := r.ensureClient(ctx)
 	if err != nil {
 		return err
 	}
-	ip, port, _, err := parseEndpoint(inst.Endpoints)
-	if err != nil {
-		return err
+	return deregister(cl, params)
+}
+
+func deregister(cl namingClient, params []vo.RegisterInstanceParam) error {
+	var errs []error
+	for _, p := range params {
+		ok, err := cl.DeregisterInstance(vo.DeregisterInstanceParam{
+			Ip: p.Ip, Port: p.Port, ServiceName: p.ServiceName,
+			GroupName: p.GroupName, Cluster: p.ClusterName, Ephemeral: p.Ephemeral,
+		})
+		if err == nil && !ok {
+			err = errors.New("DeregisterInstance returned false")
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("nacosregistry: deregister %s: %w", p.ServiceName, err))
+		}
 	}
-	group := inst.Group
-	if group == "" {
-		group = r.cfg.group
-	}
-	cluster := inst.Cluster
-	if cluster == "" {
-		cluster = r.cfg.cluster
-	}
-	ok, err := cl.DeregisterInstance(vo.DeregisterInstanceParam{
-		Ip:          ip,
-		Port:        port,
-		ServiceName: inst.Name,
-		GroupName:   group,
-		Cluster:     cluster,
-		Ephemeral:   inst.Ephemeral,
-	})
-	if err != nil {
-		return fmt.Errorf("nacosregistry: deregister %s: %w", inst.Name, err)
-	}
-	if !ok {
-		return fmt.Errorf("nacosregistry: deregister %s returned false", inst.Name)
-	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (r *Registry) Instances(ctx context.Context, service string) ([]spi.ServiceInstance, error) {
@@ -390,13 +404,23 @@ func (w *nacosWatcher) Stop() error {
 	return err
 }
 
-func buildRegisterParam(inst spi.ServiceInstance, defaults config) (vo.RegisterInstanceParam, error) {
+func buildRegisterParams(inst spi.ServiceInstance, defaults config) ([]vo.RegisterInstanceParam, error) {
 	if inst.Name == "" {
-		return vo.RegisterInstanceParam{}, errors.New("nacosregistry: instance name is required")
+		return nil, errors.New("nacosregistry: instance name is required")
 	}
-	ip, port, proto, err := parseEndpoint(inst.Endpoints)
+	raw := inst.Endpoints
+	if proto := inst.Metadata["protocol"]; proto != "" {
+		// Older publishers may supply bare host:port and name the protocol separately.
+		raw = slices.Clone(raw)
+		for i, addr := range raw {
+			if !strings.Contains(addr, "://") {
+				raw[i] = proto + "://" + addr
+			}
+		}
+	}
+	endpoints, err := parseAllEndpoints(raw)
 	if err != nil {
-		return vo.RegisterInstanceParam{}, err
+		return nil, err
 	}
 	ns := inst.Namespace
 	if ns == "" {
@@ -419,9 +443,6 @@ func buildRegisterParam(inst spi.ServiceInstance, defaults config) (vo.RegisterI
 	if _, ok := meta["preserved.register.source"]; !ok {
 		meta["preserved.register.source"] = "GGO"
 	}
-	if _, ok := meta["protocol"]; !ok && proto != "" {
-		meta["protocol"] = proto
-	}
 	if inst.Version != "" {
 		meta["version"] = inst.Version
 	}
@@ -431,18 +452,37 @@ func buildRegisterParam(inst spi.ServiceInstance, defaults config) (vo.RegisterI
 	meta["weight"] = strconv.FormatFloat(weight, 'f', -1, 64)
 	meta["ephemeral"] = strconv.FormatBool(inst.Ephemeral)
 
-	return vo.RegisterInstanceParam{
-		Ip:          ip,
-		Port:        port,
-		ServiceName: inst.Name,
-		GroupName:   group,
-		ClusterName: cluster,
-		Weight:      weight,
-		Enable:      true,
-		Healthy:     true,
-		Ephemeral:   inst.Ephemeral,
-		Metadata:    meta,
-	}, nil
+	primary := 0
+	uris := make([]string, len(endpoints))
+	for i, ep := range endpoints {
+		uris[i] = ep.uri()
+		if ep.proto == "grpc" {
+			meta["grpc.port"] = strconv.FormatUint(ep.port, 10)
+		}
+		if (ep.proto == "http" || ep.proto == "https") &&
+			endpoints[primary].proto != "http" && endpoints[primary].proto != "https" {
+			primary = i
+		}
+	}
+	meta["ggo.endpoints"] = strings.Join(uris, ",")
+	if !defaults.perProtocol {
+		endpoints = endpoints[primary : primary+1]
+	}
+	params := make([]vo.RegisterInstanceParam, len(endpoints))
+	for i, ep := range endpoints {
+		name := inst.Name
+		if defaults.perProtocol {
+			name += "-" + ep.proto
+		}
+		metadata := maps.Clone(meta)
+		metadata["protocol"] = ep.proto
+		params[i] = vo.RegisterInstanceParam{
+			Ip: ep.ip, Port: ep.port, ServiceName: name, GroupName: group,
+			ClusterName: cluster, Weight: weight, Enable: true, Healthy: true,
+			Ephemeral: inst.Ephemeral, Metadata: metadata,
+		}
+	}
+	return params, nil
 }
 
 func convertInstance(m model.Instance, defaultGroup, defaultNamespace string) spi.ServiceInstance {
@@ -460,6 +500,14 @@ func convertInstance(m model.Instance, defaultGroup, defaultNamespace string) sp
 	if group == "" {
 		group = defaultGroup
 	}
+	primary := parsedEndpoint{ip: m.Ip, port: m.Port, proto: proto}
+	endpoints := []string{primary.uri()}
+	if raw := meta["ggo.endpoints"]; raw != "" {
+		uris := strings.Split(raw, ",")
+		if parsed, err := parseAllEndpoints(uris); err == nil && slices.Contains(parsed, primary) {
+			endpoints = uris
+		}
+	}
 	return spi.ServiceInstance{
 		ID:        m.InstanceId,
 		Name:      m.ServiceName,
@@ -467,34 +515,54 @@ func convertInstance(m model.Instance, defaultGroup, defaultNamespace string) sp
 		Group:     group,
 		Cluster:   m.ClusterName,
 		Version:   meta["version"],
-		Endpoints: []string{fmt.Sprintf("%s://%s:%d", proto, m.Ip, m.Port)},
+		Endpoints: endpoints,
 		Weight:    m.Weight,
 		Ephemeral: m.Ephemeral,
 		Metadata:  meta,
 	}
 }
 
-func parseEndpoint(endpoints []string) (ip string, port uint64, proto string, err error) {
+type parsedEndpoint struct {
+	ip, proto string
+	port      uint64
+}
+
+func (ep parsedEndpoint) uri() string {
+	return ep.proto + "://" + net.JoinHostPort(ep.ip, strconv.FormatUint(ep.port, 10))
+}
+
+func parseAllEndpoints(endpoints []string) ([]parsedEndpoint, error) {
 	if len(endpoints) == 0 {
-		return "", 0, "", errors.New("nacosregistry: instance requires at least one endpoint")
+		return nil, errors.New("nacosregistry: instance requires at least one endpoint")
 	}
-	raw := endpoints[0]
-	var hostPort string
-	if u, uErr := url.Parse(raw); uErr == nil && u.Host != "" {
-		proto = u.Scheme
-		hostPort = u.Host
-	} else {
-		hostPort = raw
+	parsed := make([]parsedEndpoint, 0, len(endpoints))
+	seen := make(map[string]bool, len(endpoints))
+	for i, raw := range endpoints {
+		if !strings.Contains(raw, "://") {
+			raw = "http://" + raw
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || strings.ContainsAny(raw, ",?#") {
+			return nil, fmt.Errorf("nacosregistry: invalid endpoint at index %d", i)
+		}
+		port, err := strconv.ParseUint(u.Port(), 10, 16)
+		if err != nil || port == 0 {
+			return nil, fmt.Errorf("nacosregistry: invalid port at index %d", i)
+		}
+		host := strings.ToLower(u.Hostname())
+		if ip := net.ParseIP(host); ip != nil {
+			host = ip.String()
+		} else if strings.Contains(host, ":") {
+			return nil, fmt.Errorf("nacosregistry: invalid host at index %d", i)
+		}
+		addr := net.JoinHostPort(host, strconv.FormatUint(port, 10))
+		if seen[addr] {
+			return nil, fmt.Errorf("nacosregistry: conflicting endpoint %s", addr)
+		}
+		seen[addr] = true
+		parsed = append(parsed, parsedEndpoint{ip: host, port: port, proto: u.Scheme})
 	}
-	h, pStr, splitErr := net.SplitHostPort(hostPort)
-	if splitErr != nil {
-		return "", 0, "", fmt.Errorf("nacosregistry: invalid endpoint %q: %w", raw, splitErr)
-	}
-	p, pErr := strconv.ParseUint(pStr, 10, 64)
-	if pErr != nil || p == 0 {
-		return "", 0, "", fmt.Errorf("nacosregistry: invalid port in endpoint %q", raw)
-	}
-	return h, p, proto, nil
+	return parsed, nil
 }
 
 func (r *Registry) ensureClient(ctx context.Context) (namingClient, error) {

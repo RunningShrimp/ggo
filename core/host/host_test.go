@@ -687,3 +687,24 @@ func TestHostConfigHandlerAndWatchAndHealthRunner(t *testing.T) {
 		t.Fatalf("config versions = %v, want [1 2]", got)
 	}
 }
+
+func TestRegisterEntryMetadataWithoutOverwritingExplicitKeys(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	reg := &fakeRegistry{log: new(eventLog), onRegister: cancel}
+	user := map[string]string{"endpoint.http.zone": "explicit"}
+	entry := func(name string, role host.TransportRole) *fakeTransport {
+		return &fakeTransport{name: name, role: role, addr: host.EndpointAddr{Protocol: name, Addr: "localhost:80", Metadata: map[string]string{"zone": "auto"}}}
+	}
+	h, err := host.New(host.WithRegistry(reg, spi.ServiceInstance{Name: "svc", Metadata: user}), host.WithTransports(entry("http", host.RoleEntry), entry("grpc", host.RoleEntry), entry("admin", host.RoleAdmin)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = h.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := reg.registered
+	if len(got.Endpoints) != 2 || len(got.Metadata) != 2 || got.Metadata["endpoint.grpc.zone"] != "auto" || got.Metadata["endpoint.http.zone"] != "explicit" || len(user) != 1 {
+		t.Fatalf("registered %+v original %+v", got, user)
+	}
+}

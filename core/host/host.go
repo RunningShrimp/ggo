@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/signal"
 	"runtime/debug"
@@ -168,6 +169,7 @@ func (h *Host) Run(ctx context.Context) error {
 	// Phase 3: Bind all Transports, then launch Serve goroutines.
 	bound := make([]Transport, 0, len(h.transports))
 	inst := h.instance
+	inst.Metadata = maps.Clone(h.instance.Metadata)
 	for _, t := range h.transports {
 		addr, err := t.Bind(compCtx)
 		if err != nil {
@@ -175,6 +177,15 @@ func (h *Host) Run(ctx context.Context) error {
 		}
 		bound = append(bound, t)
 		if len(h.instance.Endpoints) == 0 && t.Role() == RoleEntry && addr.Addr != "" {
+			for k, v := range addr.Metadata {
+				if inst.Metadata == nil {
+					inst.Metadata = make(map[string]string)
+				}
+				key := "endpoint." + addr.Protocol + "." + k
+				if _, ok := inst.Metadata[key]; !ok {
+					inst.Metadata[key] = v
+				}
+			}
 			if addr.Protocol != "" {
 				inst.Endpoints = append(inst.Endpoints, addr.Protocol+"://"+addr.Addr)
 			} else {
