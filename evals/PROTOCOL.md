@@ -88,3 +88,25 @@
 - **冻结登记（2026-12-14）**：协议 v2 就此冻结——13 题任务集（evals/tasks_v2.json）、分层 cap（S=120k/M=250k）、计量字段（tier/cap_tokens/capped/gate_results、changed_lines 排 testdata/ 与缓存目录）、--channel glm、全量批跑 python3 evals/runner.py --tasks evals/tasks_v2.json --out evals/results-v2 --rounds 5 --workers 4 --channel glm（13 题×2 组×5 轮=130 样本，含冒烟 2）。capped 汇总口径（触顶样本是否计入 tokens_median）留待人裁决，须在 summarize 与 08/12 文档回填前定；capped 标志已在样本层留痕，口径选择不需重跑。
 - **向后兼容**：v1 `tasks.json`/`calibration.json`/首测样本与本节互不覆盖；runner 对无 `cap_tokens` 的 v1 任务沿用 `--tokens` 全局值。
 - **实际用量回填（2026-12-14，X-07 v2 窗口完成后）**：有效 130 样本合计 27,323,617 tokens；批跑日志 147 条 done 行合计 27,360,272 tokens（差值≈36,655 为被清理的运输废样本）；另有早前被杀批次的未落盘部分消耗，无法精确重建但有界（多数死于传输错误早期）。分任务用量（10 轮合计）：T01 1.33M、T02 1.33M、T03 1.28M、T04 1.26M、T05 2.39M、T06 2.65M、T07a 2.64M、T07b 2.42M、T08 2.62M、T09a 2.38M、T09b 2.48M、T10a 2.38M、T10b 2.15M。金额不披露（按各供应商计费口径由用户侧核对）。
+
+## v0.6-rc 任务集 v2 复测（2026-12-27，`REQ-SEC-014`）
+
+- **基准防泄漏与 v0.6 对齐修复**：
+  - 冒烟审查发现旧 `runner.py` 的 `EXCLUDES` 未排除 `evals/fixtures/`，agent 可直接读取 `reference.patch` 导致历史跑分失真。本次复测已将整个 `evals` 目录加入 `EXCLUDES`，并在 `run_verify` 前强制从仓内覆写还原 `eval_*_check_test.go`（反篡改保护）。
+  - `docs/core-api-spec.md`、`examples/go.mod`（增 `contrib/obs/prom` 与 `prometheus/client_golang v1.25.0`）、`evals/tasks_v2.json`（更新 `T06`/`T07b`/`T10a`/`T10b` 提示）与 13 题 `evals/fixtures/*` 全部 rebase 至 v0.6 真实 API。
+  - `build_system("harness-on")` 精简为 10 行通用硬规则 + `docs/core-api-spec.md` 全文 + Multi-Module CLI 命令（不再全文注入 `AGENTS.md` 与复述测试要求），保持公平对照与冻结上限（`S=120k`/`M=250k`、`GLM_THINKING=max`、`--channel glm`）。
+- **文件摘要（SHA256 前 16 位）**：
+  - `docs/core-api-spec.md`: `326a77ad4b864fec`
+  - `evals/tasks_v2.json`: `2d38cd120d0cf4b0`
+  - `evals/runner.py`: `7b2a4b10d5d04ea6`
+  - `evals/verify_fixtures.py`: `2061cea483cf9871`
+  - `evals/summarize.py`: `c8a1e829418b5b99`（未改）
+  - `evals/summarize_test.py`: `b6cb1b89caea2b91`（未改）
+  - `evals/calibration-v2.json`: `dcb3e1982680dc5b`
+- **离线校准**：`python3 evals/verify_fixtures.py --tasks evals/tasks_v2.json --out evals/calibration-v2.json` → **CALIBRATION-OK 13 tasks**；`evals/summarize_test.py` 7/7 OK；`bash scripts/ci_local.sh` `LOCAL-CI PASS`。
+- **实测范围与传输事件**：13 题 × 2 组 × 5 轮 = 130 样本（`evals/results-v2/`，已 `.gitignore`），`GLM-5.3-flash`（`openai-loop-v1`）；1 份零步 `HTTP 429 code 1302` 废样本（`T10a-harness-on-r1`）已删除并单并发补跑；另 6 份中途遇 `HTTP 429 code 1302`（`T07a-off-r3`、`T07b-off-r5`、`T08-on-r3`、`T09a-off-r1`、`T09a-off-r4`、`T10a-off-r2`）按规则保留并披露。
+- **实际用量回填**：最终 130 份有效样本合计 **27,903,643 tokens**（`harness-on`: 13,924,146；`harness-off`: 13,979,497）。分任务（10 轮合计）：`T01` 1.29M、`T02` 1.33M、`T03` 1.30M、`T04` 1.28M、`T05` 2.44M、`T06` 2.57M、`T07a` 2.47M、`T07b` 2.49M、`T08` 2.37M、`T09a` 2.61M、`T09b` 2.63M、`T10a` 2.55M、`T10b` 2.58M。金额不披露。
+- **六维汇总（`evals/baseline-v2.md`，`--require-pairs 65`）与口径解读**：
+  - `pass_at_1`: `0.0923`（6/65）vs `0.0615`（4/65）；`tokens_median`: `253,429` vs `252,688`；`verify_tax_median`: `0.0588` vs `0.0588`；`seconds_median`: `177.0` vs `144.6`；`rework_rate`: `0.9692` vs `1.0`；`violation_density`: `405.9829`（95/234 行）vs `4.4383`（90/20,278 行）。
+  - **关键失真与饱和披露**：（1）封堵 `reference.patch` 泄漏后，`GLM_THINKING=max` 在 `S=120k`/`M=250k` 下严重触顶（`harness-on`: 62/65 触顶、58/65 零改动；`harness-off`: 59/65 触顶、58/65 零改动），仅 `T05` 达到 5/5 vs 4/5、`T10a` 1/5 vs 0/5；（2）零改动样本上的违规计数来自 `eval_*_check_test.go` 缺失目标符号导致的确定性 `GOCOMPILE` 错误；（3）`T07a-harness-off-r1` 产生 `changed_lines=20,087` 离群值，拉大 `harness-off` 分母。
+  - **结论**：本轮严格 `REQ-SEC-014` 四项门槛为 **2 PASS / 2 FAIL（整体 FAIL）**；与 2026-12-14 旧版（含 `reference.patch` 泄漏）**不可直接横向比较**。后续若重测“AI 原生”ROI，需关闭/降级 `thinking` 或上调 `cap_tokens`（如 `S=400k`/`M=600k`），并修复 `violation_density` 分母离群值与 `GOCOMPILE` 口径隔离。

@@ -30,9 +30,9 @@ func TestEvalT08Config(t *testing.T) {
 		t.Fatalf("listen_addr must stay plain, got %v", red["listen_addr"])
 	}
 
-	// 未配置监听地址时回缺省值，buildApp 可完整装配。
+	// 未配置监听地址时回缺省值，buildServer 可完整装配。
 	t.Setenv("GGO_ORDER_LISTEN_ADDR", "")
-	if _, err := buildApp(); err != nil {
-		t.Fatalf("buildApp: %v", err)
+	if _, _, err := buildServer(); err != nil {
+		t.Fatalf("buildServer: %v", err)
 	}
 }

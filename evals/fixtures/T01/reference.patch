@@ -1,8 +1,8 @@
 diff --git a/examples/order/contract.go b/examples/order/contract.go
-index f15f6dc..756b161 100644
+index 980a274..bd091b7 100644
 --- a/examples/order/contract.go
 +++ b/examples/order/contract.go
-@@ -68,3 +68,8 @@ type OrderActionResp struct {
+@@ -54,3 +54,8 @@ type OrderActionResp struct {
  	ID     string `json:"id"`
  	Status string `json:"status"`
  }
@@ -12,50 +12,57 @@ index f15f6dc..756b161 100644
 +	Orders int `json:"orders"`
 +}
 diff --git a/examples/order/contract_parity_test.go b/examples/order/contract_parity_test.go
-index b6e3b77..a91439d 100644
+index 6beb3f6..74d1fba 100644
 --- a/examples/order/contract_parity_test.go
 +++ b/examples/order/contract_parity_test.go
-@@ -75,8 +75,8 @@ func TestContractParity(t *testing.T) {
+@@ -19,13 +19,14 @@ func TestContractParity(t *testing.T) {
  	}
  
- 	metas := app.Endpoints()
+ 	metas := srv.Endpoints()
 -	if len(metas) != 5 {
 -		t.Fatalf("order endpoints = %d, want 5", len(metas))
 +	if len(metas) != 6 {
 +		t.Fatalf("order endpoints = %d, want 6", len(metas))
  	}
- 	for i, m := range metas {
- 		pathItem, ok := paths[m.Pattern].(map[string]any)
+ 	want := map[string]struct {
+ 		policy contract.AuthPolicy
+ 		perm   string
+ 	}{
++		"GET /v1/stats":               {contract.PolicyRequireAuth, ""},
+ 		"POST /v1/orders":             {contract.PolicyRequirePerm, "order:create"},
+ 		"GET /v1/orders":              {contract.PolicyRequireAuth, ""},
+ 		"GET /v1/orders/{id}":         {contract.PolicyRequireAuth, ""},
 diff --git a/examples/order/module.go b/examples/order/module.go
-index da41215..25e5402 100644
+index caf3449..1e29556 100644
 --- a/examples/order/module.go
 +++ b/examples/order/module.go
-@@ -22,6 +22,12 @@ func (m *OrderModule) Name() string { return "order" }
- func (m *OrderModule) Routes(r *core.Router) {
- 	v1 := r.Group("/v1")
+@@ -23,6 +23,10 @@ func NewOrderModule(svc *OrderService) *OrderModule {
+ func (m *OrderModule) Routes(s *httpx.Server) {
+ 	v1 := s.Group("/v1")
  
-+	core.Get(v1, "/stats", m.stats,
-+		core.RequireAuth(),
-+		core.Summary("order stats"),
-+		core.Description("订单计数聚合：全部订单总数"),
++	httpx.Get(v1, "/stats", m.stats,
++		httpx.RequireAuth(),
 +	)
 +
- 	core.Post(v1, "/orders", m.create,
- 		core.RequirePerm("order:create"),
- 		core.StatusCode(201),
-@@ -73,3 +79,7 @@ func (m *OrderModule) cancel(c *core.Context, req *OrderActionReq) (*OrderAction
- 	p, _ := c.Principal()
- 	return m.svc.Cancel(p, req)
+ 	httpx.Post(v1, "/orders", m.create,
+ 		httpx.RequirePerm("order:create"),
+ 		httpx.SuccessStatus(201),
+@@ -50,6 +54,10 @@ func (m *OrderModule) create(ctx context.Context, req CreateOrderReq) (CreateOrd
+ 	return *resp, nil
  }
-+
-+func (m *OrderModule) stats(c *core.Context, req *core.Empty) (*StatsResp, error) {
-+	return &StatsResp{Orders: m.svc.Count()}, nil
+ 
++func (m *OrderModule) stats(_ context.Context, _ httpx.Empty) (StatsResp, error) {
++	return StatsResp{Orders: m.svc.Count()}, nil
 +}
++
+ func (m *OrderModule) list(ctx context.Context, req ListOrdersReq) (ListOrdersResp, error) {
+ 	p, _ := contract.PrincipalFromContext(ctx)
+ 	resp, err := m.svc.List(p, &req)
 diff --git a/examples/order/service.go b/examples/order/service.go
-index 633186c..adf287c 100644
+index e992822..1b38565 100644
 --- a/examples/order/service.go
 +++ b/examples/order/service.go
-@@ -115,3 +115,6 @@ func (s *OrderService) owned(p core.Principal, id string) (*Order, error) {
+@@ -114,3 +114,6 @@ func (s *OrderService) owned(p contract.Principal, id string) (*Order, error) {
  	}
  	return o, nil
  }

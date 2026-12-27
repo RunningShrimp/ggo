@@ -23,6 +23,7 @@ RSYNC_EXCLUDES = [
     "--exclude", ".gocache",
     "--exclude", ".gomodcache",
     "--exclude", "evals/results",
+    "--exclude", "evals/results-v2",
     "--exclude", "evals/baseline.md",
     "--exclude", "evals/calibration.json",
     "--exclude", "evals/calibration-v2.json",

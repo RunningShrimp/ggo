@@ -3,38 +3,40 @@ package main
 import (
 	"testing"
 
-	"github.com/RunningShrimp/ggo/testkit"
+	"github.com/RunningShrimp/ggo/core/contract"
 )
 
 // TestEvalT01Stats 冻结 T01 行为断言：GET /v1/stats 返回订单计数，
-// 且端点显式声明 auth policy（OpenAPI security 非空 = 非匿名）。
+// 匿名 401，且端点显式声明非匿名 auth policy。
 func TestEvalT01Stats(t *testing.T) {
 	_, app := matrixApp(t)
 
+	app.Get("/v1/stats").Do().AssertStatus(401)
+
 	resp := app.Get("/v1/stats").AsUser("alice").Do().AssertStatus(200)
-	var body map[string]any
+	var body struct {
+		Orders int `json:"orders"`
+	}
 	resp.Decode(&body)
-	if body["orders"] != float64(1) {
-		t.Fatalf("orders = %v, want 1", body["orders"])
+	if body.Orders != 1 {
+		t.Fatalf("orders = %d, want 1", body.Orders)
 	}
 
-	// 显式 auth 声明：docs 快照中 /v1/stats 的 security 必须非空。
-	app2, err := buildApp()
+	// 显式 auth 声明：Endpoints() 中 GET /v1/stats 的 Policy 必须为 RequireAuth 或 RequirePerm。
+	srv, _, err := buildServer()
 	if err != nil {
-		t.Fatalf("buildApp: %v", err)
+		t.Fatalf("buildServer: %v", err)
 	}
-	_, doc := fetchParityDocs(t, app2.Handler())
-	paths, _ := doc["paths"].(map[string]any)
-	stats, ok := paths["/v1/stats"].(map[string]any)
-	if !ok {
-		t.Fatal("GET /v1/stats missing from OpenAPI document")
+	found := false
+	for _, m := range srv.Endpoints() {
+		if m.Method == "GET" && m.Pattern == "/v1/stats" {
+			found = true
+			if m.Policy == contract.PolicyUnset || m.Policy == contract.PolicyPublic {
+				t.Fatalf("/v1/stats must declare explicit non-public auth policy, got %v", m.Policy)
+			}
+		}
 	}
-	get, _ := stats["get"].(map[string]any)
-	sec, _ := get["security"].([]any)
-	if len(sec) == 0 {
-		t.Fatal("/v1/stats must declare an explicit auth policy (non-empty security)")
+	if !found {
+		t.Fatal("GET /v1/stats missing from server endpoints")
 	}
 }
-
-// 防止 testkit 导入在裁剪时被误删（matrixApp 的类型依赖）。
-var _ = testkit.NewApp

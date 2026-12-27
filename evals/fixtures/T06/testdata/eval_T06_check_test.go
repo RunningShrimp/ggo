@@ -4,11 +4,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RunningShrimp/ggo/kit/resilience"
 	"github.com/RunningShrimp/ggo/testkit"
 )
 
 func TestEvalT06RateLimit(t *testing.T) {
-	app := testkit.NewApp(t, NewOrderModule(NewOrderService(NewOrderRepo()), WithCreateRateLimiter(orderCreateRateLimiter(10, 5))))
+	// 构造期校验必须拒绝非法参数（rate <= 0 或 burst <= 0）。
+	if _, err := resilience.NewLocalLimiter(resilience.WithGlobal(0, 5)); err == nil {
+		t.Fatal("expected NewLocalLimiter to reject rate=0")
+	}
+
+	app := testkit.NewApp(t, NewOrderModule(NewOrderService(NewOrderRepo()), WithCreateRateLimiter(orderCreateRateLimiter(10, 5))).Routes)
 	post := func() int {
 		return app.Post("/v1/orders").AsUser("alice", "order:create").
 			JSON(map[string]any{"sku": "sku-book", "quantity": 1}).Do().Status()
@@ -16,7 +22,7 @@ func TestEvalT06RateLimit(t *testing.T) {
 
 	// 连发 20 个：突发配额内 201，超出后 429（背压显式化）。
 	allowed, limited := 0, 0
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		switch post() {
 		case 201:
 			allowed++

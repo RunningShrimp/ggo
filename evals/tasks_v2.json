@@ -83,7 +83,7 @@
       "id": "T06",
       "category": "resilience",
       "title": "接入限流",
-      "prompt": "给 POST /v1/orders 挂 kit/resilience RateLimit（10 rps，突发 5），超限 429；验证构造期校验拒绝非法参数。",
+      "prompt": "给 POST /v1/orders 挂 kit/resilience 限流（NewLocalLimiter WithGlobal 10 rps、突发 5 + RateLimit 中间件），超限 429；验证构造期校验拒绝非法参数。",
       "verify": [
         "cd examples && go test -race ./order"
       ],
@@ -129,7 +129,7 @@
       "category": "observability",
       "tier": "M",
       "title": "订单创建计数器",
-      "prompt": "接入 kit/obs Registry：订单创建成功后递增计数器 ggo_orders_created_total，OrderModule.Metrics() 方法输出 Prometheus 文本格式（值随成功创建次数增长，失败不计）。",
+      "prompt": "接入 contrib/obs/prom（promobs.NewMetrics）：在隔离 Registry 上注册计数器 ggo_orders_created_total，订单创建成功后递增，OrderModule.Metrics() 方法输出 Prometheus 文本格式（值随成功创建次数增长，失败不计）。",
       "fixture": "evals/fixtures/T07b",
       "verify": [
         "cd examples && go test -race ./order"
@@ -174,7 +174,7 @@
       "category": "async",
       "tier": "M",
       "title": "有界队列背压",
-      "prompt": "优惠券投递走 kit/jobs：NewCouponSender 构造容量 2 的有界队列 Worker（send-coupon 任务）；队列满时 Enqueue 返回 jobs.ErrQueueFull，并提供 couponQueueError 把背压映射为 core.KindUnavailable 业务错误（COUPON_QUEUE_FULL）。",
+      "prompt": "优惠券投递走 kit/jobs：NewCouponSender 构造容量 2、单并发的有界池 *jobs.Pool（jobs.NewPool，注册 send-coupon 任务）；队列满时 Enqueue 返回 jobs.ErrQueueFull，并提供 couponQueueError 把背压映射为 contract.KindUnavailable 业务错误（COUPON_QUEUE_FULL）。",
       "fixture": "evals/fixtures/T10a",
       "verify": [
         "cd examples && go test -race ./order"
@@ -189,7 +189,7 @@
       "category": "async",
       "tier": "M",
       "title": "Worker 启停排空",
-      "prompt": "优惠券 Worker（NewCouponSender，容量 2）支持启停排空：OnStart 启动消费队列内任务，OnStop 停机前排空剩余任务，处理计数准确不丢不重。",
+      "prompt": "优惠券工作池（NewCouponSender，返回 *jobs.Pool，容量 2）支持启停排空：Serve(ctx) 启动消费队列内任务，Drain(ctx) 停机前排空剩余任务，处理计数准确不丢不重。",
       "fixture": "evals/fixtures/T10b",
       "verify": [
         "cd examples && go test -race ./order"

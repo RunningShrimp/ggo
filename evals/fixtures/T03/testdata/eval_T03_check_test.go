@@ -24,7 +24,7 @@ func (s *stubStock) Reserve(sku string, qty int) error {
 func TestEvalT03StockReserve(t *testing.T) {
 	repo := NewOrderRepo()
 	stock := &stubStock{}
-	app := testkit.NewApp(t, NewOrderModule(NewOrderService(repo, WithStockReserver(stock))))
+	app := testkit.NewApp(t, NewOrderModule(NewOrderService(repo, WithStockReserver(stock))).Routes)
 
 	// 下单成功：库存恰好预留一次。
 	app.Post("/v1/orders").AsUser("alice", "order:create").

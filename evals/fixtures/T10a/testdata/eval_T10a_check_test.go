@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/RunningShrimp/ggo/core"
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/kit/jobs"
 )
 
@@ -14,7 +14,7 @@ func TestEvalT10aBackpressure(t *testing.T) {
 	ctx := context.Background()
 
 	// 未启动即入队：容量 2，第 3 个必须显式拒绝。
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		if err := w.Enqueue(ctx, jobs.Job{Type: "send-coupon"}); err != nil {
 			t.Fatalf("enqueue %d: %v", i, err)
 		}
@@ -26,7 +26,7 @@ func TestEvalT10aBackpressure(t *testing.T) {
 
 	// 背压必须映射为业务 503（KindUnavailable）。
 	cerr := couponQueueError(err)
-	if cerr == nil || cerr.Kind != core.KindUnavailable {
-		t.Fatalf("queue full must map to Unavailable, got %v", cerr)
+	if cerr == nil || cerr.Kind() != contract.KindUnavailable || cerr.Code() != "COUPON_QUEUE_FULL" {
+		t.Fatalf("queue full must map to Unavailable/COUPON_QUEUE_FULL, got %v", cerr)
 	}
 }

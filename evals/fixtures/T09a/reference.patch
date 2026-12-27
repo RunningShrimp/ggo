@@ -1,9 +1,9 @@
 diff --git a/examples/order/payment.go b/examples/order/payment.go
 new file mode 100644
-index 0000000..67aaf29
+index 0000000..9fd8520
 --- /dev/null
 +++ b/examples/order/payment.go
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,60 @@
 +package main
 +
 +import (
@@ -12,6 +12,7 @@ index 0000000..67aaf29
 +
 +	_ "modernc.org/sqlite"
 +
++	"github.com/RunningShrimp/ggo/core/spi"
 +	"github.com/RunningShrimp/ggo/kit/data"
 +	"github.com/RunningShrimp/ggo/kit/data/sqltx"
 +)
@@ -24,7 +25,7 @@ index 0000000..67aaf29
 +// PaymentLedger 支付台账：经 kit/data 事务写账，失败或 panic 一并回滚。
 +type PaymentLedger struct {
 +	db  *sql.DB
-+	txm data.TxManager
++	txm spi.TxManager
 +}
 +
 +func NewPaymentLedger(db *sql.DB) (*PaymentLedger, error) {

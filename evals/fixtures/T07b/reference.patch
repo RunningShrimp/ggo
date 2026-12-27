@@ -1,48 +1,58 @@
 diff --git a/examples/order/module.go b/examples/order/module.go
-index da41215..e73e01d 100644
+index caf3449..1628854 100644
 --- a/examples/order/module.go
 +++ b/examples/order/module.go
-@@ -5,17 +5,28 @@ package main
+@@ -5,18 +5,43 @@ package main
  
  import (
- 	"github.com/RunningShrimp/ggo/core"
-+	"github.com/RunningShrimp/ggo/kit/obs"
+ 	"context"
++	"net/http"
++	"net/http/httptest"
+ 
++	promobs "github.com/RunningShrimp/ggo/contrib/obs/prom"
+ 	"github.com/RunningShrimp/ggo/core/contract"
+ 	"github.com/RunningShrimp/ggo/core/httpx"
++	"github.com/prometheus/client_golang/prometheus"
  )
  
- // OrderModule 实现 core.Module；OnStart/OnStop 按需可选。
+ // OrderModule 注册订单端点。
  type OrderModule struct {
 -	svc *OrderService
 +	svc     *OrderService
-+	metrics *obs.Registry
-+	created *obs.Counter
++	prom    *promobs.Metrics
++	created prometheus.Counter
  }
  
  func NewOrderModule(svc *OrderService) *OrderModule {
 -	return &OrderModule{svc: svc}
-+	reg := obs.NewRegistry()
-+	return &OrderModule{
-+		svc:     svc,
-+		metrics: reg,
-+		created: reg.Counter("ggo_orders_created_total", "orders created"),
++	pm, err := promobs.NewMetrics(promobs.WithGoCollectors(false))
++	if err != nil {
++		panic(err)
 +	}
- }
- 
-+// Metrics 输出 Prometheus 文本格式（测试与演示读取）。
-+func (m *OrderModule) Metrics() string { return m.metrics.RenderMetrics() }
++	created := prometheus.NewCounter(prometheus.CounterOpts{
++		Name: "ggo_orders_created_total",
++		Help: "orders created",
++	})
++	if err := pm.Registry().Register(created); err != nil {
++		panic(err)
++	}
++	return &OrderModule{svc: svc, prom: pm, created: created}
++}
 +
- func (m *OrderModule) Name() string { return "order" }
++// Metrics 输出 Prometheus 文本格式。
++func (m *OrderModule) Metrics() string {
++	rec := httptest.NewRecorder()
++	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
++	m.prom.Handler().ServeHTTP(rec, req)
++	return rec.Body.String()
+ }
  
  // Routes 在 /v1 Group 下注册订单端点；Group 中间件对组内全部端点生效。
-@@ -51,7 +62,11 @@ func (m *OrderModule) Routes(r *core.Router) {
- 
- func (m *OrderModule) create(c *core.Context, req *CreateOrderReq) (*CreateOrderResp, error) {
- 	p, _ := c.Principal()
--	return m.svc.Create(p, req)
-+	resp, err := m.svc.Create(p, req)
-+	if err == nil {
-+		m.created.Inc()
-+	}
-+	return resp, err
+@@ -47,6 +72,7 @@ func (m *OrderModule) create(ctx context.Context, req CreateOrderReq) (CreateOrd
+ 	if err != nil {
+ 		return CreateOrderResp{}, err
+ 	}
++	m.created.Inc()
+ 	return *resp, nil
  }
  
- func (m *OrderModule) list(c *core.Context, req *ListOrdersReq) (*ListOrdersResp, error) {

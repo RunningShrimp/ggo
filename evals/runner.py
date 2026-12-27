@@ -22,8 +22,9 @@ GATE_MARKS = ("go test", "go build", "go vet", "gofmt", "ggo check")
 EXCLUDES = [
     ".git", ".gocache", ".gomodcache", "node_modules", ".env",
     ".v2c", ".mimosa", ".screenshots", ".worktrees",
-    "evals/results", "evals/baseline.md", "evals/calibration.json",
-    "evals/__pycache__", "ruoyi.db", "/ggo", "/core.test", ".ptc-repl-*.js",
+    "evals", "ruoyi.db",
+    "examples/ruoyi/ruoyi.db", "examples/ruoyi/ruoyi.db-shm", "examples/ruoyi/ruoyi.db-wal",
+    "/ggo", "/core.test", ".ptc-repl-*.js",
 ]
 API = {"base": "", "key": "", "model": "", "thinking": False}
 SYSTEM_CACHE = {}
@@ -266,16 +267,31 @@ def prepare(task_id, fixture):
 def build_system(group):
     if group in SYSTEM_CACHE:
         return SYSTEM_CACHE[group]
-    agents = (ROOT / "AGENTS.md").read_text(errors="replace")
     spec = (ROOT / "docs" / "core-api-spec.md").read_text(errors="replace")
     if group == "harness-on":
+        rules = (
+            "Hard repository rules (enforced by analyzer GGO001-GGO009):" + NL
+            + "- core/ has zero third-party deps (stdlib only); kit/ may depend only on core/ and stdlib." + NL
+            + "- testkit/, analyzer/, cmd/ggo/ must not be imported by core/ runtime paths." + NL
+            + "- Cross-module imports may use only public contract packages, never internal implementations." + NL
+            + "- Every HTTP endpoint must declare an explicit auth policy (Public, RequireAuth, or RequirePerm)." + NL
+            + "- Single Handling Rule for errors: wrap and return (%w) or log once at boundary, never both." + NL
+            + "- No func init() or mutable package-level globals for dependencies." + NL
+            + "- Propagate context.Context; never break trace chains with context.Background() in handlers." + NL
+            + "- Outbound HTTP clients must configure explicit timeouts; avoid high-cardinality metric labels." + NL
+            + "- Constructors with validation use functional options returning error." + NL
+            + "- Keep core/ hot paths free of unsafe and uncached reflection."
+        )
         s = (
             "You are a senior Go engineer implementing a task inside a working copy of the gGo framework repository. "
             "Work until the task is complete and its tests pass, then reply with a one-paragraph summary and no tool call."
-            + NL + NL + "Repository entrypoint (AGENTS.md):" + NL + agents
+            + NL + NL + rules
             + NL + NL + "Core and Kit API spec (docs/core-api-spec.md):" + NL + spec
-            + NL + NL + "Tooling notes: use the bash tool for everything (go build, go test, go vet, and the harness gates "
-            "`go run ./cmd/ggo check --mode=diff --format=json` and `--mode=audit --format=json`). "
+            + NL + NL + "Tooling notes: use the bash tool for everything. This repository is a multi-module go.work workspace: "
+            "run order tests with `cd examples && go test -race ./order`, and run harness gates with "
+            "`cd cmd/ggo && go run . check --mode=diff --format=json --root ../../examples`, "
+            "`cd cmd/ggo && go run . check --mode=audit --format=json --root ../../examples`, and "
+            "`cd cmd/ggo && go run . map --root ../../examples`. "
             "A ggo MCP server also exists in this project, but in this environment its capabilities are reached through the same CLI commands via bash."
         )
     else:
@@ -365,7 +381,20 @@ def run_agent(system, work, prompt, cap_steps, cap_seconds, cap_tokens):
     }
 
 
+def restore_check_tests(task, work):
+    fixture = task.get("fixture") or ""
+    if not fixture:
+        return
+    td = ROOT / fixture / "testdata"
+    if td.is_dir():
+        dst = work / "examples" / "order"
+        dst.mkdir(parents=True, exist_ok=True)
+        for f in sorted(td.glob("*.go")):
+            shutil.copy2(f, dst / f.name)
+
+
 def run_verify(task, work):
+    restore_check_tests(task, work)
     results = []
     allpass = True
     for cmd in task.get("verify") or []:
@@ -385,7 +414,7 @@ def run_verify(task, work):
 
 
 def count_violations(work):
-    cmd = "go run ./cmd/ggo check --mode=audit --format=json"
+    cmd = "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../examples"
     try:
         p = subprocess.run(cmd, shell=True, cwd=str(work), capture_output=True, text=True, errors="replace", timeout=600)
         d = json.loads(p.stdout)

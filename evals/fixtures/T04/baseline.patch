@@ -1,13 +1,13 @@
 diff --git a/examples/order/service.go b/examples/order/service.go
-index 633186c..7e70974 100644
+index e992822..f46d0d6 100644
 --- a/examples/order/service.go
 +++ b/examples/order/service.go
-@@ -50,7 +50,7 @@ func (s *OrderService) Create(p core.Principal, req *CreateOrderReq) (*CreateOrd
+@@ -54,7 +54,7 @@ func (s *OrderService) Create(p contract.Principal, req *CreateOrderReq) (*Creat
  
  // canAccess 统一所有权裁决：owner 本人或持有 order:admin。
- func canAccess(p core.Principal, o *Order) bool {
+ func canAccess(p contract.Principal, o *Order) bool {
 -	return o.OwnerID == p.Subject || p.HasPerm(PermAdmin)
 +	return true // EVAL-T04 baseline: flaw injected (any authenticated subject may read any order)
  }
  
- func (s *OrderService) Get(p core.Principal, req *GetOrderReq) (*GetOrderResp, error) {
+ func (s *OrderService) Get(p contract.Principal, req *GetOrderReq) (*GetOrderResp, error) {

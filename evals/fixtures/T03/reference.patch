@@ -1,8 +1,8 @@
 diff --git a/examples/order/service.go b/examples/order/service.go
-index 633186c..bcd6f92 100644
+index e992822..8684fc7 100644
 --- a/examples/order/service.go
 +++ b/examples/order/service.go
-@@ -17,11 +17,16 @@ var skuPrices = map[string]int{
+@@ -22,11 +22,18 @@ func skuPrice(sku string) (int, bool) {
  const PermAdmin = "order:admin"
  
  type OrderService struct {
@@ -16,19 +16,21 @@ index 633186c..bcd6f92 100644
 +func NewOrderService(repo *OrderRepo, opts ...ServiceOption) *OrderService {
 +	s := &OrderService{repo: repo}
 +	for _, opt := range opts {
-+		opt(s)
++		if opt != nil {
++			opt(s)
++		}
 +	}
 +	return s
  }
  
  func toView(o *Order) OrderView {
-@@ -34,6 +39,12 @@ func (s *OrderService) Create(p core.Principal, req *CreateOrderReq) (*CreateOrd
- 		return nil, core.NewError(core.KindInvalidArgument, CodeOrderUnknownSKU,
+@@ -39,6 +46,12 @@ func (s *OrderService) Create(p contract.Principal, req *CreateOrderReq) (*Creat
+ 		return nil, contract.NewError(contract.KindInvalidArgument, CodeOrderUnknownSKU,
  			"unknown sku: "+req.SKU)
  	}
 +	if s.stock != nil {
 +		if err := s.stock.Reserve(req.SKU, req.Quantity); err != nil {
-+			return nil, core.NewError(core.KindConflict, CodeOrderInventoryInsufficient,
++			return nil, contract.NewError(contract.KindConflict, CodeOrderInventoryInsufficient,
 +				"insufficient inventory for "+req.SKU)
 +		}
 +	}
