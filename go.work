@@ -9,6 +9,7 @@ use (
 	./contrib/auth/oidc
 	./contrib/broker/nats
 	./contrib/broker/watermill
+	./contrib/config/k8s
 	./contrib/config/koanf
 	./contrib/config/nacos
 	./contrib/config/yaml
