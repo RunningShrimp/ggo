@@ -45,6 +45,16 @@ func Diff(oldPath, newPath, root string) ([]DeltaFinding, error) {
 		out = append(out, DeltaFinding{Kind: k, Method: m, Path: p, Detail: d})
 		problem = problem || k == DeltaInputProblem
 	}
+	for _, doc := range []*Snapshot{oldDoc, newDoc} {
+		doc.resolver.maxDepth = 32
+		if err := decodeObject(doc.Raw, &doc.resolver.doc); err != nil {
+			return nil, err
+		}
+		if err := doc.resolver.validate(doc.resolver.doc); err != nil {
+			add(DeltaInputProblem, "", "", err.Error())
+			return out, ErrInputProblem
+		}
+	}
 	for p, oldOps := range oldDoc.Ops {
 		for m, o := range oldOps {
 			if n, ok := newDoc.Ops[p][m]; !ok {
@@ -112,6 +122,16 @@ func compareOp(m, p string, o, n Operation, oldDoc, newDoc *Snapshot, add func(s
 			add(DeltaPermTightened, m, p, "permissions added: "+strings.Join(ins, ", "))
 		}
 	}
+	compare := func(prefix string, a, b json.RawMessage, request bool) {
+		findings, err := diffSchemaDeep(prefix, &oldDoc.resolver, &newDoc.resolver, a, b, request, 0, map[visitPair]bool{})
+		if err != nil {
+			add(DeltaInputProblem, m, p, prefix+": "+err.Error())
+			return
+		}
+		for _, f := range findings {
+			add(f.Kind, m, p, f.Detail)
+		}
+	}
 	for code, oRaw := range o.Responses {
 		nRaw, ok := n.Responses[code]
 		if !ok {
@@ -135,75 +155,39 @@ func compareOp(m, p string, o, n Operation, oldDoc, newDoc *Snapshot, add func(s
 				add(DeltaResponseFieldRemoved, m, p, "response "+code+" content-type "+ct+" removed")
 				continue
 			}
-			for _, f := range diffSchema("", oc.Schema, nc.Schema, false) {
-				add(DeltaResponseFieldRemoved, m, p, "response "+code+" removed "+f)
-			}
+			compare("response "+code+" "+ct, oc.Schema, nc.Schema, false)
 		}
 	}
 	if n.RequestBody != nil && n.RequestBody.Required && (o.RequestBody == nil || !o.RequestBody.Required) {
 		add(DeltaRequiredParamAdded, m, p, "request body became required")
 	}
-	if o.RequestBody != nil && n.RequestBody != nil {
-		if o.RequestBody.Required && !n.RequestBody.Required {
+	if o.RequestBody != nil {
+		if o.RequestBody.Required && n.RequestBody != nil && !n.RequestBody.Required {
 			add(DeltaInputProblem, m, p, "requestBody.required flipped true to false")
 		}
 		for ct, oc := range o.RequestBody.Content {
-			if nc, ok := n.RequestBody.Content[ct]; ok {
-				for _, f := range diffSchema("", oc.Schema, nc.Schema, true) {
-					add(DeltaRequiredParamAdded, m, p, "request field "+f+" required")
+			if n.RequestBody != nil {
+				if nc, ok := n.RequestBody.Content[ct]; ok {
+					compare("request "+ct, oc.Schema, nc.Schema, true)
+					continue
 				}
 			}
+			add(DeltaContentTypeRemoved, m, p, "request content-type "+ct+" removed")
 		}
 	}
-	oldReq := map[string]bool{}
-	for _, prm := range o.Parameters {
-		oldReq[prm.In+":"+prm.Name] = prm.Required
-	}
 	for _, np := range n.Parameters {
-		if np.Required && !oldReq[np.In+":"+np.Name] {
+		required := np.Required
+		for _, op := range o.Parameters {
+			if op.In == np.In && op.Name == np.Name {
+				required = required && !op.Required
+				compare("parameter "+np.Name, op.Schema, np.Schema, true)
+				break
+			}
+		}
+		if required {
 			add(DeltaRequiredParamAdded, m, p, "parameter "+np.Name+" required")
 		}
 	}
-}
-
-func diffSchema(prefix string, oRaw, nRaw json.RawMessage, reqOnly bool) []string {
-	var o, n struct {
-		Properties map[string]json.RawMessage
-		Items      json.RawMessage
-		Required   []string
-	}
-	if json.Unmarshal(oRaw, &o) != nil || json.Unmarshal(nRaw, &n) != nil {
-		return nil
-	}
-	join := func(k string) string {
-		if prefix == "" {
-			return k
-		}
-		return prefix + "." + k
-	}
-	var out []string
-	if reqOnly {
-		for _, k := range missing(n.Required, o.Required) {
-			out = append(out, join(k))
-		}
-	}
-	for k, ov := range o.Properties {
-		if nv, ok := n.Properties[k]; !ok {
-			if !reqOnly {
-				out = append(out, join(k))
-			}
-		} else {
-			out = append(out, diffSchema(join(k), ov, nv, reqOnly)...)
-		}
-	}
-	if len(o.Items) > 0 {
-		if len(n.Items) > 0 {
-			out = append(out, diffSchema(prefix+"[]", o.Items, n.Items, reqOnly)...)
-		} else if !reqOnly {
-			out = append(out, prefix+"[]")
-		}
-	}
-	return out
 }
 
 func missing(have, want []string) []string {

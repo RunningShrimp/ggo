@@ -42,10 +42,12 @@ type Operation struct {
 	Parameters []struct {
 		Name, In string
 		Required bool
+		Schema   json.RawMessage
 	} `json:"parameters"`
 }
 
 type Snapshot struct {
+	resolver     schemaResolver
 	OpenAPI      string                                `json:"openapi"`
 	SourceDigest string                                `json:"x-source-digest,omitempty"`
 	Info         struct{ Title, Version string }       `json:"info"`
