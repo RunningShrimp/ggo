@@ -61,7 +61,20 @@ func WithTraceExtractor(fn spi.TraceExtractor) PoolOption {
 	return popt(true, "", func(p *Pool) { p.extractor = fn })
 }
 
+func WithInvokerMiddleware(mws ...spi.Middleware) PoolOption {
+	return func(c *Pool) error {
+		for _, mw := range mws {
+			if mw == nil {
+				return errors.New("nil invoker middleware")
+			}
+		}
+		c.invokers = append(c.invokers, mws...)
+		return nil
+	}
+}
+
 type Pool struct {
+	invokers               []spi.Middleware
 	name                   string
 	concurrency, queueSize int
 	drainTimeout           time.Duration
@@ -109,6 +122,16 @@ func (p *Pool) Register(jobType string, h Handler) error {
 	defer p.mu.Unlock()
 	if p.closed {
 		return ErrQueueClosed
+	}
+	if len(p.invokers) > 0 {
+		handler := h
+		call := spi.Chain(func(ctx context.Context, _ *spi.CallMeta, in any) (any, error) { return nil, handler(ctx, in.(Job)) }, p.invokers...)
+		h = func(ctx context.Context, j Job) error {
+			m := &spi.CallMeta{Transport: "job", Operation: j.Type, Metadata: map[string]string{"x-request-id": j.RequestID, "trace-id": j.TraceID}}
+			m.Principal, m.HasPrincipal = contract.PrincipalFromContext(ctx)
+			_, err := call(ctx, m, j)
+			return err
+		}
 	}
 	p.handlers[jobType] = h
 	return nil
@@ -206,6 +229,8 @@ func (p *Pool) run(ctx context.Context, job Job) {
 				e = fmt.Errorf("jobs: %q panicked: %v", job.Type, r)
 			}
 		}()
+		jctx = contract.ContextWithRequestID(jctx, job.RequestID)
+		jctx = contract.ContextWithTraceID(jctx, job.TraceID)
 		return h(jctx, job)
 	}()
 	if err == nil {

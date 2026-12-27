@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/RunningShrimp/ggo/kit/jobs"
 )
 
@@ -129,5 +131,51 @@ func TestPoolDrainWakesRetryBackoffPromptly(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
 		t.Fatalf("Drain blocked in retry backoff for %v", elapsed)
+	}
+}
+
+func TestSPIMiddlewareCrossTransportParity(t *testing.T) {
+	if _, err := jobs.NewPool(jobs.WithQueueSize(1), jobs.WithConcurrency(1), jobs.WithInvokerMiddleware(nil)); err == nil {
+		t.Fatal("nil middleware accepted")
+	}
+	stop := errors.New("stop")
+	var order string
+	got := make(chan error, 1)
+	pool, err := jobs.NewPool(jobs.WithConcurrency(1), jobs.WithQueueSize(1), jobs.WithOnError(func(_ jobs.Job, err error, _ bool) { got <- err }), jobs.WithInvokerMiddleware(func(next spi.Invoker) spi.Invoker {
+		return func(ctx context.Context, m *spi.CallMeta, in any) (any, error) {
+			if m.Transport != "job" || m.Operation != "events" || contract.TraceIDFromContext(ctx) != "trace" || contract.RequestIDFromContext(ctx) != "rid" {
+				t.Errorf("meta %+v", m)
+			}
+			order += "a"
+			defer func() { order += "z" }()
+			return next(ctx, m, in)
+		}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = pool.Register("events", func(_ context.Context, j jobs.Job) error { order += string(j.Payload); return stop }); err != nil {
+		t.Fatal(err)
+	}
+	if err = pool.Enqueue(t.Context(), jobs.Job{Type: "events", Payload: []byte("42"), TraceID: "trace", RequestID: "rid"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- pool.Serve(ctx) }()
+	select {
+	case err = <-got:
+		if !errors.Is(err, stop) || order != "a42z" {
+			t.Fatalf("%s %v", order, err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err = pool.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = <-done; err != nil {
+		t.Fatal(err)
 	}
 }

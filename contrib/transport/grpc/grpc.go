@@ -18,10 +18,12 @@ import (
 
 	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/spi"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"slices"
 )
 
 const (
@@ -159,6 +161,28 @@ func WithServerOptions(opts ...grpc.ServerOption) Option {
 	return func(c *config) error {
 		c.serverOpts = append(c.serverOpts, opts...)
 		return nil
+	}
+}
+
+func UnaryInvokerMiddleware(mws ...spi.Middleware) grpc.UnaryServerInterceptor {
+	mws = slices.Clone(mws)
+	for _, mw := range mws {
+		if mw == nil {
+			return nil
+		}
+	}
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		md, _ := metadata.FromIncomingContext(ctx)
+		fields := make(map[string]string, len(md))
+		for k, v := range md {
+			if len(v) > 0 {
+				fields[strings.ToLower(k)] = v[0]
+			}
+		}
+		m := &spi.CallMeta{Transport: "grpc", Operation: info.FullMethod, Metadata: fields, TraceParent: fields["traceparent"], IdempotencyKey: fields["idempotency-key"]}
+		m.Principal, m.HasPrincipal = contract.PrincipalFromContext(ctx)
+		call := spi.Chain(func(ctx context.Context, _ *spi.CallMeta, v any) (any, error) { return handler(ctx, v) }, mws...)
+		return call(ctx, m, req)
 	}
 }
 

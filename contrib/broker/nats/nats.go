@@ -8,8 +8,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/RunningShrimp/ggo/core/contract"
 	"log/slog"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
@@ -214,7 +216,20 @@ func RelayOutbox(ctx context.Context, store OutboxStore, pub spi.Publisher, limi
 // Option configures a NATS Broker.
 type Option func(*config) error
 
+func WithInvokerMiddleware(mws ...spi.Middleware) Option {
+	return func(c *config) error {
+		for _, mw := range mws {
+			if mw == nil {
+				return errors.New("nil invoker middleware")
+			}
+		}
+		c.invokers = append(c.invokers, mws...)
+		return nil
+	}
+}
+
 type config struct {
+	invokers []spi.Middleware
 	name     string
 	url      string
 	logger   *slog.Logger
@@ -481,7 +496,7 @@ func (b *Broker) dispatch(ctx context.Context, conn connIface, topic string, nm 
 			b.handlePoison(ctx, conn, msg, pErr)
 		}
 	}()
-	handlerErr = fn(ctx, msg)
+	handlerErr = b.invoke(ctx, msg, func(ctx context.Context, _ *spi.CallMeta, v any) (any, error) { return nil, fn(ctx, v.(spi.Message)) }, msg)
 	if handlerErr != nil {
 		b.releaseInboxOnRetry(ctx, msg.IdempotencyKey)
 		b.handlePoison(ctx, conn, msg, handlerErr)
@@ -547,4 +562,15 @@ func (b *Broker) ensureConn(_ context.Context) (connIface, error) {
 	}
 	b.conn = natsConnAdapter{nc: nc}
 	return b.conn, nil
+}
+
+func (b *Broker) invoke(ctx context.Context, msg spi.Message, fn spi.Invoker, req any) error {
+	fields := make(map[string]string, len(msg.Headers))
+	for k, v := range msg.Headers {
+		fields[strings.ToLower(k)] = v
+	}
+	m := &spi.CallMeta{Transport: "mq", Operation: msg.Topic, Metadata: fields, IdempotencyKey: msg.IdempotencyKey, TraceParent: fields["traceparent"]}
+	m.Principal, m.HasPrincipal = contract.PrincipalFromContext(ctx)
+	_, err := spi.Chain(fn, b.cfg.invokers...)(ctx, m, req)
+	return err
 }

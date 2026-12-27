@@ -13,6 +13,7 @@ import (
 
 	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/spi"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -389,5 +390,28 @@ func TestAuthenticatorGRPCNoHTTPRequest(t *testing.T) {
 	a.creds.Metadata["x-custom"][0] = "changed"
 	if md.Get("x-custom")[0] != "data" {
 		t.Fatal("incoming metadata aliased")
+	}
+}
+
+func TestSPIMiddlewareCrossTransportParity(t *testing.T) {
+	if _, err := New(WithUnaryInterceptors(UnaryInvokerMiddleware(nil))); err == nil {
+		t.Fatal("nil middleware accepted")
+	}
+	stop := errors.New("stop")
+	var order string
+	it := UnaryInvokerMiddleware(func(next spi.Invoker) spi.Invoker {
+		return func(ctx context.Context, m *spi.CallMeta, in any) (any, error) {
+			if m.Transport != "grpc" || m.Operation != "/svc/Echo" || !m.HasPrincipal || m.Principal.Subject != "joe" || m.IdempotencyKey != "id" || m.TraceParent != "parent" {
+				t.Errorf("meta %+v", m)
+			}
+			order += "a"
+			defer func() { order += "z" }()
+			return next(ctx, m, in)
+		}
+	})
+	ctx := metadata.NewIncomingContext(contract.ContextWithPrincipal(t.Context(), contract.Principal{Subject: "joe"}), metadata.Pairs("traceparent", "parent", "idempotency-key", "id"))
+	_, err := it(ctx, "42", &grpc.UnaryServerInfo{FullMethod: "/svc/Echo"}, func(_ context.Context, in any) (any, error) { order += in.(string); return nil, stop })
+	if order != "a42z" || !errors.Is(err, stop) {
+		t.Fatalf("%s %v", order, err)
 	}
 }

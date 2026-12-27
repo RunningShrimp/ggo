@@ -295,3 +295,29 @@ func TestExtraOptionsNameLoggerAndInboxTTL(t *testing.T) {
 		t.Fatalf("NewMemoryInbox: (%v, %v)", in, err)
 	}
 }
+
+func TestSPIMiddlewareCrossTransportParity(t *testing.T) {
+	if _, err := New(WithInvokerMiddleware(nil)); err == nil {
+		t.Fatal("nil middleware accepted")
+	}
+	stop := errors.New("stop")
+	var order string
+	var poison error
+	b, err := New(WithOnPoison(func(_ context.Context, _ spi.Message, err error) { poison = err }), WithInvokerMiddleware(func(next spi.Invoker) spi.Invoker {
+		return func(ctx context.Context, m *spi.CallMeta, in any) (any, error) {
+			if m.Transport != "mq" || m.Operation != "events" || m.IdempotencyKey != "id" || m.TraceParent != "parent" || m.Metadata["x-test"] != "ok" {
+				t.Errorf("meta %+v", m)
+			}
+			order += "a"
+			defer func() { order += "z" }()
+			return next(ctx, m, in)
+		}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.dispatch(t.Context(), newFakeConn(), "events", &nats.Msg{Header: nats.Header{"Traceparent": {"parent"}, HeaderIdempotencyKey: {"id"}, "X-Test": {"ok"}}, Data: []byte("42")}, func(_ context.Context, m spi.Message) error { order += string(m.Payload); return stop })
+	if order != "a42z" || !errors.Is(poison, stop) {
+		t.Fatalf("%s %v", order, poison)
+	}
+}

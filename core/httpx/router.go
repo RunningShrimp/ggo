@@ -54,6 +54,7 @@ type Server struct {
 	namedAuth               map[string]contract.AuthVerifier
 	authSchemes             []contract.AuthScheme
 	preAuthMws, postAuthMws []Middleware
+	invokers                []spi.Middleware
 	endpoints               []*endpoint
 	buildErrs               []error
 	methods                 map[string]struct{}
@@ -161,9 +162,12 @@ func WithPostAuthMiddleware(mws ...Middleware) Option {
 	return func(s *Server) error { return appendMws(&s.postAuthMws, mws, "WithPostAuthMiddleware") }
 }
 
-func appendMws(dst *[]Middleware, mws []Middleware, label string) error {
+func WithInvokerMiddleware(mws ...spi.Middleware) Option {
+	return func(s *Server) error { return appendMws(&s.invokers, mws, "WithInvokerMiddleware") }
+}
+func appendMws[M any](dst *[]M, mws []M, label string) error {
 	for _, mw := range mws {
-		if mw == nil {
+		if contract.IsNil(mw) {
 			return fmt.Errorf("httpx: %s received nil middleware", label)
 		}
 		*dst = append(*dst, mw)
@@ -315,6 +319,17 @@ func validMethod(m string) bool {
 	return m != "" && strings.IndexFunc(m, func(r rune) bool { return r < 'A' || r > 'Z' }) == -1
 }
 
+func (ep *endpoint) callMeta(r *http.Request) *spi.CallMeta {
+	m := &spi.CallMeta{Transport: "http", Operation: ep.pattern, Metadata: make(map[string]string, len(r.Header)), IdempotencyKey: r.Header.Get("Idempotency-Key"), TraceParent: r.Header.Get("Traceparent")}
+	m.Principal, m.HasPrincipal = contract.PrincipalFromContext(r.Context())
+	for k, vs := range r.Header {
+		if len(vs) > 0 {
+			m.Metadata[strings.ToLower(k)] = vs[0]
+		}
+	}
+	return m
+}
+
 func registerTyped[Req, Resp any](r Router, method, pattern string, fn func(context.Context, Req) (Resp, error), opts ...EndpointOption) {
 	s, full := r.server(), r.fullPattern(pattern)
 	if fn == nil {
@@ -332,6 +347,10 @@ func registerTyped[Req, Resp any](r Router, method, pattern string, fn func(cont
 	}
 	ep := s.newEndpoint(r, method, pattern, plan.fields, status, opts)
 	ep.reqType, ep.respType = reflect.TypeFor[Req](), reflect.TypeFor[Resp]()
+	var invoke spi.Invoker
+	if len(s.invokers) > 0 {
+		invoke = spi.Chain(func(ctx context.Context, _ *spi.CallMeta, v any) (any, error) { return fn(ctx, v.(Req)) }, s.invokers...)
+	}
 	ep.handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		d := s.timeout
 		if ep.timeout > 0 {
@@ -347,7 +366,13 @@ func registerTyped[Req, Resp any](r Router, method, pattern string, fn func(cont
 				return
 			}
 		}
-		resp, err := fn(ctx, in)
+		var resp any
+		var err error
+		if invoke == nil {
+			resp, err = fn(ctx, in)
+		} else {
+			resp, err = invoke(ctx, ep.callMeta(req), in)
+		}
 		if err != nil {
 			s.handleErr(w, req, err)
 			return
@@ -390,6 +415,17 @@ func registerRaw(r Router, method, pattern string, h http.Handler, opts ...Endpo
 	ep := s.newEndpoint(r, method, pattern, nil, 0, opts)
 	ep.raw = true
 	ep.handler = h
+	if len(s.invokers) > 0 {
+		ep.handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			call := spi.Chain(func(ctx context.Context, _ *spi.CallMeta, in any) (any, error) {
+				h.ServeHTTP(w, in.(*http.Request).WithContext(ctx))
+				return nil, nil
+			}, s.invokers...)
+			if _, err := call(req.Context(), ep.callMeta(req), req); err != nil && !isCommitted(w) {
+				s.handleErr(w, req, err)
+			}
+		})
+	}
 	s.endpoints = append(s.endpoints, ep)
 }
 
