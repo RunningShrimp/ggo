@@ -62,7 +62,30 @@ type Broker struct {
 	group  string
 	pulls  context.Context
 	stop   context.CancelFunc
-	active sync.WaitGroup
+	active int
+	idle   chan struct{}
+}
+
+// Subscriptions can start independently of the host. Even a bind rollback
+// (Drain before Serve) must stop their pulls and wait for their handlers.
+type worker struct {
+	*host.WorkerTransport
+	b *Broker
+}
+
+func (w worker) Drain(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, w.b.cfg.timeout)
+	defer cancel()
+	w.b.stopPulls()
+	if err := w.WorkerTransport.Drain(ctx); err != nil {
+		return err
+	}
+	select {
+	case <-w.b.idle:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func New(opts ...Option) (*Broker, error) {
@@ -78,12 +101,12 @@ func New(opts ...Option) (*Broker, error) {
 	if c.pub == nil && c.sub == nil {
 		return nil, errors.New("watermill: publisher or subscriber required")
 	}
-	b := &Broker{cfg: c}
+	b := &Broker{cfg: c, idle: make(chan struct{})}
 	w, err := host.NewWorkerTransport(host.WithWorkerName(c.name), host.WithDrainTimeout(c.timeout), host.WithWorkerRun(b.run))
 	if err != nil {
 		return nil, err
 	}
-	b.worker = w
+	b.worker = worker{w, b}
 	b.pulls, b.stop = context.WithCancel(context.Background())
 	return b, nil
 }
@@ -99,11 +122,29 @@ func (b *Broker) run(ctx context.Context, stop <-chan struct{}) error {
 	case <-ctx.Done():
 	case <-stop:
 	}
-	b.mu.Lock()
-	b.stop()
-	b.mu.Unlock()
-	b.active.Wait()
+	b.stopPulls()
+	<-b.idle
 	return nil
+}
+
+func (b *Broker) stopPulls() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.pulls.Err() == nil {
+		b.stop()
+		if b.active == 0 {
+			close(b.idle)
+		}
+	}
+}
+
+func (b *Broker) endSubscription() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.active--
+	if b.active == 0 && b.pulls.Err() != nil {
+		close(b.idle)
+	}
 }
 
 func (b *Broker) Publish(ctx context.Context, msg spi.Message) error {
@@ -225,9 +266,9 @@ func (b *Broker) SubscribeDelivery(ctx context.Context, topic string, fn func(co
 	if o.ConsumerGroup != "" {
 		b.group = o.ConsumerGroup
 	}
-	b.active.Add(1)
+	b.active++
 	b.mu.Unlock()
-	defer b.active.Done()
+	defer b.endSubscription()
 
 	// The pull context is canceled on drain, while handler contexts remain live.
 	pull, cancel := context.WithCancel(ctx)

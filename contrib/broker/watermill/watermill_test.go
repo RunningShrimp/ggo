@@ -293,3 +293,62 @@ func TestSQLOutboxBridgeUsesCallerTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A subscription may be active before the host's Serve goroutine is scheduled.
+func TestWatermillDrainBeforeServe(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	in := make(chan *message.Message, 1)
+	in <- message.NewMessage("early", nil)
+	ready := make(chan context.Context, 1)
+	b, err := New(WithSubscriber(&subProbe{input: in, ready: ready}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	sub := make(chan error, 1)
+	go func() {
+		sub <- b.Subscribe(ctx, "orders", func(c context.Context, _ spi.Message) error {
+			close(started)
+			select {
+			case <-release:
+				return c.Err()
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	pull := <-ready
+	w := b.AsWorkerTransport()
+	drain := make(chan error, 1)
+	go func() { drain <- w.Drain(ctx) }()
+	select {
+	case err := <-drain:
+		t.Fatalf("drain returned with an active subscriber before Serve: %v", err)
+	case <-pull.Done():
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	close(release)
+	for _, result := range []chan error{drain, sub} {
+		select {
+		case err := <-result:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	if err := w.Serve(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Subscribe(ctx, "orders", func(context.Context, spi.Message) error { return nil }); err == nil {
+		t.Fatal("accepted new subscription after drain")
+	}
+}
