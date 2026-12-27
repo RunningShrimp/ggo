@@ -1,6 +1,6 @@
 // Package redislimit adapts github.com/redis/go-redis/v9 to core/spi.Limiter
 // (atomic Lua GCRA rate limiting using Redis server TIME), core/host.Component,
-// and an owner-token-checked distributed idempotency lock.
+// and spi.Locker (fenced leases with optional automatic renewal).
 package redislimit
 
 import (
@@ -306,6 +306,8 @@ type Lock struct {
 }
 
 // Unlock releases the lock only if this caller still owns its token.
+//
+// Deprecated: use spi.Lease.Release on leases obtained from NewLocker.
 func (lk *Lock) Unlock(ctx context.Context) error {
 	if lk == nil || lk.client == nil {
 		return nil
@@ -317,6 +319,8 @@ func (lk *Lock) Unlock(ctx context.Context) error {
 }
 
 // TryLock attempts to acquire an idempotency lock with a unique random owner token.
+//
+// Deprecated: use NewLocker implementing spi.Locker.
 func (l *Limiter) TryLock(ctx context.Context, key string, ttl time.Duration) (*Lock, bool, error) {
 	if key == "" || ttl <= 0 {
 		return nil, false, errors.New("redislimit: key must be non-empty and ttl must be positive")
