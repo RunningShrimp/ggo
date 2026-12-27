@@ -355,3 +355,25 @@ func TestDescriptionAndDefaultSecurityScheme(t *testing.T) {
 		t.Fatalf("unexpected spec: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestEndpointMetadata(t *testing.T) {
+	s, _ := httpx.New()
+	httpx.Get(s, "/items", func(context.Context, httpx.Empty) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public(), httpx.WithTags("store"), httpx.WithSummary("List"), httpx.WithEndpointMeta("x-owner", "ops"), httpx.WithEndpointMeta("internal", "hidden"))
+	s.Mount("/rpc/", http.NotFoundHandler(), httpx.Public())
+	h, err := openapi.NewHandler(openapi.WithServer(s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/docs/openapi.json", nil))
+	var doc struct {
+		Paths map[string]map[string]map[string]any
+	}
+	if err = json.Unmarshal(w.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	op := doc.Paths["/items"]["get"]
+	if op["summary"] != "List" || op["tags"].([]any)[0] != "store" || op["x-owner"] != "ops" || op["internal"] != nil || doc.Paths["/rpc/"]["*"] != nil {
+		t.Fatalf("paths %+v", doc.Paths)
+	}
+}

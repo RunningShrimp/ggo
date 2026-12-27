@@ -8,12 +8,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
 
 	"github.com/RunningShrimp/ggo/core/contract"
+	"github.com/RunningShrimp/ggo/core/spi"
 )
 
 var ErrUnauthenticated = errors.New("auth: unauthenticated")
@@ -115,17 +117,39 @@ func (v *APIKeyVerifier) Authenticate(_ context.Context, c contract.Credentials)
 	}
 	return *found, nil
 }
-func RequireRole(role string) func(http.Handler) http.Handler { return rbac(role, false) }
-func RequirePerm(perm string) func(http.Handler) http.Handler { return rbac(perm, true) }
-func rbac(name string, perm bool) func(http.Handler) http.Handler {
+
+func RequireRole(role string) func(http.Handler) http.Handler { return RequireRoleCodec(role, nil) }
+func RequirePerm(perm string) func(http.Handler) http.Handler { return RequirePermCodec(perm, nil) }
+
+// RequireRoleCodec uses the standard JSON error response if codec is nil.
+func RequireRoleCodec(role string, codec spi.ErrorCodec) func(http.Handler) http.Handler {
+	return rbac(role, contract.Principal.HasRole, codec)
+}
+
+// RequirePermCodec uses the standard JSON error response if codec is nil.
+func RequirePermCodec(perm string, codec spi.ErrorCodec) func(http.Handler) http.Handler {
+	return rbac(perm, contract.Principal.HasPerm, codec)
+}
+func rbac(name string, allowed func(contract.Principal, string) bool, codec spi.ErrorCodec) func(http.Handler) http.Handler {
+	if contract.IsNil(codec) {
+		codec = spi.NewJSONErrorCodec()
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if p, ok := contract.PrincipalFromContext(r.Context()); !ok {
-				http.Error(w, "unauthenticated", http.StatusUnauthorized)
-			} else if (perm && !p.HasPerm(name)) || (!perm && !p.HasRole(name)) {
-				http.Error(w, "forbidden", http.StatusForbidden)
-			} else {
+			ctx := r.Context()
+			p, ok := contract.PrincipalFromContext(ctx)
+			if ok && allowed(p, name) {
 				next.ServeHTTP(w, r)
+				return
+			}
+			kind, msg := contract.KindUnauthenticated, "unauthenticated"
+			if ok {
+				kind, msg = contract.KindForbidden, "forbidden"
+			}
+			ce := contract.NewError(kind, "", msg)
+			if err := codec.EncodeError(w, r, ce, ce.HTTPStatus(), contract.RequestIDFromContext(ctx), contract.TraceIDFromContext(ctx)); err != nil {
+				slog.ErrorContext(ctx, "auth: encode error failed", "err", err)
+				w.WriteHeader(ce.HTTPStatus())
 			}
 		})
 	}

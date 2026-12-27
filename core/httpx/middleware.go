@@ -98,7 +98,14 @@ func (s *Server) basePipeline(next http.Handler) http.Handler {
 		h["X-Frame-Options"] = security[1:2:2]
 		h["Referrer-Policy"] = security[2:]
 		if r.Body != nil && r.Body != http.NoBody && s.maxBodyBytes > 0 {
-			r.Body = http.MaxBytesReader(w, r.Body, s.maxBodyBytes)
+			limit := s.maxBodyBytes
+			if s.limits != nil {
+				_, pattern := s.mux.Handler(r)
+				if n := s.limits[pattern]; n > 0 {
+					limit = n
+				}
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		pre.ServeHTTP(w, r)
 	})
@@ -194,9 +201,9 @@ func (s *Server) authGate(ep *endpoint, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		st := reqStateFromContext(r.Context())
 		if st != nil {
-			st.routePattern = ep.pattern
+			st.routePattern = ep.Pattern
 		}
-		if ep.policy == contract.PolicyPublic {
+		if ep.Policy == contract.PolicyPublic {
 			next.ServeHTTP(w, r.WithContext(contract.ClearPrincipal(r.Context())))
 			return
 		}
@@ -204,7 +211,7 @@ func (s *Server) authGate(ep *endpoint, next http.Handler) http.Handler {
 		if err != nil {
 			if ce, _ := contract.ResolveError(err, s.errorMapper); ce.Kind() != contract.KindUnauthenticated {
 				s.logger.WarnContext(r.Context(), "auth verifier error",
-					"request_id", RequestIDFromContext(r.Context()), "route", ep.pattern, "cause_chain", causeChain(err))
+					"request_id", RequestIDFromContext(r.Context()), "route", ep.Pattern, "cause_chain", causeChain(err))
 			}
 			s.writeError(w, r, contract.NewError(contract.KindUnauthenticated, "UNAUTHENTICATED", "authentication required"), http.StatusUnauthorized)
 			return
@@ -212,9 +219,9 @@ func (s *Server) authGate(ep *endpoint, next http.Handler) http.Handler {
 		if st != nil {
 			st.principal = p.Subject
 		}
-		if ep.policy == contract.PolicyRequirePerm && !p.HasPerm(ep.perm) {
+		if ep.Policy == contract.PolicyRequirePerm && !p.HasPerm(ep.Perm) {
 			s.logger.WarnContext(r.Context(), "permission denied",
-				"request_id", RequestIDFromContext(r.Context()), "route", ep.pattern, "principal", p.Subject, "required_perm", ep.perm)
+				"request_id", RequestIDFromContext(r.Context()), "route", ep.Pattern, "principal", p.Subject, "required_perm", ep.Perm)
 			s.writeError(w, r, contract.NewError(contract.KindForbidden, "FORBIDDEN", "forbidden"), http.StatusForbidden)
 			return
 		}

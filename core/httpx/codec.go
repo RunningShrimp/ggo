@@ -54,29 +54,6 @@ func (jsonResponseCodec) Encode(w http.ResponseWriter, _ *http.Request, status i
 	return err
 }
 
-type errorWire struct {
-	Code      string                    `json:"code"`
-	Message   string                    `json:"message"`
-	Hint      string                    `json:"hint,omitempty"`
-	Fields    []contract.FieldViolation `json:"fields,omitempty"`
-	RequestID string                    `json:"request_id,omitempty"`
-	TraceID   string                    `json:"trace_id,omitempty"`
-}
-
-type jsonErrorCodec struct{}
-
-func (jsonErrorCodec) EncodeError(w http.ResponseWriter, _ *http.Request, ce *contract.Error, status int, reqID, traceID string) error {
-	buf := getBuf()
-	defer putBuf(buf)
-	_ = json.NewEncoder(buf).Encode(struct {
-		Error errorWire `json:"error"`
-	}{errorWire{ce.Code(), ce.Message(), ce.Hint(), ce.Fields(), reqID, traceID}})
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_, err := w.Write(buf.Bytes())
-	return err
-}
-
 // Stream writes a streaming response with flush backed by http.NewResponseController.
 func Stream(w http.ResponseWriter, status int, contentType string, fn func(out io.Writer, flush func() error) error) error {
 	if contentType != "" {

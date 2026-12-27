@@ -191,6 +191,9 @@ func buildDocument(srv *httpx.Server, cfg *config) map[string]any {
 	needDefaultAuth := false
 
 	for _, ep := range eps {
+		if ep.Method == "*" {
+			continue
+		} // Mounted handlers define their own method contracts.
 		op := buildOperation(ep, sb, cfg, secSchemes, schemeNames, &needDefaultAuth)
 		methodKey := strings.ToLower(ep.Method)
 		if paths[ep.Pattern] == nil {
@@ -274,6 +277,17 @@ func authSchemeObj(s contract.AuthScheme) map[string]any {
 
 func buildOperation(ep httpx.EndpointMeta, sb *schemaBuilder, cfg *config, secSchemes map[string]map[string]any, schemeNames []string, needDefaultAuth *bool) map[string]any {
 	op := map[string]any{}
+	if len(ep.Tags) > 0 {
+		op["tags"] = ep.Tags
+	}
+	if ep.Summary != "" {
+		op["summary"] = ep.Summary
+	}
+	for k, v := range ep.Meta {
+		if strings.HasPrefix(k, "x-") {
+			op[k] = v
+		}
+	}
 	if params := buildParameters(ep.Fields); len(params) > 0 {
 		op["parameters"] = params
 	}

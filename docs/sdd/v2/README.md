@@ -1,0 +1,117 @@
+# gGo SDD v2 规格索引与跨阶段契约注册表（Stage 0 → Stage 3）
+
+本目录将 [v1.0 → v2.0 战略演进路线图](../../roadmap-v1-to-v2.md) 拆解为 4 份可独立评审、可并行实现、可机械验证的 SDD 设计规格。
+
+---
+
+## 1. 阶段拓扑与需求编号命名空间
+
+```mermaid
+flowchart LR
+    RM["docs/roadmap-v1-to-v2.md<br/>战略路线图与修订案 A-1"] --> S0["stage-0-spi-and-pre-v1-fixes.md<br/>Stage 0 / v1.0.0 GA 冻结"]
+    S0 --> S1["stage-1-middleware-and-client-governance.md<br/>Stage 1 / v1.1-v1.2"]
+    S1 --> S2["stage-2-distributed-data-and-fleet-harness.md<br/>Stage 2 / v1.3-v1.5"]
+    S2 --> S3["stage-3-ai-native-closed-loop.md<br/>Stage 3 / v2.0"]
+```
+
+| 文档 | 目标版本 | 需求编号范围 | 核心主题 |
+|---|---|---|---|
+| [stage-0-spi-and-pre-v1-fixes.md](stage-0-spi-and-pre-v1-fixes.md) | `v1.0.0` | `REQ-V2-S0-001`–`015` | SPI 跨传输解耦、5 大缺陷修复、Tier-1 万能插槽、`testkit/spitest` TCK、NATS JetStream、多模块 `go.mod` 与 GA 阻塞清零 |
+| [stage-1-middleware-and-client-governance.md](stage-1-middleware-and-client-governance.md) | `v1.1–v1.2` | `REQ-V2-S1-001`–`015` | `contrib/transport/connect`、`watermill`/`koanf`/`kafka`/`k8s`/`etcd`/`sentinel`、`kit/client`、`kit/defaults`、`ggo add`/`gen adapter`、真实 Java/Nacos 互通 |
+| [stage-2-distributed-data-and-fleet-harness.md](stage-2-distributed-data-and-fleet-harness.md) | `v1.3–v1.5` | `REQ-V2-S2-001`–`015` | `kit/outbox`、`Idempotency-Key`、`spi.Locker`、OpenFeature、River/Temporal/Restate、`ggo delta` `$ref` 修复、分层 `llms.txt`、`go.work` CLI、`GGO010`–`GGO014`、多传输 `testkit` |
+| [stage-3-ai-native-closed-loop.md](stage-3-ai-native-closed-loop.md) | `v2.0` | `REQ-V2-S3-001`–`012` | `ggo dev`（Podman + Aspire `:18888`）、`kit/obs.TraceBuffer`、`ggo_trace_inspect`/`ggo_smoke_call`、`contrib/mcp` 运行时工具与 A2A、OTel Weaver、`contrib/ai`、Eval v3 |
+
+---
+
+## 2. 权威跨阶段接口与符号注册表（Canonical Symbol Registry）
+
+**约束**：4 个阶段的设计与后续实现必须**逐字复用**以下包路径、类型名、函数名与 CLI/MCP 名称；如需调整签名，必须先更新本表并核查下游阶段引用。
+
+### 2.1 `core/*` 层（Stage 0 引入/冻结，仅 Go 标准库）
+
+| 包路径 | 符号名称 | 定位 |
+|---|---|---|
+| `core/contract` | `Credentials` | 传输无关凭证载体（`Scheme`、`Token`、`Headers`/`Metadata`、`RemoteAddr`、`TLS`） |
+| `core/contract` | `Authenticator` | 传输无关鉴权端口：`Authenticate(ctx context.Context, creds Credentials) (Principal, error)` |
+| `core/contract` | `HTTPAuthAdapter` | 将既有 `AuthVerifier` 适配为 `Authenticator` 的迁移桥 |
+| `core/contract` | `AuthenticatorToHTTP` | 将 `Authenticator` 适配为 `httpx` 使用的 `AuthVerifier` |
+| `core/contract` | `RequestIDFromContext`, `ContextWithRequestID` | 下沉自 `core/httpx`，消除 `kit/obs`/`kit/jobs` 对 `httpx` 的依赖 |
+| `core/contract` | `TraceIDFromContext`, `ContextWithTraceID` | 下沉自 `core/httpx`，跨 HTTP/gRPC/Connect/MQ/Jobs 统一 |
+| `core/contract` | `TenantFromContext`, `ContextWithTenant` | 传输无关多租户上下文访问器 |
+| `core/spi` | `NewJSONErrorCodec() ErrorCodec` | HTTP 与 kit 共用的默认 JSON 错误编码器 |
+| `core/spi` | `CallMeta` | Tower 风格统一调用元数据（`Transport`, `Operation`, `Metadata`, `Principal`, `IdempotencyKey`, `TraceParent`） |
+| `core/spi` | `Invoker` | `func(ctx context.Context, meta *CallMeta, req any) (any, error)` |
+| `core/spi` | `Middleware` | `func(next Invoker) Invoker` |
+| `core/spi` | `Message` | 扩展支持 CloudEvents v1.0 字段（`ID`, `Source`, `Type`, `Subject`, `Time`, `ContentType`, `TraceParent`, `IdempotencyKey`, `Payload`, `Headers`） |
+| `core/spi` | `Delivery` | 可确认消息投递接口：`Message() Message`, `Ack(ctx context.Context) error`, `Nack(ctx context.Context, requeue bool) error` |
+| `core/spi` | `SubscribeOption` | `WithConsumerGroup`, `WithConcurrency`, `WithPrefetch` |
+| `core/spi` | `Locker`, `Lease` | 分布式锁端口；`Lease` 含 `Token() uint64`, `Renew(ctx context.Context) error`, `Release(ctx context.Context) error` |
+| `core/spi` | `IdempotencyStore` | 请求幂等键存储端口（锁定、哈希冲突判定、结果缓存回放） |
+| `core/spi` | `FlagEvaluator` | 特性开关最小评估端口 |
+| `core/host` | `EndpointAddr.Metadata` | 多协议注册元信息字段（定义于 `core/host/transport.go`，透传至 `spi.Registry`） |
+| `core/host` | `NewFuncComponent` | Tier-1 生命周期函数包装器（选项：`WithOnStart`, `WithOnStop`, `WithHealth`） |
+| `core/host` | `NewWorkerTransport` | Tier-1 `RoleWorker` 包装器（选项：`WithDrainTimeout`） |
+| `core/host` | `Suite`, `WithSuite(Suite)` | 选项组合包（借鉴 CloudWeGo `Suite` 模式） |
+| `core/host` | `(*Host).Ready() bool` | 暴露给 `AdminServer` `/readyz` 的摘流闸门状态 |
+| `core/httpx` | `WithReadHeaderTimeout`, `WithReadTimeout`, `WithWriteTimeout`, `WithIdleTimeout`, `WithTLSConfig`, `WithListener`, `WithH2C` | 开放 `http.Server` 关键参数（支持 `WriteTimeout=0` 流式/SSE、mTLS、h2c） |
+| `core/httpx` | `(*Server).Mount` | 挂载多 Verb `http.Handler` 子路由（ConnectRPC/gqlgen/遗留 Gin）并保持显式鉴权策略 |
+| `core/httpx` | `(*Group).UsePostAuth` | 路由组级后置鉴权中间件 |
+| `core/httpx` | `WithEndpointMeta`, `WithTags`, `WithSummary`, `MaxBodyBytes` | 端点元数据与按路由体大小限制（Server 级已有 `WithMaxBodyBytes`） |
+| `core/httpx` | `SSEEvent`, `WriteSSE` | 标准库 SSE 流式输出助手（响应 `ctx.Done()` 取消级联与 flush 错误） |
+| `core/httpx` | `WithExposeMCPTool` | 声明端点可导出为运行时 MCP Tool（Stage 3 `contrib/mcp` 消费） |
+
+### 2.2 `kit/*` 与 `testkit/*` 层（仅 `core` + 标准库，禁跨 `kit` 依赖）
+
+| 包路径 | 符号名称 | 归属阶段 |
+|---|---|---|
+| `kit/auth` | `RequireRoleCodec`, `RequirePermCodec` | Stage 0 |
+| `kit/resilience` | `RateLimitOption`, `WithErrorCodec`, `RateLimitWithOptions`, `MaxInFlightWithCodec` | Stage 0 |
+| `kit/obs` | `WithReadinessGate(func() bool)` | Stage 0 |
+| `kit/obs` | `TraceBuffer` | Stage 3（仅 loopback + `GGO_DEV_TRACE_INSPECT=1` 启用） |
+| `testkit/spitest` | `TxProbe`（`Insert(ctx context.Context, key string) error`、`Exists(ctx context.Context, key string) (bool, error)`） | Stage 0 事务可见性探针 |
+| `testkit/spitest` | `TestConfigSource`, `TestRegistryDiscovery`, `TestTxManager`, `TestLimiter`, `TestBroker`, `TestComponentLifecycle` | Stage 0 |
+| `kit/client` | `Selector`, `NewSelector`, `Balancer`（`P2C`, `WRR`）, `Filter`, `ErrNoMatchingInstances`, `OutboundClient`, `GRPCResolverBuilder` | Stage 1 |
+| `kit/defaults` | `EnterpriseSuite` | Stage 1（受零跨 `kit` 约束：仅依赖 `core` 契约插槽，一键装配见可选 `contrib/defaults`） |
+| `kit/config` | `LoadLayered[T]`, `(*Dynamic[T]).OnChange` | Stage 1 |
+| `kit/outbox` | `Store`, `Relay`, `InboxStore` | Stage 2 |
+| `kit/resilience` | `IdempotencyMiddleware` | Stage 2 |
+
+### 2.3 `contrib/*` 扩展模块
+
+| 模块路径 | 归属阶段 | 定位 |
+|---|---|---|
+| `contrib/broker/nats` | Stage 0 | `WithJetStream(opts ...JetStreamOption) Option`、`WithStream(name string, subjects ...string) JetStreamOption`、`WithMaxDeliver(n int) JetStreamOption`、`(*Broker).Conn`、`(*Broker).JetStream` |
+| `contrib/resilience/redis` | Stage 0 | `(*Limiter).Client` |
+| `contrib/transport/connect` | Stage 1 | 原生挂载 `core/httpx` 的 Connect/gRPC/gRPC-Web 适配器 |
+| `contrib/broker/watermill` | Stage 1 | 万能消息桥（15+ Broker + CloudEvents + `watermill-sql`） |
+| `contrib/broker/kafka` | Stage 1 | 纯 Go `twmb/franz-go` 高吞吐原生 Kafka 适配器 |
+| `contrib/config/koanf` | Stage 1 | 万能配置桥（20+ 配置源） |
+| `contrib/config/k8s` | Stage 1 | 零 `client-go` 依赖的 ConfigMap/Secret 原子符号链接监听 |
+| `contrib/registry/etcd` | Stage 1 | `etcd/clientv3` 租约注册与 Watch |
+| `contrib/resilience/sentinel` | Stage 1 | `alibaba/sentinel-golang` 动态流控适配器 |
+| `contrib/flags/openfeature` | Stage 2 | CNCF OpenFeature Go SDK 领域级特性开关 |
+| `contrib/mcp` | Stage 3 | 基于 `EndpointMeta` 与 `spi.Invoker` 的运行时 MCP Server |
+| `contrib/ai` | Stage 3 | 可选 LLM 客户端观测（OTel GenAI 语义 + SSE 取消级联） |
+
+### 2.4 `analyzer/` 与 `cmd/ggo/` 工具链
+
+| 工具 / 模块 | 符号 / 命令名 | 归属阶段 |
+|---|---|---|
+| `cmd/ggo` | `ggo add`, `ggo gen adapter` | Stage 1 |
+| `analyzer` | `GGO010`–`GGO014`（gRPC/Connect/MQ 鉴权、`WithinTx` 内 RPC、非 Outbox 双写、野生 goroutine / `httpx.Context` 泄漏、OTel 高基数属性） | Stage 2 |
+| `cmd/ggo` | `ggo check --workspace`, `ggo map --workspace` | Stage 2 |
+| `cmd/ggo` | `ggo dev`, `ggo docs --otel-weaver` | Stage 3 |
+| `cmd/ggo/mcp` | `ggo_trace_inspect`, `ggo_smoke_call` | Stage 3 |
+
+---
+
+## 3. 设计文档统一结构规范
+
+每份 `stage-*.md` 均包含以下 7 个章节：
+1. 目标版本、需求清单（`REQ-V2-S{N}-*`）与宪法/LOC 预算影响
+2. 架构与关键流程 Mermaid 图（含括号/方括号的节点标签加双引号）
+3. 详细设计与精确 Go 契约（含 `GGO008` 函数选项、并发取消 `P7`、默认安全 `P8`）
+4. 受影响文件清单与向后兼容/迁移策略
+5. 失效模式与 Review Focus（至少 5 个边界/并发/安全隐患及对应测试）
+6. 任务拆解与验证计划（DoD：`S{N}-T1..Tk`）
+7. 明确不做清单（Explicit Non-Goals）

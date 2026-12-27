@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Lease.Token is a monotonically increasing fencing token for the locked key.
+// Lease provides a monotonically increasing fencing token for the locked key.
 type Lease interface {
 	Token() uint64
 	Renew(ctx context.Context) error

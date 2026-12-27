@@ -101,13 +101,8 @@ func NewHealthRunner(opts ...HealthOption) (*HealthRunner, error) {
 		cacheWindow:    defaultCacheWindow,
 		logger:         slog.Default(),
 	}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, errors.New("host: nil health option")
-		}
-		if err := opt(r); err != nil {
-			return nil, err
-		}
+	if err := apply(r, opts); err != nil {
+		return nil, err
 	}
 	return r, nil
 }

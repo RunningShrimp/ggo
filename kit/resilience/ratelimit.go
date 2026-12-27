@@ -4,10 +4,10 @@ package resilience
 import (
 	"container/list"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -250,16 +250,44 @@ func inCIDRs(ip net.IP, nets []*net.IPNet) bool {
 	return false
 }
 
-func write429(w http.ResponseWriter, retry time.Duration, msg string) {
-	ce := contract.NewError(contract.KindRateLimited, "RATE_LIMITED", msg)
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retry.Seconds())))))
-	w.WriteHeader(http.StatusTooManyRequests)
-	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": ce.Code(), "message": ce.Message()}})
+type rateLimitConfig struct{ codec spi.ErrorCodec }
+type RateLimitOption func(*rateLimitConfig) error
+
+func WithErrorCodec(codec spi.ErrorCodec) RateLimitOption {
+	return func(c *rateLimitConfig) error {
+		if contract.IsNil(codec) {
+			return errors.New("resilience: nil error codec")
+		}
+		c.codec = codec
+		return nil
+	}
+}
+
+func writeFailure(w http.ResponseWriter, r *http.Request, codec spi.ErrorCodec, kind contract.ErrorKind, retry time.Duration, msg string) {
+	if kind == contract.KindRateLimited {
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retry.Seconds())))))
+	}
+	ctx := r.Context()
+	ce := contract.NewError(kind, "", msg)
+	if err := codec.EncodeError(w, r, ce, ce.HTTPStatus(), contract.RequestIDFromContext(ctx), contract.TraceIDFromContext(ctx)); err != nil {
+		slog.ErrorContext(ctx, "resilience: encode error failed", "err", err)
+		w.WriteHeader(ce.HTTPStatus())
+	}
 }
 
 func RateLimit(lim spi.Limiter, keyFn func(*http.Request) (string, bool)) (func(http.Handler) http.Handler, error) {
+	return RateLimitWithOptions(lim, keyFn)
+}
+func RateLimitWithOptions(lim spi.Limiter, keyFn func(*http.Request) (string, bool), opts ...RateLimitOption) (func(http.Handler) http.Handler, error) {
+	c := rateLimitConfig{codec: spi.NewJSONErrorCodec()}
+	for _, opt := range opts {
+		if opt == nil {
+			return nil, errors.New("resilience: nil rate limit option")
+		}
+		if err := opt(&c); err != nil {
+			return nil, err
+		}
+	}
 	if contract.IsNil(lim) {
 		return nil, errors.New("resilience: nil limiter")
 	}
@@ -274,9 +302,10 @@ func RateLimit(lim spi.Limiter, keyFn func(*http.Request) (string, bool)) (func(
 				}
 			}
 			if ok, wait, err := lim.Allow(r.Context(), key); err != nil {
-				http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+				slog.ErrorContext(r.Context(), "resilience: limiter failed", "err", err)
+				writeFailure(w, r, c.codec, contract.KindUnavailable, 0, "service unavailable")
 			} else if !ok {
-				write429(w, wait, "rate limit exceeded")
+				writeFailure(w, r, c.codec, contract.KindRateLimited, wait, "rate limit exceeded")
 			} else {
 				next.ServeHTTP(w, r)
 			}
@@ -285,7 +314,10 @@ func RateLimit(lim spi.Limiter, keyFn func(*http.Request) (string, bool)) (func(
 }
 
 func MaxInFlight(limit int, retryAfter time.Duration) (func(http.Handler) http.Handler, error) {
-	if limit < 1 || retryAfter < 0 {
+	return MaxInFlightWithCodec(limit, retryAfter, spi.NewJSONErrorCodec())
+}
+func MaxInFlightWithCodec(limit int, retryAfter time.Duration, codec spi.ErrorCodec) (func(http.Handler) http.Handler, error) {
+	if limit < 1 || retryAfter < 0 || contract.IsNil(codec) {
 		return nil, errors.New("resilience: invalid MaxInFlight")
 	}
 	if retryAfter == 0 {
@@ -299,7 +331,7 @@ func MaxInFlight(limit int, retryAfter time.Duration) (func(http.Handler) http.H
 				defer func() { <-sem }()
 				next.ServeHTTP(w, r)
 			default:
-				write429(w, retryAfter, "too many requests")
+				writeFailure(w, r, codec, contract.KindRateLimited, retryAfter, "too many requests")
 			}
 		})
 	}, nil
