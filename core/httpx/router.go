@@ -578,7 +578,7 @@ func (s *Server) handleErr(w http.ResponseWriter, r *http.Request, err error) {
 	if status >= 500 || status == 499 || ce.LogLevel() >= slog.LevelWarn {
 		attrs := []slog.Attr{
 			slog.String("request_id", RequestIDFromContext(r.Context())),
-			slog.String("trace_id", TraceIDFromContext(r.Context())),
+			slog.String("trace_id", s.resolveTraceID(r)),
 			slog.String("method", r.Method), slog.String("path", r.URL.Path),
 			slog.Int("status", status), slog.String("code", ce.Code()),
 		}
@@ -591,7 +591,7 @@ func (s *Server) handleErr(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func (s *Server) writeError(w http.ResponseWriter, r *http.Request, ce *contract.Error, status int) {
-	if err := s.errCodec.EncodeError(w, r, ce, status, RequestIDFromContext(r.Context()), TraceIDFromContext(r.Context())); err != nil {
+	if err := s.errCodec.EncodeError(w, r, ce, status, RequestIDFromContext(r.Context()), s.resolveTraceID(r)); err != nil {
 		s.logger.ErrorContext(r.Context(), "encode error failed", "err", err)
 	}
 }

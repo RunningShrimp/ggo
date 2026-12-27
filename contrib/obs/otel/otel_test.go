@@ -1,7 +1,10 @@
 package otelobs_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +13,7 @@ import (
 	"time"
 
 	otelobs "github.com/RunningShrimp/ggo/contrib/obs/otel"
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
 	"github.com/RunningShrimp/ggo/core/httpx"
 	"go.opentelemetry.io/otel"
@@ -239,4 +243,62 @@ func TestExtraResourceAndSamplerOptions(t *testing.T) {
 		t.Fatalf("NewProvider: %v", err)
 	}
 	defer func() { _ = p.OnStop(context.Background()) }()
+}
+
+func TestTraceIDPopulatedOnRootSpanLogAndError(t *testing.T) {
+	for _, mode := range []string{"error", "panic"} {
+		t.Run(mode, func(t *testing.T) {
+			rec := tracetest.NewSpanRecorder()
+			p, err := otelobs.NewProvider(t.Context(), otelobs.WithSpanProcessor(rec))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.OnStop(t.Context())
+			var logs bytes.Buffer
+			s, err := httpx.New(httpx.WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))), httpx.WithMiddleware(p.Middleware()), httpx.WithTraceExtractor(p.TraceExtractor()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var inside string
+			httpx.Get(s, "/fail", func(ctx context.Context, _ httpx.Empty) (httpx.Empty, error) {
+				inside = contract.TraceIDFromContext(ctx)
+				if mode == "panic" {
+					panic("oops")
+				}
+				return httpx.Empty{}, contract.NewError(contract.KindInternal, "", "failed")
+			}, httpx.Public())
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, httptest.NewRequest("GET", "/fail", nil))
+			spans := rec.Ended()
+			if w.Code != 500 || len(spans) != 1 || !spans[0].SpanContext().IsValid() {
+				t.Fatalf("status %d, spans %v", w.Code, spans)
+			}
+			want := spans[0].SpanContext().TraceID().String()
+			var body struct {
+				Error struct {
+					ID string `json:"trace_id"`
+				} `json:"error"`
+			}
+			if err = json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			var access string
+			dec := json.NewDecoder(&logs)
+			for dec.More() {
+				var entry struct {
+					Msg string
+					ID  string `json:"trace_id"`
+				}
+				if err = dec.Decode(&entry); err != nil {
+					t.Fatal(err)
+				}
+				if entry.Msg == "request" {
+					access = entry.ID
+				}
+			}
+			if inside != want || access != want || body.Error.ID != want {
+				t.Fatalf("span=%q handler=%q access=%q JSON=%q", want, inside, access, body.Error.ID)
+			}
+		})
+	}
 }

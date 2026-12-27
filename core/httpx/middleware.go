@@ -89,7 +89,7 @@ func causeChain(err error) string {
 }
 
 func (s *Server) basePipeline(next http.Handler) http.Handler {
-	pre := chainMiddleware(next, s.preAuthMws)
+	pre := chainMiddleware(s.syncTraceMw(next), s.preAuthMws)
 	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		// Keep the three values in one allocation, with independent append capacity.
@@ -121,6 +121,29 @@ func (s *Server) requestIDMw(next http.Handler) http.Handler {
 		ctx = contract.ContextWithTraceID(ctx, tid)
 		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, reqStateKey{}, st)))
 	})
+}
+
+// Refresh after tracing middleware creates a root span. Outer logging and
+// recovery retain the original request and read the shared request state.
+func (s *Server) syncTraceMw(next http.Handler) http.Handler {
+	if s.traceExtractor == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		st := reqStateFromContext(r.Context())
+		if tid, _ := s.traceExtractor(r.Context()); tid != "" && st != nil && st.traceID != tid {
+			st.traceID = tid
+			r = r.WithContext(contract.ContextWithTraceID(r.Context(), tid))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+func (s *Server) resolveTraceID(r *http.Request) string {
+	if st := reqStateFromContext(r.Context()); st != nil && st.traceID != "" {
+		return st.traceID
+	}
+	tid, _, _ := ParseTraceparent(r.Header.Get("Traceparent"))
+	return tid
 }
 
 func (s *Server) accessLogMw(next http.Handler) http.Handler {
@@ -157,7 +180,7 @@ func (s *Server) recoverMw(next http.Handler) http.Handler {
 				panic(rec)
 			}
 			s.logger.ErrorContext(r.Context(), "panic recovered",
-				"request_id", RequestIDFromContext(r.Context()), "method", r.Method,
+				"request_id", RequestIDFromContext(r.Context()), "trace_id", s.resolveTraceID(r), "method", r.Method,
 				"path", r.URL.Path, "panic", fmt.Sprintf("%v", rec), "stack", string(debug.Stack()))
 			if !isCommitted(w) {
 				s.writeError(w, r, contract.NewError(contract.KindInternal, "", "internal server error"), http.StatusInternalServerError)
