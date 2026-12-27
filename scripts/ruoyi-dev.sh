@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-export GOCACHE="$ROOT/.gocache" GOMODCACHE="$ROOT/.gomodcache" GOSUMDB=off GOFLAGS=-mod=mod
+export GOCACHE="$ROOT/.gocache" GOMODCACHE="$ROOT/.gomodcache" GOSUMDB=off
 
 PID_BACKEND=/tmp/ruoyi-server.pid
 PID_FRONTEND=/tmp/ruoyi-ui.pid
@@ -33,7 +33,7 @@ if [ -f "$PID_BACKEND" ] && kill -0 "$(cat "$PID_BACKEND")" 2>/dev/null; then
   echo "backend already running (pid $(cat "$PID_BACKEND"))"
 else
   echo "building backend..."
-  go build -o /tmp/ruoyi-server ./examples/ruoyi
+  ( cd "$ROOT/examples" && go build -o /tmp/ruoyi-server ./ruoyi )
   # --demo：D-SEC-02 后未提供密钥会 fail-closed，演示脚本显式走内置演示密钥
   nohup /tmp/ruoyi-server --demo > /tmp/ruoyi-server.log 2>&1 &
   echo $! > "$PID_BACKEND"
@@ -42,9 +42,12 @@ fi
 
 if [ -f "$PID_FRONTEND" ] && kill -0 "$(cat "$PID_FRONTEND")" 2>/dev/null; then
   echo "frontend already running (pid $(cat "$PID_FRONTEND"))"
-else
-  ( cd examples/ruoyi/ui && nohup env NODE_OPTIONS=--openssl-legacy-provider npm run dev > /tmp/ruoyi-ui.log 2>&1 & echo $! > "$PID_FRONTEND" )
+elif [ -d "$ROOT/examples/ruoyi/ui/node_modules" ]; then
+  ( cd "$ROOT/examples/ruoyi/ui" && nohup env NODE_OPTIONS=--openssl-legacy-provider npm run dev > /tmp/ruoyi-ui.log 2>&1 & echo $! > "$PID_FRONTEND" )
   echo "frontend starting (pid $(cat "$PID_FRONTEND"))  log: /tmp/ruoyi-ui.log"
+else
+  echo "frontend skipped (examples/ruoyi/ui/node_modules missing)."
+  echo "To fetch UI: RUOYI_UI_SHA256=<sha256> bash scripts/fetch-ruoyi-ui.sh && (cd examples/ruoyi/ui && npm install)"
 fi
 
 # 就绪等待

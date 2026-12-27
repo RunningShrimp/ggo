@@ -379,3 +379,41 @@ func TestOutboundRoundTripClearsClosedResponseBeforeNextAttemptError(t *testing.
 		t.Fatalf("expected nil resp when retry attempt fails after closing prior 503 body, got %#v", resp)
 	}
 }
+
+func TestExtraBreakerAndRetryOptions(t *testing.T) {
+	var isFailCalled atomic.Int32
+	b, err := resilience.NewCircuitBreaker(
+		resilience.WithFailureThreshold(1),
+		resilience.WithOpenTimeout(5*time.Millisecond),
+		resilience.WithProbeLimit(1),
+		resilience.WithProbeSuccesses(1),
+		resilience.WithIsFailure(func(err error) bool {
+			isFailCalled.Add(1)
+			return err != nil
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentinel := errors.New("boom")
+	_ = b.Execute(context.Background(), func(context.Context) error { return sentinel })
+	if isFailCalled.Load() == 0 {
+		t.Fatal("expected WithIsFailure callback to run")
+	}
+	var retries int
+	err = resilience.Retry(context.Background(), func(_ context.Context, attempt int) error {
+		if attempt == 1 {
+			return sentinel
+		}
+		return nil
+	},
+		resilience.WithIdempotent(true),
+		resilience.WithMaxAttempts(2),
+		resilience.WithBaseDelay(time.Millisecond),
+		resilience.WithIsRetryable(func(e error) bool { return errors.Is(e, sentinel) }),
+		resilience.WithOnRetry(func(int, error, time.Duration) { retries++ }),
+	)
+	if err != nil || retries != 1 {
+		t.Fatalf("Retry = (%v, retries=%d), want (nil, 1)", err, retries)
+	}
+}

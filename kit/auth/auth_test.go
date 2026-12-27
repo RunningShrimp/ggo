@@ -87,3 +87,28 @@ func TestAPIKeyVerifierIdentityRotationAndNoKeyEcho(t *testing.T) {
 		t.Fatalf("valid perm status = %d, want 200", w200.Code)
 	}
 }
+
+func TestRequireRoleMiddleware(t *testing.T) {
+	h := auth.RequireRole("admin")(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	w401 := httptest.NewRecorder()
+	h.ServeHTTP(w401, httptest.NewRequest(http.MethodGet, "/", nil))
+	if w401.Code != http.StatusUnauthorized {
+		t.Fatalf("anon status = %d, want 401", w401.Code)
+	}
+	r403 := httptest.NewRequest(http.MethodGet, "/", nil)
+	r403 = r403.WithContext(contract.ContextWithPrincipal(r403.Context(), contract.Principal{Subject: "u1", Roles: []string{"viewer"}}))
+	w403 := httptest.NewRecorder()
+	h.ServeHTTP(w403, r403)
+	if w403.Code != http.StatusForbidden {
+		t.Fatalf("wrong role status = %d, want 403", w403.Code)
+	}
+	r200 := httptest.NewRequest(http.MethodGet, "/", nil)
+	r200 = r200.WithContext(contract.ContextWithPrincipal(r200.Context(), contract.Principal{Subject: "u2", Roles: []string{"admin"}}))
+	w200 := httptest.NewRecorder()
+	h.ServeHTTP(w200, r200)
+	if w200.Code != http.StatusOK {
+		t.Fatalf("admin role status = %d, want 200", w200.Code)
+	}
+}

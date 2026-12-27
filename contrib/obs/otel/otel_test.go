@@ -14,6 +14,7 @@ import (
 	"github.com/RunningShrimp/ggo/core/httpx"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
@@ -226,4 +227,16 @@ func TestProvider_OnStopFlushesAndBoundsTimeout(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("OnStop did not bound shutdown timeout: took %v", elapsed)
 	}
+}
+
+func TestExtraResourceAndSamplerOptions(t *testing.T) {
+	p, err := otelobs.NewProvider(
+		context.Background(),
+		otelobs.WithResource(resource.Empty()),
+		otelobs.WithSampler(sdktrace.NeverSample()),
+	)
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+	defer func() { _ = p.OnStop(context.Background()) }()
 }

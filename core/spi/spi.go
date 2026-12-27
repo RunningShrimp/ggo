@@ -18,7 +18,6 @@ const (
 	FormatUnknown ConfigFormat = iota
 	FormatJSON
 	FormatYAML
-	FormatTOML
 )
 
 // ConfigEvent carries a full snapshot emitted by a ConfigSource.

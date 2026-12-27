@@ -9,9 +9,9 @@
 #   git show <TAG>:LICENSE          non-empty and Apache-2.0;
 #   git show <TAG>:CONTRIBUTING.md  non-empty;
 #   git show <TAG>:CHANGELOG.md     non-empty and its first version heading equals <TAG>;
-#   third-party notice file covers every direct dependency in <TAG>:go.mod;
+#   third-party notice file covers every direct external dependency across <TAG>:go.work modules;
 #   CLI version constant in <TAG>:cmd/ggo/main.go matches <TAG>;
-#   clean install: empty module + GOFLAGS=-mod=mod go get github.com/RunningShrimp/ggo@<TAG>.
+#   clean install: empty module + GOFLAGS=-mod=mod go get github.com/RunningShrimp/ggo/core@<TAG>.
 #   (go mod download does not validate the declared module path, so it is not used here.)
 #
 # Exit codes: 0 pass; 1 release assets missing; 2 version or toolchain mismatch.
@@ -123,8 +123,21 @@ if [ "$HAS_TAG" -eq 1 ]; then
   if [ -z "$NOTICE" ]; then
     missing_ "third-party notice file (NOTICE.md or THIRD_PARTY.md) absent at tag"
   else
-    DEPS=$(git_file go.mod | sed -n "/^require (/,/^)/p" | grep -v "indirect" | grep -oE "[a-zA-Z0-9._/-]+ +v[0-9][^ ]*" | awk '{print $1}')
-    if [ -z "$DEPS" ]; then
+    GOWORK_FILE=$(git_file go.work)
+    if [ -n "$GOWORK_FILE" ]; then
+      MOD_DIRS=$(printf "%s\n" "$GOWORK_FILE" | sed -n '/^use (/,/^)/p' | grep -vE '^use \(|^\)|^[[:space:]]*$' | sed 's/^[[:space:]]*//;s|^\./||')
+    else
+      MOD_DIRS="."
+    fi
+    DEPS=""
+    for md in $MOD_DIRS; do
+      if [ "$md" = "." ]; then gm_path="go.mod"; else gm_path="$md/go.mod"; fi
+      gm=$(git_file "$gm_path")
+      found=$(printf "%s\n" "$gm" | sed -n "/^require (/,/^)/p" | grep -v "indirect" | grep -oE "[a-zA-Z0-9._/-]+ +v[0-9][^ ]*" | awk '{print $1}' | grep -vE "^$MODULE(/|$)" || true)
+      if [ -n "$found" ]; then DEPS="$DEPS $found"; fi
+    done
+    DEPS=$(printf "%s\n" $DEPS | sort -u | tr '\n' ' ')
+    if [ -z "${DEPS// /}" ]; then
       ok "no direct third-party dependencies to declare"
     else
       for d in $DEPS; do
@@ -161,10 +174,10 @@ elif [ "$HAS_TAG" -eq 0 ]; then
   pending "clean module download skipped: tag $TAG does not exist locally"
 else
   probe=$(mktemp -d)
-  if (cd "$probe" && go mod init installprobe >/dev/null 2>&1 && GOFLAGS=-mod=mod go get "$MODULE@$TAG" >/dev/null 2>&1); then
-    ok "clean install go get $MODULE@$TAG"
+  if (cd "$probe" && go mod init installprobe >/dev/null 2>&1 && GOFLAGS=-mod=mod go get "$MODULE/core@$TAG" >/dev/null 2>&1); then
+    ok "clean install go get $MODULE/core@$TAG"
   else
-    pending "module $MODULE@$TAG not installable (go get rejects the path, or the tag predates it; publish a new tag to close)"
+    pending "module $MODULE/core@$TAG not installable (go get rejects the path, or the tag predates it; publish a new tag to close)"
   fi
   rm -rf "$probe"
 fi

@@ -122,3 +122,20 @@ func TestMetrics_RejectsInvalidHistogramObservations(t *testing.T) {
 		t.Fatalf("expected empty route to normalize to UNMATCHED:\n%s", scrape.Body.String())
 	}
 }
+
+func TestWithGoCollectorsAndRegistry(t *testing.T) {
+	m, err := promobs.NewMetrics(promobs.WithGoCollectors(false))
+	if err != nil {
+		t.Fatalf("NewMetrics: %v", err)
+	}
+	c := prometheus.NewCounter(prometheus.CounterOpts{Name: "custom_ops_total", Help: "ops"})
+	if err := m.Registry().Register(c); err != nil {
+		t.Fatalf("Registry().Register: %v", err)
+	}
+	c.Inc()
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if !strings.Contains(rec.Body.String(), "custom_ops_total 1") {
+		t.Fatalf("missing custom counter:\n%s", rec.Body.String())
+	}
+}

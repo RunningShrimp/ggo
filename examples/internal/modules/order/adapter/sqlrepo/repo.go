@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS order_outbox (
 	topic           TEXT NOT NULL,
 	idempotency_key TEXT NOT NULL DEFAULT '',
 	payload         TEXT NOT NULL,
-	created_at      INTEGER NOT NULL
+	created_at      INTEGER NOT NULL,
+	published_at    INTEGER NOT NULL DEFAULT 0
 );`
 
 // InitSchema creates the orders and order_outbox tables idempotently.
@@ -181,4 +182,46 @@ func (r *Repo) CountOutbox(ctx context.Context, tenant, aggregateID, topic strin
 		return 0, fmt.Errorf("order/sqlrepo: count outbox: %w", err)
 	}
 	return n, nil
+}
+
+// ListPendingOutbox returns up to limit unpublished outbox events ordered by creation time.
+func (r *Repo) ListPendingOutbox(ctx context.Context, limit int) ([]domain.OutboxEvent, error) {
+	if limit <= 0 {
+		limit = 32
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, aggregate_id, tenant, topic, idempotency_key, payload, created_at
+		 FROM order_outbox WHERE published_at = 0 ORDER BY created_at ASC LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("order/sqlrepo: list pending outbox: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []domain.OutboxEvent
+	for rows.Next() {
+		var (
+			evt     domain.OutboxEvent
+			payload string
+			created int64
+		)
+		if err := rows.Scan(&evt.ID, &evt.AggregateID, &evt.Tenant, &evt.Topic, &evt.IdempotencyKey, &payload, &created); err != nil {
+			return nil, fmt.Errorf("order/sqlrepo: scan outbox: %w", err)
+		}
+		evt.Payload = []byte(payload)
+		evt.CreatedAt = time.Unix(0, created).UTC()
+		out = append(out, evt)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("order/sqlrepo: iterate outbox: %w", err)
+	}
+	return out, nil
+}
+
+// MarkOutboxPublished marks an outbox event as published.
+func (r *Repo) MarkOutboxPublished(ctx context.Context, id string, at time.Time) error {
+	if _, err := r.db.ExecContext(ctx,
+		`UPDATE order_outbox SET published_at = ? WHERE id = ? AND published_at = 0`,
+		at.UTC().UnixNano(), id); err != nil {
+		return fmt.Errorf("order/sqlrepo: mark outbox published: %w", err)
+	}
+	return nil
 }

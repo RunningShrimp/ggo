@@ -1,8 +1,6 @@
 // Package analyzer implements gGo's deterministic architecture and safety gates (GGO001..GGO009).
 package analyzer
 
-import "encoding/json"
-
 type Severity string
 
 const (
@@ -35,11 +33,3 @@ type Report struct {
 }
 
 const toolName = "ggo-analyzer"
-
-func (r Report) Marshal() []byte {
-	if r.Violations == nil {
-		r.Violations = []Violation{}
-	}
-	b, _ := json.Marshal(r)
-	return b
-}

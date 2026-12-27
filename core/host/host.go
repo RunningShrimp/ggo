@@ -62,6 +62,9 @@ func WithTransports(ts ...Transport) Option {
 func WithConfigSource(src spi.ConfigSource) Option {
 	return hostOpt(!contract.IsNil(src), "host: config source must not be nil", func(h *Host) { h.configSource = src })
 }
+func WithConfigHandler(fn func(context.Context, spi.ConfigEvent) error) Option {
+	return hostOpt(fn != nil, "host: config handler must not be nil", func(h *Host) { h.onConfig = fn })
+}
 func WithRegistry(reg spi.Registry, inst spi.ServiceInstance) Option {
 	return hostOpt(!contract.IsNil(reg), "host: registry must not be nil", func(h *Host) { h.registry, h.instance = reg, inst })
 }
@@ -84,6 +87,7 @@ func WithSignalChannel(ch <-chan os.Signal) Option {
 // Host orchestrates the 6-phase lifecycle with decoupled compCtx and a single shutdown deadline.
 type Host struct {
 	configSource    spi.ConfigSource
+	onConfig        func(context.Context, spi.ConfigEvent) error
 	components      []Component
 	transports      []Transport
 	registry        spi.Registry
@@ -107,23 +111,18 @@ func New(opts ...Option) (*Host, error) {
 		}
 	}
 	seen := make(map[string]struct{}, len(h.components)+len(h.transports))
-	checkDup := func(name string) error {
-		if _, dup := seen[name]; dup {
-			return fmt.Errorf("host: duplicate name %q", name)
-		}
-		seen[name] = struct{}{}
-		return nil
-	}
 	hrOpts := []HealthOption{WithHealthLogger(h.logger), WithHealthComponents(h.components...)}
 	for _, c := range h.components {
-		if err := checkDup(c.Name()); err != nil {
-			return nil, err
+		if _, dup := seen[c.Name()]; dup {
+			return nil, fmt.Errorf("host: duplicate name %q", c.Name())
 		}
+		seen[c.Name()] = struct{}{}
 	}
 	for _, t := range h.transports {
-		if err := checkDup(t.Name()); err != nil {
-			return nil, err
+		if _, dup := seen[t.Name()]; dup {
+			return nil, fmt.Errorf("host: duplicate name %q", t.Name())
 		}
+		seen[t.Name()] = struct{}{}
 		hrOpts = append(hrOpts, WithHealthComponents(t))
 	}
 	if h.health == nil {
@@ -152,11 +151,10 @@ func (h *Host) Run(ctx context.Context) error {
 	}
 
 	// Phase 1: Config.
-	if h.configSource != nil {
-		if _, err := h.configSource.Load(compCtx); err != nil {
-			cancelComp()
-			return fmt.Errorf("host: load config %s: %w", h.configSource.Name(), err)
-		}
+	configCh, err := h.initConfig(compCtx)
+	if err != nil {
+		cancelComp()
+		return err
 	}
 
 	// Phase 2: Components.
@@ -192,6 +190,9 @@ func (h *Host) Run(ctx context.Context) error {
 
 	serveErrCh := make(chan error, len(h.transports))
 	var serveWG sync.WaitGroup
+	if configCh != nil {
+		serveWG.Go(func() { h.watchConfig(compCtx, configCh) })
+	}
 	for _, t := range h.transports {
 		serveWG.Add(1)
 		go func(tr Transport) {
@@ -277,6 +278,37 @@ func (h *Host) Run(ctx context.Context) error {
 	}
 }
 
+func (h *Host) initConfig(ctx context.Context) (<-chan spi.ConfigEvent, error) {
+	if h.configSource == nil {
+		return nil, nil
+	}
+	ev, err := h.configSource.Load(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("host: load config %s: %w", h.configSource.Name(), err)
+	}
+	if h.onConfig == nil {
+		return nil, nil
+	}
+	if err := h.onConfig(ctx, ev); err != nil {
+		return nil, fmt.Errorf("host: apply config %s: %w", h.configSource.Name(), err)
+	}
+	return h.configSource.Watch(ctx)
+}
+func (h *Host) watchConfig(ctx context.Context, ch <-chan spi.ConfigEvent) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			if err := h.onConfig(ctx, ev); err != nil {
+				h.logger.ErrorContext(ctx, "config reload failed", "source", h.configSource.Name(), "err", err)
+			}
+		}
+	}
+}
 func (h *Host) failStart(ctx context.Context, cause error, bound []Transport, started []Stopper, serveWG *sync.WaitGroup, cancelComp context.CancelFunc) error {
 	rbCtx, cancelRB := context.WithTimeout(context.WithoutCancel(ctx), h.shutdownTimeout)
 	defer cancelRB()
@@ -286,10 +318,8 @@ func (h *Host) failStart(ctx context.Context, cause error, bound []Transport, st
 			errs = append(errs, fmt.Errorf("host: rollback drain %s: %w", bound[i].Name(), err))
 		}
 	}
-	errs = append(errs, stopAndWait(rbCtx, started, serveWG, cancelComp)...)
-	return errors.Join(errs...)
+	return errors.Join(append(errs, stopAndWait(rbCtx, started, serveWG, cancelComp)...)...)
 }
-
 func stopAndWait(ctx context.Context, started []Stopper, serveWG *sync.WaitGroup, cancelComp context.CancelFunc) []error {
 	cancelComp()
 	var errs []error

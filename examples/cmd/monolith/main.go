@@ -1,5 +1,6 @@
 // Command monolith wires the Clean Arch order module with in-process pricing,
-// SQLite persistence, httpx transport, and the corpdemo internal SDK bundle.
+// SQLite persistence, httpx transport, Prometheus metrics, OpenAPI docs,
+// optional YAML config source, and the corpdemo internal SDK bundle.
 package main
 
 import (
@@ -7,18 +8,24 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	_ "modernc.org/sqlite"
 
+	"github.com/RunningShrimp/ggo/contrib/config/yaml"
+	promobs "github.com/RunningShrimp/ggo/contrib/obs/prom"
+	"github.com/RunningShrimp/ggo/contrib/openapi"
 	"github.com/RunningShrimp/ggo/core/host"
 	"github.com/RunningShrimp/ggo/core/httpx"
+	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/RunningShrimp/ggo/examples/internal/modules/order"
 	"github.com/RunningShrimp/ggo/examples/internal/modules/order/adapter/pricing"
 	"github.com/RunningShrimp/ggo/examples/internal/sdk/corpdemo"
 	"github.com/RunningShrimp/ggo/kit/auth"
 	"github.com/RunningShrimp/ggo/kit/data"
+	"github.com/RunningShrimp/ggo/kit/obs"
 )
 
 func main() {
@@ -57,6 +64,10 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	pm, err := promobs.NewMetrics()
+	if err != nil {
+		return err
+	}
 	verifier, err := auth.NewAPIKeyVerifier(auth.WithKey(auth.APIKeyEntry{
 		Key:     "monolith-demo-key",
 		Subject: "demo-user",
@@ -72,19 +83,57 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		httpx.WithLogger(logger),
 		httpx.WithAuthVerifier(verifier),
 		httpx.WithErrorMapper(order.ErrorMapper),
+		httpx.WithPostAuthMiddleware(pm.Middleware()),
 	)
 	if err != nil {
 		return err
 	}
 	mod.Routes(srv)
+	docs, err := openapi.NewHandler(
+		openapi.WithServer(srv),
+		openapi.WithTitle("gGo Order Monolith"),
+		openapi.WithVersion("0.6.0-rc"),
+	)
+	if err != nil {
+		return err
+	}
+	if err := httpx.WithDocsEnabled(true)(srv); err != nil {
+		return err
+	}
+	if err := httpx.WithDocsHandler(docs)(srv); err != nil {
+		return err
+	}
 	if err := srv.Build(); err != nil {
 		return err
 	}
-	h, err := host.New(
+	admin, err := obs.NewAdminServer(
+		obs.WithAdminAddr("127.0.0.1:9091"),
+		obs.WithAdminLogger(logger),
+		obs.WithMetricsHandler(pm.Handler()),
+	)
+	if err != nil {
+		return err
+	}
+	hOpts := []host.Option{
 		host.WithLogger(logger),
 		host.WithComponents(db, corp),
-		host.WithTransports(srv),
-	)
+		host.WithTransports(srv, admin),
+	}
+	if cfgFile := os.Getenv("MONOLITH_CONFIG_FILE"); cfgFile != "" {
+		abs, err := filepath.Abs(cfgFile)
+		if err != nil {
+			return err
+		}
+		src, err := yaml.NewFileSource(yaml.WithRoot(filepath.Dir(abs)), yaml.WithFile(filepath.Base(abs)))
+		if err != nil {
+			return err
+		}
+		hOpts = append(hOpts, host.WithConfigSource(src), host.WithConfigHandler(func(c context.Context, ev spi.ConfigEvent) error {
+			logger.InfoContext(c, "yaml config loaded", "bytes", len(ev.Data), "version", ev.Version)
+			return nil
+		}))
+	}
+	h, err := host.New(hOpts...)
 	if err != nil {
 		return err
 	}

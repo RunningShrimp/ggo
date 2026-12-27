@@ -71,7 +71,7 @@ def prepare(task_id, fx_dir, keep):
 
 def main():
     ap = argparse.ArgumentParser(description="校准 evals 夹具：起点必须失败、参考必须通过")
-    ap.add_argument("--tasks", default="evals/tasks.json", help="任务清单 JSON 路径")
+    ap.add_argument("--tasks", default="evals/tasks_v2.json", help="任务清单 JSON 路径")
     ap.add_argument("--out", default="", help="校准报告输出路径；缺省不写（避免改写受版本控制的存档）")
     ap.add_argument("--only", default="", help="逗号分隔的任务 id，如 T01,T04")
     ap.add_argument("--keep", action="store_true", help="保留工作目录并打印路径")

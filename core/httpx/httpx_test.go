@@ -1212,3 +1212,34 @@ func TestEndpointMetaAndAuthSchemes(t *testing.T) {
 		t.Fatalf("Raw meta mismatch: %+v", eps[2])
 	}
 }
+
+func TestPatchAndNestedGroupAndGroupRaw(t *testing.T) {
+	s, err := httpx.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := s.Group("/api")
+	v1 := api.Group("/v1")
+	type patchResp struct {
+		OK bool `json:"ok"`
+	}
+	httpx.Patch(v1, "/items", func(context.Context, httpx.Empty) (patchResp, error) {
+		return patchResp{OK: true}, nil
+	}, httpx.Public())
+	v1.Raw(http.MethodGet, "/raw", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	}), httpx.Public())
+	if err := s.Build(); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/v1/items", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("PATCH = %d %s", rec.Code, rec.Body.String())
+	}
+	rec2 := httptest.NewRecorder()
+	s.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/raw", nil))
+	if rec2.Code != http.StatusAccepted {
+		t.Fatalf("Group.Raw = %d, want 202", rec2.Code)
+	}
+}

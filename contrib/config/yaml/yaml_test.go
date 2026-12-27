@@ -252,3 +252,17 @@ func TestWrapSource_ConvertsYAMLAndPassesJSON(t *testing.T) {
 		t.Fatal("timeout waiting for v4")
 	}
 }
+
+func TestWithName(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "cfg.yaml"), []byte("a: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src, err := yamlcfg.NewFileSource(yamlcfg.WithRoot(dir), yamlcfg.WithFile("cfg.yaml"), yamlcfg.WithName("custom-yaml"))
+	if err != nil {
+		t.Fatalf("NewFileSource: %v", err)
+	}
+	if src.Name() != "custom-yaml" {
+		t.Fatalf("Name() = %q, want custom-yaml", src.Name())
+	}
+}

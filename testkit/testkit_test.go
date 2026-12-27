@@ -450,3 +450,16 @@ func TestTestAppNotFoundAnd405(t *testing.T) {
 	ta.Get("/nope").Do().AssertStatus(http.StatusNotFound).AssertErrorCode("NOT_FOUND")
 	ta.Delete("/auth/ping").Do().AssertStatus(http.StatusMethodNotAllowed).AssertErrorCode("METHOD_NOT_ALLOWED")
 }
+
+func TestTestAppPatchAndHeaderAssertions(t *testing.T) {
+	t.Parallel()
+	ta := NewApp(t, func(s *httpx.Server) {
+		httpx.Patch(s, "/items/{id}", func(context.Context, orderReq) (map[string]string, error) {
+			return map[string]string{"ok": "yes"}, nil
+		}, httpx.Public())
+	})
+	resp := ta.Patch("/items/42").Do().AssertStatus(http.StatusOK).AssertHeader("Content-Type", "application/json; charset=utf-8")
+	if resp.Header().Get("Content-Type") != "application/json; charset=utf-8" {
+		t.Fatalf("Header() Content-Type = %q", resp.Header().Get("Content-Type"))
+	}
+}

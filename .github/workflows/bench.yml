@@ -18,12 +18,11 @@ jobs:
         with:
           go-version: "1.27.5"
       - name: Run benchmarks (6 rounds)
-        run: go test -bench=. -benchmem -count=6 github.com/RunningShrimp/ggo/core/... | tee bench-current.txt
+        run: cd core && go test -run=^$ -bench=. -benchmem -count=6 ./httpx/... | tee ../bench-current.txt
       - name: Compare with baseline
         run: |
-          go install golang.org/x/perf/cmd/benchstat@latest
           if [ -f bench-baseline.txt ]; then
-            benchstat bench-baseline.txt bench-current.txt || true
+            python3 scripts/check_perf.py bench-baseline.txt bench-current.txt
           else
             echo "no baseline yet; promoting current run"
             cp bench-current.txt bench-baseline.txt

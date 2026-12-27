@@ -278,3 +278,16 @@ func TestClearPrincipal(t *testing.T) {
 		t.Fatalf("expected cleared principal, got %+v ok=%v", p, ok)
 	}
 }
+
+func TestErrorAndKindHelpers(t *testing.T) {
+	ce := contract.NewError(contract.KindConflict, "DUP", "duplicate")
+	if ce.HTTPStatus() != http.StatusConflict {
+		t.Fatalf("HTTPStatus = %d, want 409", ce.HTTPStatus())
+	}
+	if contract.KindForbidden.LogLevel() != slog.LevelWarn {
+		t.Fatalf("LogLevel = %v, want WARN", contract.KindForbidden.LogLevel())
+	}
+	if contract.KindNotFound.String() != "not_found" {
+		t.Fatalf("String = %q, want not_found", contract.KindNotFound.String())
+	}
+}

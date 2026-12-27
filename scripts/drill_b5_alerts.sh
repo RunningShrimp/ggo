@@ -178,7 +178,7 @@ wait_alert() { # name status timeout_s [after_ts]
 }
 
 say "=== 启动 orderkit（业务 :${BIZ_PORT} / 管理面 :${ADMIN_PORT}）"
-go build -o "$OK_ORDERKIT" "$ROOT/examples/orderkit"
+( cd "$ROOT/examples" && go build -o "$OK_ORDERKIT" ./orderkit )
 start_orderkit || exit 1
 say "=== 等待 Prometheus 抓取成功"
 for _ in $(seq 1 60); do target_up && break; sleep 2; done

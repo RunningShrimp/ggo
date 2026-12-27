@@ -294,12 +294,10 @@ func (r *Registry) Watch(ctx context.Context, service string) (spi.Watcher, erro
 		return nil, err
 	}
 	w := &nacosWatcher{
-		cl:        cl,
-		service:   service,
-		group:     r.cfg.group,
-		namespace: r.cfg.namespace,
-		ch:        make(chan []spi.ServiceInstance, 8),
-		done:      make(chan struct{}),
+		cl:      cl,
+		service: service,
+		ch:      make(chan []spi.ServiceInstance, 8),
+		done:    make(chan struct{}),
 	}
 	w.param = &vo.SubscribeParam{
 		ServiceName: service,
@@ -344,14 +342,12 @@ func (r *Registry) Watch(ctx context.Context, service string) (spi.Watcher, erro
 }
 
 type nacosWatcher struct {
-	cl        namingClient
-	service   string
-	group     string
-	namespace string
-	param     *vo.SubscribeParam
-	ch        chan []spi.ServiceInstance
-	done      chan struct{}
-	once      sync.Once
+	cl      namingClient
+	service string
+	param   *vo.SubscribeParam
+	ch      chan []spi.ServiceInstance
+	done    chan struct{}
+	once    sync.Once
 }
 
 func (w *nacosWatcher) push(insts []spi.ServiceInstance) {

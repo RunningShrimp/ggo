@@ -15,6 +15,7 @@ import (
 
 	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/httpx"
+	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/RunningShrimp/ggo/examples/internal/modules/order"
 	"github.com/RunningShrimp/ggo/examples/internal/modules/order/adapter/grpcx"
 	httpxadapter "github.com/RunningShrimp/ggo/examples/internal/modules/order/adapter/httpx"
@@ -502,5 +503,54 @@ func TestRestartNoOrderIDCollisionAndPKUniqueNotIdempotency(t *testing.T) {
 	}
 	if errors.Is(err, domain.ErrIdempotencyConflict) {
 		t.Fatalf("PK collision misclassified as ErrIdempotencyConflict: %v", err)
+	}
+}
+
+type capturePublisher struct {
+	msgs []spi.Message
+}
+
+func (p *capturePublisher) Publish(_ context.Context, msg spi.Message) error {
+	p.msgs = append(p.msgs, msg)
+	return nil
+}
+
+func TestOrderOutboxRelayAndGetSummary(t *testing.T) {
+	ctx := context.Background()
+	env := setupEnv(t, "local")
+	created, err := env.mod.Service.Create(ctx, app.CreateCommand{
+		Actor:          app.Actor{Subject: "alice", Tenant: "t1"},
+		SKU:            "sku-book",
+		Quantity:       2,
+		IdempotencyKey: "relay-1",
+	})
+	if err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+	summary, err := env.mod.GetSummary(ctx, "t1", created.ID)
+	if err != nil {
+		t.Fatalf("GetSummary: %v", err)
+	}
+	if summary.ID != created.ID || summary.Quantity != 2 || summary.Status != string(domain.StatusPending) {
+		t.Fatalf("unexpected summary: %+v", summary)
+	}
+
+	pub := &capturePublisher{}
+	relay, err := order.NewOutboxRelay(
+		order.WithRelayRepo(env.mod.Repo),
+		order.WithRelayPublisher(pub),
+		order.WithRelayInterval(10*time.Millisecond),
+		order.WithRelayBatchSize(10),
+	)
+	if err != nil {
+		t.Fatalf("NewOutboxRelay: %v", err)
+	}
+	sent, err := relay.Flush(ctx)
+	if err != nil || sent != 1 || len(pub.msgs) != 1 || pub.msgs[0].Topic != "order.created" {
+		t.Fatalf("Flush = (%d, %v), msgs=%+v", sent, err, pub.msgs)
+	}
+	sent2, err := relay.Flush(ctx)
+	if err != nil || sent2 != 0 {
+		t.Fatalf("second Flush = (%d, %v), want (0, nil)", sent2, err)
 	}
 }

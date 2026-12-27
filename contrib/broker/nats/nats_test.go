@@ -3,6 +3,7 @@ package natsbroker
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -279,4 +280,18 @@ func TestDispatchReleasesInboxWhenNoDLQOnRetryableError(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestExtraOptionsNameLoggerAndInboxTTL(t *testing.T) {
+	b, err := New(WithName("custom-nats"), WithLogger(slog.Default()))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if b.Name() != "custom-nats" {
+		t.Fatalf("Name() = %q, want custom-nats", b.Name())
+	}
+	in, err := NewMemoryInbox(WithInboxTTL(time.Minute))
+	if err != nil || in == nil {
+		t.Fatalf("NewMemoryInbox: (%v, %v)", in, err)
+	}
 }

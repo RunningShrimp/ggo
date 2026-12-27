@@ -329,3 +329,29 @@ func TestHandler_GenericRef_SharedDTOSeparation_TypedParamDefaults(t *testing.T)
 		t.Fatalf("span (intervalSpan) must be string, not integer: %+v", byName["span"])
 	}
 }
+
+func TestDescriptionAndDefaultSecurityScheme(t *testing.T) {
+	s, err := httpx.New(httpx.WithAuthVerifier(stubVerifier{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpx.Get(s, "/ping", func(context.Context, httpx.Empty) (map[string]string, error) {
+		return map[string]string{"ok": "1"}, nil
+	}, httpx.RequireAuth())
+	if err := s.Build(); err != nil {
+		t.Fatal(err)
+	}
+	h, err := openapi.NewHandler(
+		openapi.WithServer(s),
+		openapi.WithDescription("test desc"),
+		openapi.WithDefaultSecurityScheme(contract.AuthScheme{Name: "bearerAuth", Type: "http", Scheme: "bearer"}),
+	)
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/docs/openapi.json", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "test desc") || !strings.Contains(rec.Body.String(), "bearerAuth") {
+		t.Fatalf("unexpected spec: %d %s", rec.Code, rec.Body.String())
+	}
+}

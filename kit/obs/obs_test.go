@@ -179,3 +179,27 @@ func TestObsReviewFixesLoggerNilAndRecursiveScrub(t *testing.T) {
 		t.Fatalf("expected cycle marker in log: %s", line)
 	}
 }
+
+func TestAdminAndLoggerExtraOptions(t *testing.T) {
+	var buf bytes.Buffer
+	l, err := obs.NewLogger(obs.WithServiceName("svc"), obs.WithWriter(&buf), obs.WithSensitiveKeys("custom_secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Info("msg", slog.String("custom_secret", "top-secret-value"))
+	if strings.Contains(buf.String(), "top-secret-value") {
+		t.Fatalf("custom_secret leaked: %s", buf.String())
+	}
+	admin, err := obs.NewAdminServer(
+		obs.WithAdminName("custom-admin"),
+		obs.WithAdminAddr("0.0.0.0:0"),
+		obs.WithAllowPublicAdminBind(true),
+		obs.WithAdminLogger(l),
+	)
+	if err != nil {
+		t.Fatalf("NewAdminServer: %v", err)
+	}
+	if admin.Name() != "custom-admin" {
+		t.Fatalf("admin.Name() = %q, want custom-admin", admin.Name())
+	}
+}

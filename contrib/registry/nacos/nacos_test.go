@@ -349,3 +349,24 @@ func TestInitTimeoutClosesLateNamingClient(t *testing.T) {
 	}
 	t.Fatal("expected late naming client created after init timeout to be closed")
 }
+
+func TestRegistryWithNameAndDeregister(t *testing.T) {
+	cl := &fakeNamingClient{regOK: true, deregOK: true}
+	reg, err := New(WithName("custom-nacos-reg"), WithClient(cl))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if reg.Name() != "custom-nacos-reg" {
+		t.Fatalf("Name() = %q, want custom-nacos-reg", reg.Name())
+	}
+	inst := spi.ServiceInstance{Name: "svc-a", Endpoints: []string{"http://127.0.0.1:8080"}}
+	if err := reg.Register(context.Background(), inst); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if err := reg.Deregister(context.Background(), inst); err != nil {
+		t.Fatalf("Deregister: %v", err)
+	}
+	if len(cl.deregistered) != 1 {
+		t.Fatalf("deregistered = %d, want 1", len(cl.deregistered))
+	}
+}

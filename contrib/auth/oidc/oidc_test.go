@@ -640,3 +640,17 @@ func TestVerifier_StaticKeyPreservedAndEmptyJWKSRetainsCache(t *testing.T) {
 		}
 	}
 }
+
+func TestExtraOptionsNameAndLeeway(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := oidc.NewVerifier(oidc.WithName("custom-oidc"), oidc.WithLeeway(5*time.Second), oidc.WithStaticKey("kid-1", "EdDSA", pub))
+	if err != nil {
+		t.Fatalf("NewVerifier: %v", err)
+	}
+	if v.Name() != "custom-oidc" {
+		t.Fatalf("Name() = %q, want custom-oidc", v.Name())
+	}
+}

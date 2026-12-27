@@ -629,3 +629,61 @@ func TestHostRecoversTransportServePanic(t *testing.T) {
 		t.Fatalf("expected panic value in internal log, got: %s", logged)
 	}
 }
+
+type watchConfigSource struct {
+	ch chan spi.ConfigEvent
+}
+
+func (w *watchConfigSource) Name() string { return "watch-cfg" }
+func (w *watchConfigSource) Load(context.Context) (spi.ConfigEvent, error) {
+	return spi.ConfigEvent{Data: []byte("v1"), Format: spi.FormatYAML, Version: "1"}, nil
+}
+func (w *watchConfigSource) Watch(context.Context) (<-chan spi.ConfigEvent, error) {
+	return w.ch, nil
+}
+
+func TestHostConfigHandlerAndWatchAndHealthRunner(t *testing.T) {
+	ch := make(chan spi.ConfigEvent, 1)
+	src := &watchConfigSource{ch: ch}
+	var versions []string
+	var mu sync.Mutex
+	reloaded := make(chan struct{}, 1)
+	sigCh := make(chan os.Signal, 1)
+	h, err := host.New(
+		host.WithConfigSource(src),
+		host.WithConfigHandler(func(_ context.Context, ev spi.ConfigEvent) error {
+			mu.Lock()
+			versions = append(versions, ev.Version)
+			mu.Unlock()
+			if ev.Version == "2" {
+				reloaded <- struct{}{}
+			}
+			return nil
+		}),
+		host.WithSignalChannel(sigCh),
+	)
+	if err != nil {
+		t.Fatalf("host.New: %v", err)
+	}
+	if h.HealthRunner() == nil {
+		t.Fatal("HealthRunner must not be nil")
+	}
+	done := make(chan error, 1)
+	go func() { done <- h.Run(context.Background()) }()
+	ch <- spi.ConfigEvent{Data: []byte("v2"), Format: spi.FormatYAML, Version: "2"}
+	select {
+	case <-reloaded:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for config watch reload")
+	}
+	sigCh <- syscall.SIGTERM
+	if err := <-done; err != nil {
+		t.Fatalf("host.Run: %v", err)
+	}
+	mu.Lock()
+	got := slices.Clone(versions)
+	mu.Unlock()
+	if !slices.Equal(got, []string{"1", "2"}) {
+		t.Fatalf("config versions = %v, want [1 2]", got)
+	}
+}

@@ -311,3 +311,13 @@ func TestSequenceVersionNumericBeyondNine(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceWithName(t *testing.T) {
+	s, err := New(WithName("custom-nacos-cfg"), WithDataID("app.yaml"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if s.Name() != "custom-nacos-cfg" {
+		t.Fatalf("Name() = %q, want custom-nacos-cfg", s.Name())
+	}
+}

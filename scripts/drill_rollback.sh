@@ -23,9 +23,13 @@ probe() {
 }
 
 cd "$ROOT"
-go build -o "$tmp/new" ./examples/ruoyi
+( cd "$ROOT/examples" && go build -o "$tmp/new" ./ruoyi )
 git worktree add --detach "$tmp/old" "$BASE_REV" >/dev/null
-( cd "$tmp/old" && go build -o "$tmp/old-bin" ./examples/ruoyi )
+if [ -f "$tmp/old/examples/go.mod" ]; then
+  ( cd "$tmp/old/examples" && go build -o "$tmp/old-bin" ./ruoyi )
+else
+  ( cd "$tmp/old" && go build -o "$tmp/old-bin" ./examples/ruoyi )
+fi
 
 start() {
   "$1" --demo --db "$tmp/ruoyi.db" -addr "127.0.0.1:$PORT" > "$tmp/server.log" 2>&1 &

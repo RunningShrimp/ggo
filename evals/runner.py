@@ -524,8 +524,8 @@ def run_sample(task, group, rnd, out_dir, opts):
 def main():
     global API
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tasks", default="evals/tasks.json")
-    ap.add_argument("--out", default="evals/results")
+    ap.add_argument("--tasks", default="evals/tasks_v2.json")
+    ap.add_argument("--out", default="evals/results-v2")
     ap.add_argument("--rounds", type=int, default=5)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--groups", default="harness-on,harness-off")

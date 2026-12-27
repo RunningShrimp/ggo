@@ -110,7 +110,6 @@ const (
 
 type identity struct {
 	subject string
-	perms   map[string]bool
 }
 
 // Handler 返回合成外部框架样本的 HTTP 处理器：同一契约的直白复刻。
@@ -194,7 +193,7 @@ func authenticate(w http.ResponseWriter, r *http.Request, requirePerm string) *i
 		writeError(w, http.StatusForbidden, codeForbidden, "missing permission "+requirePerm)
 		return nil
 	}
-	return &identity{subject: subject, perms: perms}
+	return &identity{subject: subject}
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, target any) bool {

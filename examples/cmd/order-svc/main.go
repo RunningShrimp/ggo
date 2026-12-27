@@ -1,27 +1,46 @@
 // Command order-svc wires the EXACT SAME order/domain and order/app packages
-// with remote HTTP pricing (kit/resilience.OutboundRoundTripper), gRPC transport
-// (contrib/transport/grpc), and OpenTelemetry tracing (contrib/obs/otel).
+// with remote HTTP pricing, gRPC transport, OTel tracing, Prometheus metrics,
+// OpenAPI docs, OutboxRelay (optional NATS broker), and optional Nacos config/registry.
 package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/nacos-group/nacos-sdk-go/v2/common/constant"
 	_ "modernc.org/sqlite"
 
+	natsbroker "github.com/RunningShrimp/ggo/contrib/broker/nats"
+	nacosconfig "github.com/RunningShrimp/ggo/contrib/config/nacos"
 	otelobs "github.com/RunningShrimp/ggo/contrib/obs/otel"
+	promobs "github.com/RunningShrimp/ggo/contrib/obs/prom"
+	"github.com/RunningShrimp/ggo/contrib/openapi"
+	nacosregistry "github.com/RunningShrimp/ggo/contrib/registry/nacos"
 	"github.com/RunningShrimp/ggo/core/host"
 	"github.com/RunningShrimp/ggo/core/httpx"
+	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/RunningShrimp/ggo/examples/internal/modules/order"
 	"github.com/RunningShrimp/ggo/examples/internal/modules/order/adapter/pricing"
 	"github.com/RunningShrimp/ggo/kit/auth"
 	"github.com/RunningShrimp/ggo/kit/data"
+	"github.com/RunningShrimp/ggo/kit/obs"
 	"github.com/RunningShrimp/ggo/kit/resilience"
 )
+
+type logPublisher struct{ logger *slog.Logger }
+
+func (p logPublisher) Publish(ctx context.Context, msg spi.Message) error {
+	p.logger.InfoContext(ctx, "outbox event published (noop)", "topic", msg.Topic, "key", msg.Key)
+	return nil
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -73,6 +92,10 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	pm, err := promobs.NewMetrics(promobs.WithTraceExtractor(otelProvider.TraceExtractor()))
+	if err != nil {
+		return err
+	}
 	verifier, err := auth.NewAPIKeyVerifier(auth.WithKey(auth.APIKeyEntry{
 		Key:     "order-svc-demo-key",
 		Subject: "demo-user",
@@ -90,11 +113,26 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		httpx.WithErrorMapper(order.ErrorMapper),
 		httpx.WithTraceExtractor(otelProvider.TraceExtractor()),
 		httpx.WithMiddleware(otelProvider.Middleware()),
+		httpx.WithPostAuthMiddleware(pm.Middleware()),
 	)
 	if err != nil {
 		return err
 	}
 	mod.Routes(httpSrv)
+	docs, err := openapi.NewHandler(
+		openapi.WithServer(httpSrv),
+		openapi.WithTitle("gGo Order Service"),
+		openapi.WithVersion("0.6.0-rc"),
+	)
+	if err != nil {
+		return err
+	}
+	if err := httpx.WithDocsEnabled(true)(httpSrv); err != nil {
+		return err
+	}
+	if err := httpx.WithDocsHandler(docs)(httpSrv); err != nil {
+		return err
+	}
 	if err := httpSrv.Build(); err != nil {
 		return err
 	}
@@ -102,13 +140,79 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	h, err := host.New(
-		host.WithLogger(logger),
-		host.WithComponents(otelProvider, db),
-		host.WithTransports(httpSrv, grpcSrv),
+	admin, err := obs.NewAdminServer(
+		obs.WithAdminAddr("127.0.0.1:9091"),
+		obs.WithAdminLogger(logger),
+		obs.WithMetricsHandler(pm.Handler()),
 	)
 	if err != nil {
 		return err
 	}
+	transports := []host.Transport{httpSrv, grpcSrv, admin}
+	var pub spi.Publisher = logPublisher{logger: logger}
+	if natsURL := os.Getenv("NATS_URL"); natsURL != "" {
+		broker, err := natsbroker.New(natsbroker.WithURL(natsURL), natsbroker.WithLogger(logger))
+		if err != nil {
+			return err
+		}
+		pub = broker
+		transports = append(transports, broker)
+	}
+	relay, err := order.NewOutboxRelay(order.WithRelayRepo(mod.Repo), order.WithRelayPublisher(pub), order.WithRelayLogger(logger))
+	if err != nil {
+		return err
+	}
+	transports = append(transports, relay)
+	components := []host.Component{otelProvider, db}
+	hOpts := []host.Option{host.WithLogger(logger)}
+	if addrs := strings.TrimSpace(os.Getenv("NACOS_ADDRS")); addrs != "" {
+		servers := parseNacosServers(addrs)
+		if len(servers) == 0 {
+			return errors.New("order-svc: NACOS_ADDRS contains no valid server addresses")
+		}
+		reg, err := nacosregistry.New(nacosregistry.WithNamespace("public"), nacosregistry.WithServerConfigs(servers))
+		if err != nil {
+			return err
+		}
+		cfgSrc, err := nacosconfig.New(nacosconfig.WithDataID("order-svc.yaml"), nacosconfig.WithGroup("DEFAULT_GROUP"), nacosconfig.WithServerConfigs(servers))
+		if err != nil {
+			return err
+		}
+		components = append(components, reg, cfgSrc)
+		hOpts = append(hOpts,
+			host.WithRegistry(reg, spi.ServiceInstance{Name: "order-svc", Version: "0.6.0-rc"}),
+			host.WithConfigSource(cfgSrc),
+			host.WithConfigHandler(func(c context.Context, ev spi.ConfigEvent) error {
+				logger.InfoContext(c, "nacos config event", "bytes", len(ev.Data), "version", ev.Version)
+				return nil
+			}),
+		)
+	}
+	hOpts = append(hOpts, host.WithComponents(components...), host.WithTransports(transports...))
+	h, err := host.New(hOpts...)
+	if err != nil {
+		return err
+	}
 	return h.Run(ctx)
+}
+
+func parseNacosServers(raw string) []constant.ServerConfig {
+	var out []constant.ServerConfig
+	for part := range strings.SplitSeq(raw, ",") {
+		hostPort := strings.TrimSpace(part)
+		if hostPort == "" {
+			continue
+		}
+		h, pStr, err := net.SplitHostPort(hostPort)
+		if err != nil {
+			out = append(out, *constant.NewServerConfig(hostPort, 8848))
+			continue
+		}
+		p, err := strconv.ParseUint(pStr, 10, 64)
+		if err != nil {
+			continue
+		}
+		out = append(out, *constant.NewServerConfig(h, p))
+	}
+	return out
 }

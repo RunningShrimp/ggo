@@ -198,3 +198,13 @@ func TestConcurrentEnsurePoolClosesDuplicates(t *testing.T) {
 		t.Fatalf("expected %d closed duplicate pools, got %d (created=%d)", len(created)-1, closedCount, len(created))
 	}
 }
+
+func TestManagerWithName(t *testing.T) {
+	m, err := New(WithName("custom-pgx"), WithDSN("postgres://user:pass@127.0.0.1:5432/db"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if m.Name() != "custom-pgx" {
+		t.Fatalf("Name() = %q, want custom-pgx", m.Name())
+	}
+}

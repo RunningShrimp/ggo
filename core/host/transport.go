@@ -5,9 +5,7 @@ package host
 import "context"
 
 // Component is a lifecycle-managed dependency with no routing responsibility.
-type Component interface {
-	Name() string
-}
+type Component interface{ Name() string }
 
 // Starter is optionally implemented for startup initialization.
 type Starter interface {
@@ -38,7 +36,6 @@ const (
 type EndpointAddr struct {
 	Protocol string
 	Addr     string
-	Metadata map[string]string
 }
 
 // Transport represents a network listener or background worker loop managed by Host.

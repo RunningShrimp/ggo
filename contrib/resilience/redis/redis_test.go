@@ -158,3 +158,13 @@ func TestGCRALuaFormatsIntegerMicros(t *testing.T) {
 		t.Fatalf("gcraLua must not use tostring(new_tat)")
 	}
 }
+
+func TestLimiterWithName(t *testing.T) {
+	l, err := New(WithName("custom-redis"), WithAddr("127.0.0.1:6379"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if l.Name() != "custom-redis" {
+		t.Fatalf("Name() = %q, want custom-redis", l.Name())
+	}
+}
