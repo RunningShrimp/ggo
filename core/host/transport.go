@@ -36,6 +36,7 @@ const (
 type EndpointAddr struct {
 	Protocol string
 	Addr     string
+	Metadata map[string]string
 }
 
 // Transport represents a network listener or background worker loop managed by Host.

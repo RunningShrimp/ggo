@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/RunningShrimp/ggo/core/contract"
@@ -114,11 +115,14 @@ type Limiter interface {
 
 // Message is the broker-agnostic envelope with raw payload and tracing headers.
 type Message struct {
-	Topic          string
-	Key            string
-	IdempotencyKey string
-	Headers        map[string]string
-	Payload        []byte
+	ID, Source, Type, Subject string
+	Time                      time.Time
+	ContentType, TraceParent  string
+	Topic                     string
+	Key                       string
+	IdempotencyKey            string
+	Headers                   map[string]string
+	Payload                   []byte
 }
 
 // Publisher sends messages to a topic or queue.
@@ -142,4 +146,39 @@ type ResponseCodec interface {
 // ErrorCodec encodes resolved structured errors into HTTP responses.
 type ErrorCodec interface {
 	EncodeError(w http.ResponseWriter, r *http.Request, err *contract.Error, status int, reqID, traceID string) error
+}
+
+// Delivery settles once. Ack and Nack must respect cancellation and be idempotent.
+type Delivery interface {
+	Message() Message
+	Ack(ctx context.Context) error
+	Nack(ctx context.Context, requeue bool) error
+}
+type SubscribeOptions struct {
+	ConsumerGroup         string
+	Concurrency, Prefetch int // default 1 and 16, respectively
+}
+type SubscribeOption func(*SubscribeOptions) error
+
+func subscribeOpt(valid bool, set func(*SubscribeOptions)) SubscribeOption {
+	return func(o *SubscribeOptions) error {
+		if o == nil || !valid {
+			return errors.New("spi: invalid subscription option")
+		}
+		set(o)
+		return nil
+	}
+}
+func WithConsumerGroup(group string) SubscribeOption {
+	return subscribeOpt(strings.TrimSpace(group) != "", func(o *SubscribeOptions) { o.ConsumerGroup = group })
+}
+func WithConcurrency(n int) SubscribeOption {
+	return subscribeOpt(n > 0, func(o *SubscribeOptions) { o.Concurrency = n })
+}
+func WithPrefetch(n int) SubscribeOption {
+	return subscribeOpt(n > 0, func(o *SubscribeOptions) { o.Prefetch = n })
+}
+
+type DeliverySubscriber interface {
+	SubscribeDelivery(ctx context.Context, topic string, fn func(context.Context, Delivery) error, opts ...SubscribeOption) error
 }

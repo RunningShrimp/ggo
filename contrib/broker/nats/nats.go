@@ -570,6 +570,9 @@ func (b *Broker) invoke(ctx context.Context, msg spi.Message, fn spi.Invoker, re
 		fields[strings.ToLower(k)] = v
 	}
 	m := &spi.CallMeta{Transport: "mq", Operation: msg.Topic, Metadata: fields, IdempotencyKey: msg.IdempotencyKey, TraceParent: fields["traceparent"]}
+	if msg.TraceParent != "" {
+		m.TraceParent = msg.TraceParent
+	}
 	m.Principal, m.HasPrincipal = contract.PrincipalFromContext(ctx)
 	_, err := spi.Chain(fn, b.cfg.invokers...)(ctx, m, req)
 	return err
