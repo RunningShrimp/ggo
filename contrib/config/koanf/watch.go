@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"sync"
 	"time"
 
@@ -60,7 +59,7 @@ func (s *Source) Watch(ctx context.Context) (<-chan spi.ConfigEvent, error) {
 		s.mu.Unlock()
 		return nil, errors.New("koanf: stopped or already watching")
 	}
-	pairs := slices.Clone(s.cfg.pairs)
+	providers := s.providers()
 	watchCtx, cancel := context.WithCancel(ctx)
 	s.cancel = cancel
 	s.wg.Add(1)
@@ -80,8 +79,8 @@ func (s *Source) Watch(ctx context.Context) (<-chan spi.ConfigEvent, error) {
 		}
 	})
 	count := 0
-	for _, pair := range pairs {
-		if w, ok := pair.Provider.(watcher); ok {
+	for _, p := range providers {
+		if w, ok := p.(watcher); ok {
 			count++
 			ready := make(chan error, 1)
 			s.wg.Go(func() {
@@ -90,6 +89,10 @@ func (s *Source) Watch(ctx context.Context) (<-chan spi.ConfigEvent, error) {
 						ready <- fmt.Errorf("koanf: watch panic: %v", p)
 					}
 				}()
+				if err := watchCtx.Err(); err != nil {
+					ready <- err
+					return
+				}
 				ready <- w.Watch(box.notify)
 			})
 			setup, stop := context.WithTimeout(watchCtx, time.Second)

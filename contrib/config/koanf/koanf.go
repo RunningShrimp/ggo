@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -176,16 +177,46 @@ func (s *Source) Load(ctx context.Context) (spi.ConfigEvent, error) {
 	return ev, nil
 }
 
+// Different layers may parse the same provider. Retain declaration order for
+// Load, but register and release each provider pointer just once. Hold s.mu.
+func (s *Source) providers() []koanf.Provider {
+	seen := make(map[koanf.Provider]bool)
+	var out []koanf.Provider
+	for _, pair := range s.cfg.pairs {
+		p := pair.Provider
+		if p == nil { // Factory not yet resolved.
+			continue
+		}
+		if reflect.TypeOf(p).Kind() == reflect.Pointer {
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func cleanup(hook string, fn func() error) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("koanf: %s panic: %v", hook, p)
+		}
+	}()
+	return fn()
+}
+
 func release(p koanf.Provider, watch bool) error {
 	if contract.IsNil(p) {
 		return nil
 	}
 	var err error
 	if u, ok := p.(interface{ Unwatch() error }); ok && watch {
-		err = u.Unwatch()
+		err = cleanup("Unwatch", u.Unwatch)
 	}
 	if c, ok := p.(io.Closer); ok {
-		err = errors.Join(err, c.Close())
+		err = errors.Join(err, cleanup("Close", c.Close))
 	}
 	return err
 }
@@ -201,18 +232,26 @@ func (s *Source) shutdown() {
 	if watching {
 		s.cancel()
 	}
-	pairs := slices.Clone(s.cfg.pairs)
+	providers := s.providers()
 	go func() {
 		defer close(s.done)
-		defer func() {
-			if p := recover(); p != nil {
-				s.stopErr = fmt.Errorf("koanf: provider shutdown panic: %v", p)
-			}
-		}()
-		for _, pair := range slices.Backward(pairs) {
-			s.stopErr = errors.Join(s.stopErr, release(pair.Provider, watching))
+		// Isolate slow providers without spawning one goroutine per layer.
+		// Hooks for a single provider still run sequentially.
+		jobs := make(chan int)
+		errs := make([]error, len(providers))
+		for range min(8, len(providers)) {
+			s.wg.Go(func() {
+				for i := range jobs {
+					errs[i] = release(providers[i], watching)
+				}
+			})
 		}
+		for i := range slices.Backward(providers) {
+			jobs <- i
+		}
+		close(jobs)
 		s.wg.Wait()
+		s.stopErr = errors.Join(errs...)
 	}()
 }
 func (s *Source) OnStop(ctx context.Context) error {
