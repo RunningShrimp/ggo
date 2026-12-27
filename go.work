@@ -6,6 +6,7 @@ use (
 	.
 	./analyzer
 	./cmd/ggo
+	./contrib/ai
 	./contrib/auth/oidc
 	./contrib/broker/kafka
 	./contrib/broker/nats
