@@ -53,15 +53,9 @@ func WithTraceExtractor(fn spi.TraceExtractor) PoolOption {
 }
 
 func WithInvokerMiddleware(mws ...spi.Middleware) PoolOption {
-	return func(c *Pool) error {
-		for _, mw := range mws {
-			if mw == nil {
-				return errors.New("nil invoker middleware")
-			}
-		}
-		c.invokers = append(c.invokers, mws...)
-		return nil
-	}
+	mws = slices.Clone(mws)
+	valid := !slices.ContainsFunc(mws, func(m spi.Middleware) bool { return m == nil })
+	return contract.CheckedOption(valid, "nil invoker middleware", func(p *Pool) { p.invokers = append(p.invokers, mws...) })
 }
 
 type Pool struct {
@@ -225,13 +219,10 @@ func (p *Pool) run(ctx context.Context, job Job) {
 	dead := job.attempt >= job.MaxRetries
 	if !dead {
 		if d := min(2*time.Second, p.retryBase<<min(job.attempt, 10)); d > 0 {
-			t := time.NewTimer(d)
 			select {
 			case <-ctx.Done():
-				t.Stop()
 			case <-p.stopCh:
-				t.Stop()
-			case <-t.C:
+			case <-time.After(d):
 			}
 		}
 		job.attempt++
@@ -260,14 +251,12 @@ func (p *Pool) closeQueue() {
 }
 func (p *Pool) Drain(ctx context.Context) error {
 	p.closeQueue()
-	t := time.NewTimer(p.drainTimeout)
-	defer t.Stop()
 	select {
 	case <-p.done:
 		return nil
 	case <-ctx.Done():
 		return fmt.Errorf("jobs: drain interrupted: %w", ctx.Err())
-	case <-t.C:
+	case <-time.After(p.drainTimeout):
 		return fmt.Errorf("jobs: drain exceeded %s", p.drainTimeout)
 	}
 }

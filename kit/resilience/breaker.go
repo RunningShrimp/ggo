@@ -77,9 +77,7 @@ func NewCircuitBreaker(opts ...BreakerOption) (*CircuitBreaker, error) {
 	if err := contract.ApplyOptions(b, opts, "resilience: nil option"); err != nil {
 		return nil, err
 	}
-	if b.windowSize > 0 {
-		b.ring = make([]bool, b.windowSize)
-	}
+	b.ring = make([]bool, b.windowSize)
 	return b, nil
 }
 

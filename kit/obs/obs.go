@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -43,11 +44,7 @@ func WithTraceExtractor(fn spi.TraceExtractor) LoggerOption {
 	return contract.CheckedOption(true, "", func(c *loggerCfg) { c.extractor = fn })
 }
 func WithSensitiveKeys(keys ...string) LoggerOption {
-	return contract.CheckedOption(true, "", func(c *loggerCfg) {
-		for _, k := range keys {
-			c.extraKeys = append(c.extraKeys, strings.ToLower(k))
-		}
-	})
+	return contract.CheckedOption(true, "", func(c *loggerCfg) { c.extraKeys = append(c.extraKeys, keys...) })
 }
 
 func NewLogger(opts ...LoggerOption) (*slog.Logger, error) {
@@ -67,16 +64,15 @@ func NewLogger(opts ...LoggerOption) (*slog.Logger, error) {
 }
 
 type traceHandler struct {
-	inner     slog.Handler
+	slog.Handler
 	extractor spi.TraceExtractor
 }
 
-func (h traceHandler) Enabled(ctx context.Context, l slog.Level) bool { return h.inner.Enabled(ctx, l) }
 func (h traceHandler) WithAttrs(as []slog.Attr) slog.Handler {
-	return traceHandler{h.inner.WithAttrs(as), h.extractor}
+	return traceHandler{h.Handler.WithAttrs(as), h.extractor}
 }
 func (h traceHandler) WithGroup(name string) slog.Handler {
-	return traceHandler{h.inner.WithGroup(name), h.extractor}
+	return traceHandler{h.Handler.WithGroup(name), h.extractor}
 }
 func (h traceHandler) Handle(ctx context.Context, r slog.Record) error {
 	r = r.Clone()
@@ -89,100 +85,62 @@ func (h traceHandler) Handle(ctx context.Context, r slog.Record) error {
 	} else if rid := contract.RequestIDFromContext(ctx); rid != "" {
 		r.AddAttrs(slog.String("request_id", rid))
 	}
-	return h.inner.Handle(ctx, r)
+	return h.Handler.Handle(ctx, r)
 }
 
 func isSensitive(key string, extra []string) bool {
 	k := strings.ToLower(key)
-	for _, s := range []string{"password", "passwd", "secret", "token", "api_key", "apikey", "x-api-key", "authorization", "cookie", "private_key", "credential", "credit_card", "id_card"} {
-		if strings.Contains(k, s) {
-			return true
-		}
-	}
-	return slices.Contains(extra, k)
+	keys := []string{"password", "passwd", "secret", "token", "api_key", "apikey", "api-key", "authorization", "cookie", "private_key", "credential", "credit_card", "id_card"}
+	return slices.ContainsFunc(keys, func(s string) bool { return strings.Contains(k, s) }) ||
+		slices.ContainsFunc(extra, func(s string) bool { return strings.EqualFold(key, s) })
 }
-func isSensitiveVal(v string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(v)), "bearer ")
-}
+
+var credentialValue = regexp.MustCompile("(?i)bearer[[:space:]]+|(?:authorization|cookie|password|passwd|secret|credential|token|api[-_]?key)[[:space:]]*[:=]")
+
+func isSensitiveVal(v string) bool { return credentialValue.MatchString(v) }
 func scrubAttr(groups []string, a slog.Attr, extra []string) slog.Attr {
-	for _, g := range groups {
-		if isSensitive(g, extra) {
-			return slog.String(a.Key, "[REDACTED]")
-		}
-	}
-	if isSensitive(a.Key, extra) {
+	if isSensitive(a.Key, extra) || slices.ContainsFunc(groups, func(k string) bool { return isSensitive(k, extra) }) {
 		return slog.String(a.Key, "[REDACTED]")
 	}
-	switch a.Value.Kind() {
-	case slog.KindString:
-		if isSensitiveVal(a.Value.String()) {
-			return slog.String(a.Key, "[REDACTED]")
-		}
-	case slog.KindGroup:
-		gs := a.Value.Group()
-		out := make([]any, len(gs))
-		ng := append(slices.Clone(groups), a.Key)
-		for i, g := range gs {
-			out[i] = scrubAttr(ng, g, extra)
-		}
-		return slog.Group(a.Key, out...)
-	case slog.KindAny:
-		if v, ok := scrubAny(a.Value.Any(), extra, map[uintptr]bool{}); ok {
-			return slog.Any(a.Key, v)
-		}
+	if a.Value.Kind() == slog.KindAny || a.Value.Kind() == slog.KindString {
+		return slog.Any(a.Key, scrubAny(a.Key, a.Value.Any(), extra, map[uintptr]bool{}))
 	}
 	return a
 }
-func scrubAny(v any, extra []string, seen map[uintptr]bool) (any, bool) {
+func scrubAny(key string, v any, extra []string, seen map[uintptr]bool) any {
+	if isSensitive(key, extra) {
+		return "[REDACTED]"
+	}
 	switch tv := v.(type) {
 	case string:
 		if isSensitiveVal(tv) {
-			return "[REDACTED]", true
+			return "[REDACTED]"
 		}
-	case map[string]any:
-		ptr := reflect.ValueOf(tv).Pointer()
-		if ptr != 0 && seen[ptr] {
-			return "<cycle>", true
-		}
-		seen[ptr] = true
-		defer delete(seen, ptr)
-		cp := make(map[string]any, len(tv))
-		for k, val := range tv {
-			if isSensitive(k, extra) {
-				cp[k] = "[REDACTED]"
-			} else if nv, ok := scrubAny(val, extra, seen); ok {
-				cp[k] = nv
-			} else {
-				cp[k] = val
-			}
-		}
-		return cp, true
 	case map[string]string:
 		cp := make(map[string]string, len(tv))
-		for k, val := range tv {
-			if isSensitive(k, extra) || isSensitiveVal(val) {
-				cp[k] = "[REDACTED]"
-			} else {
-				cp[k] = val
-			}
+		for k, x := range tv {
+			cp[k] = scrubAny(k, x, extra, seen).(string)
 		}
-		return cp, true
-	case []any:
+		return cp
+	case map[string]any, []any:
 		ptr := reflect.ValueOf(tv).Pointer()
-		if ptr != 0 && len(tv) > 0 && seen[ptr] {
-			return "<cycle>", true
+		if seen[ptr] {
+			return "<cycle>"
 		}
 		seen[ptr] = true
 		defer delete(seen, ptr)
-		cp := make([]any, len(tv))
-		for i, val := range tv {
-			if nv, ok := scrubAny(val, extra, seen); ok {
-				cp[i] = nv
-			} else {
-				cp[i] = val
+		if items, ok := tv.([]any); ok {
+			cp := make([]any, len(items))
+			for i, x := range items {
+				cp[i] = scrubAny("", x, extra, seen)
 			}
+			return cp
 		}
-		return cp, true
+		cp := map[string]any{}
+		for k, x := range tv.(map[string]any) {
+			cp[k] = scrubAny(k, x, extra, seen)
+		}
+		return cp
 	}
-	return v, false
+	return v
 }

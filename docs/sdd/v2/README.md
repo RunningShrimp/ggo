@@ -68,7 +68,7 @@ flowchart LR
 | `kit/auth` | `RequireRoleCodec`, `RequirePermCodec` | Stage 0 |
 | `kit/resilience` | `RateLimitOption`, `WithErrorCodec`, `RateLimitWithOptions`, `MaxInFlightWithCodec` | Stage 0 |
 | `kit/obs` | `WithReadinessGate(func() bool)` | Stage 0 |
-| `kit/obs` | `TraceBuffer` | Stage 3（仅 loopback + `GGO_DEV_TRACE_INSPECT=1` 启用） |
+| `kit/obs` | `SpanRecord`, `TraceQuery`, `TraceQueryResult`, `TraceBufferOption`, `WithTraceBufferMaxSpans`, `WithTraceBufferMaxBytes`, `WithTraceBufferTTL`, `WithTraceBufferSensitiveKeys`, `TraceBuffer`, `NewTraceBuffer`, `Record`, `Query`, `Handler`, `WithTraceBuffer` | Stage 3（仅 loopback + `GGO_DEV_TRACE_INSPECT=1` 启用） |
 | `testkit/spitest` | `TxProbe`（`Insert(ctx context.Context, key string) error`、`Exists(ctx context.Context, key string) (bool, error)`） | Stage 0 事务可见性探针 |
 | `testkit/spitest` | `TestConfigSource`, `TestRegistryDiscovery`, `TestTxManager`, `TestLimiter`, `TestBroker`, `TestComponentLifecycle` | Stage 0 |
 | `kit/client` | `Selector`, `NewSelector(opts ...SelectorOption)`, `WithDiscovery(spi.Discovery)`, `WithSwimlaneFallback`, `NewGRPCResolverBuilder(opts ...ResolverOption)`, `WithResolverSelector(*Selector)`, `Balancer`（`P2C`, `WRR`）, `Filter`, `ErrNoMatchingInstances`, `OutboundClient`, `ErrCircuitOpen`, `W3CTraceBaggagePropagator`, `GRPCResolverBuilder`, `WithResolverTarget(GRPCResolverTarget)` | Stage 1 |
@@ -96,6 +96,7 @@ flowchart LR
 | `contrib/registry/etcd` | Stage 1 | `etcd/clientv3` 租约注册与 Watch |
 | `contrib/resilience/sentinel` | Stage 1 | `alibaba/sentinel-golang` 动态流控适配器 |
 | `contrib/transport/grpc/grpctest` | Stage 2 | `NewClient(t testing.TB, register func(grpc.ServiceRegistrar)) *grpc.ClientConn` |
+| `contrib/obs/otel` | Stage 3 | `NewTraceBufferProcessor(buf *obs.TraceBuffer) sdktrace.SpanProcessor` |
 | `contrib/obs/otel/oteltest` | Stage 2 | `RecordedSpans(rec *tracetest.SpanRecorder) []testkit.RecordedSpan` |
 | `contrib/transport/grpc` | Stage 1 | `NewResolverBuilder(*client.GRPCResolverBuilder) resolver.Builder` |
 | `contrib/defaults` | Stage 1 | `NewEnterpriseHostSuite(opts ...Option)`（方案 A，`Option`, `WithServiceName`, `WithOIDC`, `WithHTTP`, `WithAdminAddr`, `WithLimiter`, `WithTracing`） |

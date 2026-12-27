@@ -35,13 +35,7 @@ type apiKeySet struct {
 }
 
 func WithHeader(name string) APIKeyOption {
-	return func(s *apiKeySet) error {
-		if name == "" {
-			return errors.New("auth: empty header")
-		}
-		s.header = name
-		return nil
-	}
+	return contract.CheckedOption(name != "", "auth: empty header", func(s *apiKeySet) { s.header = name })
 }
 func WithKey(e APIKeyEntry) APIKeyOption {
 	return func(s *apiKeySet) error {

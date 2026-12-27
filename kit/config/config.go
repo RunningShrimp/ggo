@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,7 +44,7 @@ func WithRoot(dir string) Option {
 	return contract.CheckedOption(dir != "", "config: empty root", func(l *loader) { l.root = dir })
 }
 func WithEnv(e string) Option {
-	return contract.CheckedOption(e != "" && safeEnv(e), "config: bad env", func(l *loader) { l.env = e })
+	return contract.CheckedOption(safeEnv.MatchString(e), "config: bad env", func(l *loader) { l.env = e })
 }
 func WithEnvPrefix(p string) Option {
 	return contract.CheckedOption(p != "", "config: empty prefix", func(l *loader) { l.prefix = p })
@@ -69,10 +69,7 @@ func WithValidator(fn func(any) error) Option {
 
 func newLoader(opts []Option) (*loader, error) {
 	l := &loader{}
-	if err := contract.ApplyOptions(l, opts, "config: nil option"); err != nil {
-		return nil, err
-	}
-	return l, nil
+	return l, contract.ApplyOptions(l, opts, "config: nil option")
 }
 
 func Load[T any](opts ...Option) (*T, error) {
@@ -166,14 +163,13 @@ func build[T any](l *loader, overrides ...spi.ConfigEvent) (*T, error) {
 		return nil, err
 	}
 	if v, ok := any(cfg).(interface{ Validate() error }); ok {
-		if err := v.Validate(); err != nil {
-			return nil, fmt.Errorf("config: validate: %w", err)
-		}
+		err = v.Validate()
 	}
-	if l.validator != nil {
-		if err := l.validator(cfg); err != nil {
-			return nil, fmt.Errorf("config: validate: %w", err)
-		}
+	if err == nil && l.validator != nil {
+		err = l.validator(cfg)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("config: validate: %w", err)
 	}
 	return cfg, nil
 }
@@ -191,8 +187,7 @@ func jsonFiles(l *loader) []string {
 
 type Dynamic[T any] struct {
 	cur       atomic.Pointer[T]
-	mu        sync.Mutex
-	version   string
+	version   string // owned by the single watch loop
 	registry  sync.Mutex
 	callbacks []*OnChangeFunc[T]
 }
@@ -261,10 +256,9 @@ func Watch[T any](ctx context.Context, src spi.ConfigSource, onErr func(error), 
 	if err != nil {
 		return nil, err
 	}
-	if ch == nil {
-		return d, nil
+	if ch != nil {
+		go d.loop(ctx, ch, l, onErr)
 	}
-	go d.loop(ctx, ch, l, onErr)
 	return d, nil
 }
 
@@ -290,8 +284,6 @@ func (d *Dynamic[T]) handle(ev spi.ConfigEvent, l *loader, onErr func(error)) {
 				uerr = fmt.Errorf("config: reload panic: %v", r)
 			}
 		}()
-		d.mu.Lock()
-		defer d.mu.Unlock()
 		if !versionNewer(ev.Version, d.version) {
 			uerr = fmt.Errorf("config: out-of-order version %q", ev.Version)
 		} else if next, err := build[T](l, ev); err != nil {
@@ -315,23 +307,18 @@ func (d *Dynamic[T]) handle(ev spi.ConfigEvent, l *loader, onErr func(error)) {
 	}
 }
 
+var contentID = regexp.MustCompile("^[[:xdigit:]]{64}$")
+
 func versionNewer(next, cur string) bool {
-	if cur == "" {
-		return true
-	}
-	if next == "" {
-		return false
+	if cur == "" || next == "" {
+		return cur == ""
 	}
 	if a, b := parseVer(next), parseVer(cur); a != nil && b != nil {
 		return slices.Compare(a, b) > 0
 	}
 	// SHA-256 content IDs from mounted and Koanf sources have no ordering.
-	if len(next) == 64 && len(cur) == 64 {
-		_, a := hex.DecodeString(next)
-		_, b := hex.DecodeString(cur)
-		if a == nil && b == nil {
-			return next != cur
-		}
+	if contentID.MatchString(next) && contentID.MatchString(cur) {
+		return next != cur
 	}
 	return next > cur
 }
@@ -362,11 +349,10 @@ func Redact[T any](v *T) map[string]any {
 	if rv.Kind() != reflect.Struct {
 		return nil
 	}
-	out, _ := redact(rv, map[visitKey]bool{}).(map[string]any)
-	if out == nil {
-		return map[string]any{}
+	if out, ok := redact(rv, map[visitKey]bool{}).(map[string]any); ok {
+		return out
 	}
-	return out
+	return map[string]any{}
 }
 
 func hasTextMarshaler(v reflect.Value) bool {
@@ -395,8 +381,7 @@ func redact(v reflect.Value, seen map[visitKey]bool) any {
 			return v.Interface()
 		}
 		out, exported := map[string]any{}, 0
-		for i := range v.Type().NumField() {
-			f, fv := v.Type().Field(i), v.Field(i)
+		for f, fv := range v.Fields() {
 			if !f.IsExported() {
 				continue
 			}
@@ -458,8 +443,7 @@ func applyJSON(v reflect.Value, data []byte) error {
 }
 
 func fixDurations(v reflect.Value, node map[string]any) {
-	for i := range v.Type().NumField() {
-		f, fv := v.Type().Field(i), v.Field(i)
+	for f, fv := range v.Fields() {
 		if !f.IsExported() {
 			continue
 		}
@@ -467,15 +451,10 @@ func fixDurations(v reflect.Value, node map[string]any) {
 			fixDurations(fv, node)
 			continue
 		}
-		raw, ok := node[jsonName(f)]
-		if !ok {
-			continue
-		}
-		if fv.Type() == reflect.TypeFor[time.Duration]() {
-			if s, ok := raw.(string); ok {
-				if d, err := time.ParseDuration(s); err == nil {
-					node[jsonName(f)] = int64(d)
-				}
+		raw := node[jsonName(f)]
+		if s, ok := raw.(string); ok && fv.Type() == reflect.TypeFor[time.Duration]() {
+			if d, err := time.ParseDuration(s); err == nil {
+				node[jsonName(f)] = int64(d)
 			}
 		} else if sub, ok := raw.(map[string]any); ok && fv.Kind() == reflect.Struct && !isText(fv) {
 			fixDurations(fv, sub)
@@ -490,12 +469,7 @@ func readSecret(rootDir, path string) ([]byte, error) {
 	if path == "" {
 		return nil, errors.New("empty path")
 	}
-	root, err := os.OpenRoot(rootDir)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = root.Close() }()
-	f, err := root.Open(path)
+	f, err := os.OpenInRoot(rootDir, path)
 	if err != nil {
 		return nil, err
 	}
@@ -508,8 +482,7 @@ func readSecret(rootDir, path string) ([]byte, error) {
 }
 
 func walk(v reflect.Value, path string, fn func(reflect.StructField, reflect.Value, string) error) error {
-	for i := range v.Type().NumField() {
-		f, fv := v.Type().Field(i), v.Field(i)
+	for f, fv := range v.Fields() {
 		if !f.IsExported() {
 			continue
 		}
@@ -591,8 +564,4 @@ func camelToSnake(s string) string {
 	return b.String()
 }
 
-func safeEnv(env string) bool {
-	return strings.IndexFunc(env, func(r rune) bool {
-		return !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_')
-	}) == -1
-}
+var safeEnv = regexp.MustCompile("^[A-Za-z0-9_-]+$")

@@ -27,18 +27,16 @@ type adminCfg struct {
 	logger          *slog.Logger
 	pprof           *bool
 	allowPublicBind bool
+	traces          *TraceBuffer
 }
 
 func WithAdminName(v string) AdminOption { return func(c *adminCfg) error { c.name = v; return nil } }
 func WithAdminAddr(v string) AdminOption { return func(c *adminCfg) error { c.addr = v; return nil } }
 func WithReadinessGate(fn func() bool) AdminOption {
-	return func(c *adminCfg) error {
-		if fn == nil {
-			return errors.New("obs: nil readiness gate")
-		}
-		c.readinessGate = fn
-		return nil
-	}
+	return contract.CheckedOption(fn != nil, "obs: nil readiness gate", func(c *adminCfg) { c.readinessGate = fn })
+}
+func WithTraceBuffer(buf *TraceBuffer) AdminOption {
+	return contract.CheckedOption(buf != nil, "obs: nil trace buffer", func(c *adminCfg) { c.traces = buf })
 }
 func WithHealthRunner(h *host.HealthRunner) AdminOption {
 	return func(c *adminCfg) error { c.health = h; return nil }
@@ -47,13 +45,7 @@ func WithMetricsHandler(h http.Handler) AdminOption {
 	return func(c *adminCfg) error { c.metrics = h; return nil }
 }
 func WithAdminLogger(l *slog.Logger) AdminOption {
-	return func(c *adminCfg) error {
-		if l == nil {
-			return errors.New("obs: nil admin logger")
-		}
-		c.logger = l
-		return nil
-	}
+	return contract.CheckedOption(l != nil, "obs: nil admin logger", func(c *adminCfg) { c.logger = l })
 }
 func WithPprof(on bool) AdminOption { return func(c *adminCfg) error { c.pprof = &on; return nil } }
 func WithAllowPublicAdminBind(on bool) AdminOption {
@@ -82,6 +74,16 @@ func NewAdminServer(opts ...AdminOption) (*AdminServer, error) {
 		return nil, fmt.Errorf("obs: admin addr %q must be loopback/private", c.addr)
 	}
 	mux := http.NewServeMux()
+	if c.traces != nil {
+		switch {
+		case os.Getenv("GGO_DEV_TRACE_INSPECT") != "1":
+			c.logger.Warn("trace buffer disabled, set GGO_DEV_TRACE_INSPECT=1 for local development")
+		case c.allowPublicBind || hp != "127.0.0.1" && hp != "::1" && hp != "localhost":
+			return nil, errors.New("obs: trace inspection requires loopback-only admin")
+		default:
+			mux.Handle("/debug/traces", c.traces.Handler())
+		}
+	}
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		rep := host.HealthReport{Status: "ok", Ready: true}

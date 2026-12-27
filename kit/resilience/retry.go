@@ -80,12 +80,10 @@ func Retry(ctx context.Context, fn func(context.Context, int) error, opts ...Ret
 		if c.onRetry != nil {
 			c.onRetry(attempt, err, d)
 		}
-		t := time.NewTimer(d)
 		select {
 		case <-ctx.Done():
-			t.Stop()
 			return ctx.Err()
-		case <-t.C:
+		case <-time.After(d):
 		}
 		limit += min(limit, c.maxDelay-limit)
 	}
@@ -152,15 +150,14 @@ func (rt *outboundRT) RoundTrip(req *http.Request) (*http.Response, error) {
 				}
 			}()
 		}
+		var err error
 		clone := req.Clone(aCtx)
 		if attempt > 1 && req.GetBody != nil {
-			b, err := req.GetBody()
+			clone.Body, err = req.GetBody()
 			if err != nil {
 				return err
 			}
-			clone.Body = b
 		}
-		var err error
 		statusRetry := false
 		do := func(c context.Context) error {
 			resp, err = rt.base.RoundTrip(clone.WithContext(c))
