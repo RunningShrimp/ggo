@@ -172,3 +172,30 @@ func TestSmokeCallRejectsUnrelatedSpans(t *testing.T) {
 		t.Errorf("unexpected cross-trace data: %s", text)
 	}
 }
+
+func TestSmokeCallDevPeerTrace(t *testing.T) {
+	var calls atomic.Int32
+	endpoint := func(name string) string {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/debug/traces" {
+				_, _ = fmt.Fprintf(w, `{"total":1,"spans":[{"trace_id":%q,"service":%q}]}`, r.URL.Query().Get("trace_id"), name)
+			} else {
+				calls.Add(1)
+			}
+		}))
+		t.Cleanup(ts.Close)
+		return ts.URL
+	}
+	a, b := endpoint("order-svc"), endpoint("inventory-svc")
+	t.Setenv("GGO_DEV_TRACE_PEERS", b)
+	s := connect(t, WithRoot(t.TempDir()))
+	args := map[string]any{"method": "GET", "url": a, "admin_url": a}
+	text, failed := callText(t, s, "ggo_smoke_call", args)
+	if failed || !strings.Contains(text, "order-svc") || !strings.Contains(text, "inventory-svc") {
+		t.Fatalf("missing peer span %s", text)
+	}
+	t.Setenv("GGO_DEV_TRACE_PEERS", "http://example.invalid")
+	if _, failed = callText(t, s, "ggo_smoke_call", args); !failed || calls.Load() != 1 {
+		t.Fatal("must validate every peer before sending the request")
+	}
+}

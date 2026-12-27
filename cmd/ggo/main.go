@@ -5,16 +5,20 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/RunningShrimp/ggo/analyzer"
+	"github.com/RunningShrimp/ggo/cmd/ggo/internal/dev"
 	"github.com/RunningShrimp/ggo/cmd/ggo/mcp"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -30,27 +34,15 @@ func run(args []string) int {
 		usage()
 		return 2
 	}
+	commands := map[string]func([]string) int{
+		"dev": cmdDev, "add": cmdAdd, "new": cmdNew, "gen": cmdGen,
+		"check": cmdCheck, "map": cmdMap, "docs": cmdDocs, "sdk": cmdSDK,
+		"delta": cmdDelta, "baseline": cmdBaseline, "mcp": cmdMCP,
+	}
+	if fn := commands[args[0]]; fn != nil {
+		return fn(args[1:])
+	}
 	switch args[0] {
-	case "add":
-		return cmdAdd(args[1:])
-	case "new":
-		return cmdNew(args[1:])
-	case "gen":
-		return cmdGen(args[1:])
-	case "check":
-		return cmdCheck(args[1:])
-	case "map":
-		return cmdMap(args[1:])
-	case "docs":
-		return cmdDocs(args[1:])
-	case "sdk":
-		return cmdSDK(args[1:])
-	case "delta":
-		return cmdDelta(args[1:])
-	case "baseline":
-		return cmdBaseline(args[1:])
-	case "mcp":
-		return cmdMCP(args[1:])
 	case "version":
 		fmt.Printf("ggo %s\n", version)
 		return 0
@@ -62,6 +54,49 @@ func run(args []string) int {
 		usage()
 		return 2
 	}
+}
+
+func cmdDev(args []string) int {
+	op := "run"
+	if len(args) > 0 && (args[0] == "down" || args[0] == "status") {
+		op, args = args[0], args[1:]
+	}
+	fs := newFlags("ggo dev")
+	config := fs.String("config", "ggo.dev.yaml", "project configuration")
+	format := fs.String("format", "text", "text|json")
+	if fs.Parse(args) != nil || fs.NArg() != 0 || (*format != "text" && *format != "json") {
+		return 2
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	r, err := dev.NewRunner(ctx, dev.WithConfigPath(*config))
+	if errors.Is(err, exec.ErrNotFound) {
+		return missingTool(*format, "ggo-dev", "podman")
+	}
+	var status dev.StatusReport
+	if err == nil {
+		switch op {
+		case "status":
+			status, err = r.Status(ctx)
+		case "down":
+			err = r.Down(ctx, true)
+		case "run":
+			err = r.Run(ctx)
+		}
+	}
+	if err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintln(os.Stderr, "ggo dev:", err)
+		return 1
+	}
+	if op == "status" {
+		if *format == "json" {
+			return writeJSON(status, false)
+		}
+		fmt.Printf("%s containers=%v services=%v\n", status.Project, status.Containers, status.Services)
+	} else if *format == "json" {
+		return writeJSON(map[string]bool{"stopped": true}, false)
+	}
+	return 0
 }
 
 func cmdCheck(args []string) int {
@@ -263,13 +298,14 @@ func failMsg(cmd string, err error) int {
 func usage() {
 	fmt.Print(`ggo — gGo framework harness CLI
 Usage:
+  ggo dev [status|down]       manage local services (--config=ggo.dev.yaml)
   ggo new <app> [flags]       scaffold Clean Arch starter project
   ggo add <contrib> [flags]   add a catalog adapter (--root=DIR, --dry-run)
   ggo gen adapter <port> <name>  scaffold an independent adapter (--root=DIR)
   ggo gen module <name>       generate vertical-slice module
   ggo check [flags]           run analyzer gate (--workspace, --config=ggo.json)
   ggo map [flags]             AST route/auth/dep map (--workspace, --snapshot)
-  ggo docs [flags]            emit OpenAPI and layered llms indexes
+  ggo docs [flags]            emit OpenAPI, llms indexes and optional telemetry (--otel-weaver, --weaver-check)
   ggo sdk gen [flags]         wrap oapi-codegen / openapi-generator
   ggo delta [flags]           contract diff (--kind=openapi|proto|asyncapi)
   ggo baseline prune [flags]  remove stale baseline entries

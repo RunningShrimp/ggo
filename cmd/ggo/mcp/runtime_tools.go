@@ -200,10 +200,21 @@ func (h *harness) toolSmoke(ctx context.Context, _ *sdkmcp.CallToolRequest, in s
 		}
 		req.Header.Set(k, v)
 	}
-	var admin *url.URL
+	var admins []*url.URL
 	if in.FetchTraces == nil || *in.FetchTraces {
-		if admin, err = adminURL(in.AdminURL); err != nil {
-			return nil, out, err
+		urls := []string{in.AdminURL}
+		if peers := os.Getenv("GGO_DEV_TRACE_PEERS"); peers != "" {
+			urls = append(urls, strings.SplitN(peers, ",", 8)...)
+		}
+		if len(urls) > 8 {
+			return nil, out, errors.New("too many trace peers")
+		}
+		for _, raw := range urls {
+			admin, err := adminURL(strings.TrimSpace(raw))
+			if err != nil {
+				return nil, out, err
+			}
+			admins = append(admins, admin)
 		}
 	}
 	var doc *contract.Snapshot
@@ -229,15 +240,16 @@ func (h *harness) toolSmoke(ctx context.Context, _ *sdkmcp.CallToolRequest, in s
 			out.ContractIssues = []string{err.Error()}
 		}
 	}
-	if admin != nil {
+	for _, admin := range admins {
 		for attempt := 0; attempt < 3; attempt++ {
 			traces, err := readTraces(ctx, admin, traceInspectIn{TraceID: out.TraceID})
 			if err != nil {
 				out.TraceError = err.Error()
 				break
 			}
-			out.Spans, out.Truncated = traces.Spans, traces.Truncated
-			if len(out.Spans) != 0 || attempt == 2 {
+			out.Spans = append(out.Spans, traces.Spans...)
+			out.Truncated = out.Truncated || traces.Truncated
+			if len(traces.Spans) != 0 || attempt == 2 {
 				break
 			}
 			select {
