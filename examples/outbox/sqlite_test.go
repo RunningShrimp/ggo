@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -108,5 +110,59 @@ func TestOutboxSQLStore_SQLiteClaimAndRetry(t *testing.T) {
 	check(t, db.QueryRowContext(ctx, "SELECT count(*) FROM ggo_outbox WHERE status='dead_letter' AND last_error='poison' AND attempts=3").Scan(&count))
 	if count != 1 {
 		t.Fatalf("dead letters: %d", count)
+	}
+}
+
+func TestSQLInboxAtomic(t *testing.T) {
+	ctx := t.Context()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "inbox.db")+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	check(t, err)
+	defer db.Close()
+	ddl, err := os.ReadFile("../../kit/outbox/sqlite.sql")
+	check(t, err)
+	_, err = db.ExecContext(ctx, string(ddl))
+	check(t, err)
+	s, err := outbox.NewSQLStore(outbox.WithDB(db), outbox.WithDialect(outbox.DialectSQLite))
+	check(t, err)
+	var inbox outbox.InboxStore = s
+	for i := range 20 {
+		t.Run("same-key", func(t *testing.T) {
+			dup, e := inbox.MarkSeen(ctx, "consumer", "id", time.Hour)
+			check(t, e)
+			if dup != (i > 0) {
+				t.Fatal("bad claim")
+			}
+		})
+	}
+	check(t, inbox.Delete(ctx, "consumer", "id"))
+	if dup, err := inbox.MarkSeen(ctx, "consumer", "id", time.Hour); dup || err != nil {
+		t.Fatal(dup, err)
+	}
+
+	db.SetMaxOpenConns(4)
+	var wg sync.WaitGroup
+	var winners atomic.Int32
+	for range 20 {
+		wg.Go(func() {
+			dup, e := inbox.MarkSeen(ctx, "parallel", "id", time.Hour)
+			if e != nil {
+				t.Error(e)
+			} else if !dup {
+				winners.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if winners.Load() != 1 {
+		t.Fatal(winners.Load())
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE ggo_inbox SET expires_at=CURRENT_TIMESTAMP WHERE consumer='parallel'"); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := s.PurgeExpired(ctx, time.Now().Add(time.Second)); err != nil || deleted != 1 {
+		t.Fatalf("purge %d: %v", deleted, err)
+	}
+	if dup, err := inbox.MarkSeen(ctx, "consumer", "id", time.Hour); err != nil || !dup {
+		t.Fatal("purge affected live entry")
 	}
 }

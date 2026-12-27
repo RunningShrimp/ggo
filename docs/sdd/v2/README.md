@@ -76,7 +76,7 @@ flowchart LR
 | `kit/outbox` | `Store`, `Relay`, `InboxStore` | Stage 2 |
 | `kit/outbox` | `DBTX`, `TxExtractor`, `Record`, `ClaimRequest`, `Status`（`StatusPending`、`StatusLeased`、`StatusPublished`、`StatusDeadLetter`） | Stage 2 事务边界与消息租约 |
 | `kit/outbox` | `Dialect`（`DialectPostgres`、`DialectSQLite`）、`SQLStore`、`SQLStoreOption`、`NewSQLStore`、`WithDB`、`WithDialect`、`WithTableName`、`WithInboxTableName`、`WithTxExtractor`、`WithDefaultMaxAttempts` | Stage 2 SQL 实现遵循 `Store` 的 `Enqueue`、`Claim`、`MarkPublished`、`Reschedule` 和 `MarkDeadLetter` 签名 |
-| `kit/outbox` | `RelayOption`, `NewRelay`, `Flush`, `Run`, `AsTransport`，选项逐项见 Stage 2 §3.1.2。内存去重使用 `MemoryInbox`, `NewMemoryInbox`, `InboxOption`, `WithMaxEntries` | Stage 2 |
+| `kit/outbox` | `RelayOption`, `NewRelay`, `Flush`, `Run`, `AsTransport`，选项逐项见 Stage 2 §3.1.2。内存去重使用 `MemoryInbox`, `NewMemoryInbox`, `InboxOption`, `WithMaxEntries`，SQL 清理使用 `(*SQLStore).PurgeExpired(context.Context, time.Time) (int64, error)` | Stage 2 |
 | `kit/resilience` | `IdempotencyMiddleware`, `IdempotencyHTTPMiddleware`, `IdempotencyOption`，选项逐项见 Stage 2 §3.2.2 | Stage 2 |
 | `testkit` | `RPCClient`, `MemoryBroker`, `RecordedSpan`, `ReplayController` 与 Stage 2 §3.8 列出的构造器和断言 | Stage 2 |
 
@@ -107,7 +107,7 @@ flowchart LR
 | `cmd/ggo` | `ggo add`, `ggo gen adapter` | Stage 1 |
 | `analyzer` | `GGO010`–`GGO014`（gRPC/Connect/MQ 鉴权、`WithinTx` 内 RPC、非 Outbox 双写、野生 goroutine / `httpx.Context` 泄漏、OTel 高基数属性） | Stage 2 |
 | `analyzer` | `WorkspaceModule`, `DiscoverWorkspace`, `Violation.Module` | Stage 2 |
-| `cmd/ggo/internal/contract` | `ServiceNode`, `TopologyEdge`, `MapReport.Services`, `MapReport.Edges`, `MapReport.Impact` 和 Stage 2 §3.6.1 定义的六个 Delta 类型常量 | Stage 2 |
+| `cmd/ggo/internal/contract` | `ServiceNode`, `TopologyEdge`, `MapReport.Services`, `MapReport.Edges`, `MapReport.Impact`, `Operation.Parameters[].Schema json.RawMessage` 和 Stage 2 §3.6.1 定义的六个 Delta 类型常量 | Stage 2 |
 | `cmd/ggo` | `ggo delta --kind openapi\|proto\|asyncapi`, `ggo docs`, `ggo check --workspace`, `ggo map --workspace` | Stage 2 |
 | `cmd/ggo` | `ggo dev`, `ggo docs --otel-weaver` | Stage 3 |
 | `cmd/ggo/mcp` | `ggo_trace_inspect`, `ggo_smoke_call` | Stage 3 |

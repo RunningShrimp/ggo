@@ -1,0 +1,184 @@
+package outbox_test
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/RunningShrimp/ggo/core/host"
+	"github.com/RunningShrimp/ggo/core/spi"
+	"github.com/RunningShrimp/ggo/kit/outbox"
+)
+
+type publishFunc func(context.Context, spi.Message) error
+
+func (f publishFunc) Publish(c context.Context, m spi.Message) error { return f(c, m) }
+
+type repository struct {
+	outbox.Store
+	batch       []outbox.Record
+	now         time.Time
+	acks        atomic.Int32
+	retry, dead atomic.Int32
+}
+
+func (r *repository) Claim(ctx context.Context, req outbox.ClaimRequest) ([]outbox.Record, error) {
+	if req.OwnerID == "" || req.LeaseTTL != 30*time.Second || req.Limit != 32 {
+		return nil, errors.New("bad default claim")
+	}
+	return r.batch, ctx.Err()
+}
+func (r *repository) MarkPublished(c context.Context, id, owner string, at time.Time) error {
+	if _, ok := c.Deadline(); !ok || c.Err() != nil || owner == "" {
+		return errors.New("unbounded or cancelled ack")
+	}
+	r.acks.Add(1)
+	return nil
+}
+func (r *repository) MarkDeadLetter(_ context.Context, id, owner string, n int, msg string, at time.Time) error {
+	if msg == "" || n != 3 || id != "poison" {
+		return errors.New("bad dead letter")
+	}
+	r.dead.Add(1)
+	return nil
+}
+func (r *repository) Reschedule(_ context.Context, id, owner string, n int, at time.Time, msg string) error {
+	if n != 2 || msg == "" || !at.Equal(r.now.Add(time.Second/2)) {
+		return errors.New("bad retry")
+	}
+	r.retry.Add(1)
+	return nil
+}
+func relay(t *testing.T, s *repository, f publishFunc, opts ...outbox.RelayOption) *outbox.Relay {
+	t.Helper()
+	r, e := outbox.NewRelay(append([]outbox.RelayOption{outbox.WithStore(s), outbox.WithPublisher(f)}, opts...)...)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return r
+}
+func TestOutboxRelay_PoisonPillDoesNotBlockBatch(t *testing.T) {
+	now := time.Now()
+	m := outbox.Record{ID: "ok", Topic: "orders", Key: "entity", EventType: "paid", Subject: "s", Source: "/go", TraceParent: "tp", CreatedAt: now, IdempotencyKey: "k", ContentType: "application/json", Headers: map[string]string{"a": "b"}, Payload: []byte("{}")}
+	s := &repository{now: now, batch: []outbox.Record{{ID: "poison", Attempts: 2, MaxAttempts: 3}, {ID: "retry", Attempts: 1}, m}}
+	var callback atomic.Int32
+	r := relay(t, s, func(ctx context.Context, msg spi.Message) error {
+		if msg.ID == "poison" {
+			panic("bad")
+		}
+		if msg.ID == "retry" {
+			return errors.New("retry")
+		}
+		if !reflect.DeepEqual(msg, spi.Message{ID: "ok", Topic: "orders", Key: "entity", Type: "paid", Subject: "s", Source: "/go", TraceParent: "tp", Time: now, IdempotencyKey: "k", ContentType: "application/json", Headers: m.Headers, Payload: m.Payload}) {
+			return errors.New("envelope mismatch")
+		}
+		return nil
+	}, outbox.WithClock(func() time.Time { return now }), outbox.WithRand(func(n int64) int64 { return n / 2 }), outbox.WithConcurrency(2), outbox.WithOnDeadLetter(func(context.Context, outbox.Record, error) { callback.Add(1); panic("hook") }))
+	p, n, d, err := r.Flush(t.Context())
+	if err != nil || p != 1 || n != 1 || d != 1 || s.acks.Load() != 1 || s.retry.Load() != 1 || s.dead.Load() != 1 || callback.Load() != 1 {
+		t.Fatalf("%d %d %d %v", p, n, d, err)
+	}
+}
+func TestOutboxRelay_AckUsesWithoutCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := &repository{batch: []outbox.Record{{ID: "done"}}}
+	r := relay(t, s, func(context.Context, spi.Message) error { cancel(); return nil })
+	if n, _, _, e := r.Flush(ctx); e != nil || n != 1 || s.acks.Load() != 1 {
+		t.Fatalf("ack: %d %v", n, e)
+	}
+}
+func TestOutboxRelay_GracefulDrain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	start, finish := make(chan struct{}), make(chan struct{})
+	s := &repository{batch: []outbox.Record{{ID: "done"}}}
+	r := relay(t, s, func(c context.Context, m spi.Message) error {
+		close(start)
+		select {
+		case <-finish:
+			return c.Err()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	w, err := r.AsTransport("orders", time.Second)
+	if err != nil || w.Role() != host.RoleWorker {
+		t.Fatalf("transport %v", err)
+	}
+	done := make(chan error, 2)
+	go func() { done <- w.Serve(ctx) }()
+	select {
+	case <-start:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	go func() { done <- w.Drain(ctx) }()
+	select {
+	case e := <-done:
+		t.Fatalf("early exit: %v", e)
+	case <-time.After(10 * time.Millisecond):
+	}
+	close(finish)
+	for range 2 {
+		select {
+		case e := <-done:
+			if e != nil {
+				t.Fatal(e)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	if s.acks.Load() != 1 {
+		t.Fatal("missing ack")
+	}
+}
+func TestInboxStore_ConcurrentMarkSeen(t *testing.T) {
+	m, e := outbox.NewMemoryInbox(outbox.WithMaxEntries(1))
+	if e != nil {
+		t.Fatal(e)
+	}
+	var in outbox.InboxStore = m
+	var wg sync.WaitGroup
+	var first atomic.Int32
+	for range 50 {
+		wg.Go(func() {
+			dup, e := in.MarkSeen(t.Context(), "a", "x", time.Minute)
+			if e != nil {
+				t.Error(e)
+			}
+			if !dup {
+				first.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if first.Load() != 1 {
+		t.Fatalf("winners %d", first.Load())
+	}
+	if _, e := in.MarkSeen(t.Context(), "b", "x", time.Minute); e == nil {
+		t.Fatal("evicted active key")
+	}
+	if e := in.Delete(t.Context(), "a", "x"); e != nil {
+		t.Fatal(e)
+	}
+	if dup, e := in.MarkSeen(t.Context(), "b", "x", time.Nanosecond); e != nil || dup {
+		t.Fatal(dup, e)
+	}
+	time.Sleep(time.Millisecond)
+	if dup, e := in.MarkSeen(t.Context(), "b", "x", time.Minute); e != nil || dup {
+		t.Fatal(dup, e)
+	}
+}
+func TestRelayValidation(t *testing.T) {
+	for _, opt := range []outbox.RelayOption{nil, outbox.WithLogger(nil), outbox.WithBatchSize(1001), outbox.WithConcurrency(33), outbox.WithLeaseTTL(9 * time.Second), outbox.WithRand(nil), outbox.WithClock(nil), outbox.WithPublisher(nil)} {
+		if _, err := outbox.NewRelay(outbox.WithStore(&repository{}), outbox.WithPublisher(publishFunc(func(context.Context, spi.Message) error { return nil })), opt); err == nil {
+			t.Error("invalid option")
+		}
+	}
+}

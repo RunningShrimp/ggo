@@ -413,7 +413,7 @@ RETURNING o.id, o.aggregate_id, o.tenant, o.topic, o.msg_key, o.event_type,
 
 内存实现 `NewMemoryInbox(opts ...InboxOption) (*MemoryInbox, error)` 支持 `WithMaxEntries(n int) InboxOption`，到达上限只清理过期项，不驱逐仍有效的去重键。
 
-**`InboxStore` 清理策略**：支持可选后台低频清理（按 `expires_at < now` 分批 `DELETE LIMIT 500`）防止表无限增长；`MarkSeen` 使用 `INSERT ... ON CONFLICT (consumer, idempotency_key) DO UPDATE SET expires_at = EXCLUDED.expires_at WHERE ggo_inbox.expires_at <= $3 RETURNING expires_at` 实现“过期键原子复用、未过期键返回 `duplicate=true`”。
+**`InboxStore` 清理策略**：由调用方低频调用 `(*SQLStore).PurgeExpired(ctx context.Context, now time.Time) (int64, error)` 清理（按 `expires_at < now` 分批 `DELETE LIMIT 500`）防止表无限增长；`MarkSeen` 使用 `INSERT ... ON CONFLICT (consumer, idempotency_key) DO UPDATE SET expires_at = EXCLUDED.expires_at WHERE ggo_inbox.expires_at <= $3 RETURNING expires_at` 实现“过期键原子复用、未过期键返回 `duplicate=true`”。
 
 ---
 
@@ -695,7 +695,7 @@ func diffSchemaDeep(prefix string, oldRes, newRes *schemaResolver, oRaw, nRaw js
    - 响应端 `enum` 新增值 → 破坏性（客户端可能穷举 switch）；请求端 `enum` 删除值 → 破坏性；
    - 请求端收紧：`minLength` 增大、`maxLength` 减小、`minimum` 增大、`maximum` 减小、`pattern` 变更、`additionalProperties: true→false`、`minItems` 增大、`maxItems` 减小；
    - 响应端放宽：`minLength` 减小、`maxLength` 增大、`minimum` 减小、`maximum` 增大、`additionalProperties: false→true`、`required` 字段被移除。
-6. **响应/请求媒体类型与参数**：补齐 `requestBody.content` 中 `ct` 被移除检测，以及 `parameters` 中 `schema` 递归差分（现代码仅比对 `Required`）。
+6. **响应/请求媒体类型与参数**：`requestBody.content` 移除媒体类型返回 `DeltaContentTypeRemoved`。响应端沿用既有 `response_field_removed` 分类，避免重复报告。`Operation.Parameters[]` 匿名结构新增 `Schema json.RawMessage`，在原有 `Required` 比对基础上执行递归差分。
 
 #### 3.6.2 Protobuf/Connect 与 AsyncAPI 3.0 破坏性检查（`REQ-V2-S2-009`）
 
