@@ -38,3 +38,12 @@ flowchart TD
 | **Stage 0** | P0 紧急止血 | `T0.1`–`T0.6` | 在不破坏既有包路径的前提下消灭全部 SIGSEGV/OOB、RCE、任意文件覆写、垂直提权、JWKS DDoS、非法 Prometheus 语法与停机队列竞态 | 全量回归单测 + `-race` 通过；`check_vuln.sh` 覆盖 `./...` 与示例二进制；`bench_test.go` 修复 Header 重置 |
 | **Stage 1** | v0.5 激进重组与减半 | `T1.1`–`T1.7` | 完成 Multi-Module `go.work` 拆分、`core/{host,contract,spi,httpx}` 四包重组、精简 `kit/*`、瘦身 `analyzer/` 与 `testkit/`、文档归档收敛 | 独立空模块 `go get .../core` 的 `go list -m all` 含 **0 外部模块**；框架非测试 Go **≤8,050 行**（实测 `7,969` 行）；全模块门禁 + `golangci-lint` v2 通过 |
 | **Stage 2** | v0.6 生态、样板与 AI 正 ROI | `T2.1`–`T2.5` | 交付 `contrib/*`（含 Nacos/OTel/Prom/OIDC/gRPC/pgx/NATS/Redis/OpenAPI）、重构 `examples/order` 双装配与治理 `examples/ruoyi`、补齐 `cmd/ggo` 生产力与官方 MCP | 真实 Nacos + Java Spring Cloud 双向互通/摘流演练通过；`evals/tasks_v2.json` 达成正 ROI（`pass@1` 增益 `>= +0.05`）；基准回归 `<10%` |
+
+## 4. v1.0 → v2.0 演进规格（SDD v2）
+
+面向企业级大规模应用与分布式微服务的下一代演进规划见 [v1.0 → v2.0 战略演进路线图](../roadmap-v1-to-v2.md)，分阶段详细设计与权威跨阶段符号注册表见 [SDD v2 索引](v2/README.md)：
+
+- [Stage 0：SPI 跨传输解耦、5 大缺陷修复、Tier-1 插槽与 `spitest` TCK（`v1.0.0`）](v2/stage-0-spi-and-pre-v1-fixes.md)
+- [Stage 1：ConnectRPC、高杠杆生态桥、`kit/client`、`kit/defaults` 与 `ggo add`（`v1.1–v1.2`）](v2/stage-1-middleware-and-client-governance.md)
+- [Stage 2：分布式数据一致性、`GGO010`–`GGO014` 与多服务 Harness（`v1.3–v1.5`）](v2/stage-2-distributed-data-and-fleet-harness.md)
+- [Stage 3：`ggo dev`、运行时 MCP 闭环、Agentic SSOT 与 Eval v3（`v2.0`）](v2/stage-3-ai-native-closed-loop.md)

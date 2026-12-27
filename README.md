@@ -174,6 +174,8 @@ cd core && go test -run=^$ -bench=. -benchmem -count=6 ./httpx/...
 
 ## 参考文档
 
+- [v1.0 → v2.0 演进路线图与企业级/微服务规划](docs/roadmap-v1-to-v2.md)
+- [SDD v2 Stage 0–3 详细设计](docs/sdd/v2/README.md)
 - [SDD 规格体系与发布清单](docs/sdd/README.md)（含[架构宪法](docs/sdd/constitution.md)与 [v1.0-rc 发布清单](docs/sdd/v1.0-rc-release-checklist.md)）
 - [架构与设计决策](docs/architecture.md) 与 [Core / Kit API 规范](docs/core-api-spec.md)
 - [Harness、静态分析与 MCP](docs/harness-and-boundaries.md)
