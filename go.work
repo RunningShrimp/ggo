@@ -17,6 +17,7 @@ use (
 	./contrib/data/pgx
 	./contrib/defaults
 	./contrib/flags/openfeature
+	./contrib/mcp
 	./contrib/obs/otel
 	./contrib/obs/prom
 	./contrib/openapi
