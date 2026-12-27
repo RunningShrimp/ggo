@@ -2,6 +2,7 @@ package natsbroker
 
 import (
 	"context"
+	"crypto/rand"
 	"testing"
 	"time"
 
@@ -31,4 +32,11 @@ func TestCoreNATSSPI(t *testing.T) {
 		return b, struct{ spi.Subscriber }{b}
 	})
 	spitest.TestComponentLifecycle(t, func(t *testing.T) host.Component { return factory(t) })
+}
+
+func TestJetStreamSPI(t *testing.T) {
+	spitest.TestBroker(t, func(t *testing.T) (spi.Publisher, spi.Subscriber) {
+		b := integrationJetStream(t, "SPI_"+rand.Text(), "ggo.spitest", "ggo.spitest.delivery")
+		return b, b
+	})
 }

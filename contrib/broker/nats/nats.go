@@ -7,18 +7,20 @@ import (
 	"cmp"
 	"container/list"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
-	"github.com/RunningShrimp/ggo/core/contract"
 	"log/slog"
 	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
 	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 const (
@@ -230,6 +232,7 @@ func WithInvokerMiddleware(mws ...spi.Middleware) Option {
 }
 
 type config struct {
+	stream   *jetStreamConfig
 	invokers []spi.Middleware
 	name     string
 	url      string
@@ -273,7 +276,7 @@ func WithLogger(l *slog.Logger) Option {
 
 func WithInbox(in Inbox) Option {
 	return func(c *config) error {
-		if in == nil {
+		if contract.IsNil(in) {
 			return errors.New("natsbroker: inbox must not be nil")
 		}
 		c.inbox = in
@@ -330,6 +333,7 @@ func withConn(c connIface) Option {
 
 // Broker implements spi.Publisher, spi.Subscriber, and host.Transport (RoleWorker).
 type Broker struct {
+	js       jetstream.JetStream
 	cfg      config
 	mu       sync.Mutex
 	conn     connIface
@@ -408,7 +412,13 @@ func (b *Broker) Drain(ctx context.Context) error {
 	}
 
 	if conn != nil {
-		if err := conn.Flush(); err != nil {
+		flush := conn.Flush
+		if native, ok := conn.(natsConnAdapter); ok {
+			flushCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			flush = func() error { return native.nc.FlushWithContext(flushCtx) }
+		}
+		if err := flush(); err != nil {
 			errs = append(errs, fmt.Errorf("natsbroker: flush: %w", err))
 		}
 		if err := conn.Drain(); err != nil {
@@ -441,10 +451,29 @@ func (b *Broker) Publish(ctx context.Context, msg spi.Message) error {
 	if msg.Key != "" {
 		nm.Header.Set(HeaderMessageKey, msg.Key)
 	}
-	if msg.TraceParent != "" {
-		nm.Header.Set("traceparent", msg.TraceParent)
+	if nm.Header.Get("ce-id") == "" && msg.ID == "" {
+		msg.ID = rand.Text()
 	}
-	if err := conn.PublishMsg(nm); err != nil {
+	if msg.Time.IsZero() && nm.Header.Get("ce-time") == "" {
+		msg.Time = time.Now().UTC()
+	}
+	if !msg.Time.IsZero() {
+		nm.Header.Set("ce-time", msg.Time.Format(time.RFC3339Nano))
+	}
+	nm.Header.Set("ce-specversion", "1.0")
+	nm.Header.Set("ce-source", cmp.Or(msg.Source, nm.Header.Get("ce-source"), "/"+b.cfg.name))
+	nm.Header.Set("ce-type", cmp.Or(msg.Type, nm.Header.Get("ce-type"), msg.Topic))
+	for k, v := range map[string]string{"ce-id": msg.ID, "ce-subject": msg.Subject, "ce-datacontenttype": msg.ContentType, "traceparent": msg.TraceParent} {
+		if v != "" {
+			nm.Header.Set(k, v)
+		}
+	}
+	if b.cfg.stream != nil {
+		_, err = b.js.PublishMsg(ctx, nm, jetstream.WithExpectStream(b.cfg.stream.name))
+	} else {
+		err = conn.PublishMsg(nm)
+	}
+	if err != nil {
 		return fmt.Errorf("natsbroker: publish %s: %w", msg.Topic, err)
 	}
 	return nil
@@ -454,13 +483,17 @@ func (b *Broker) Subscribe(ctx context.Context, topic string, fn func(ctx contex
 	if topic == "" || fn == nil {
 		return errors.New("natsbroker: topic and handler are required")
 	}
+	if b.cfg.stream != nil {
+		return b.consume(ctx, topic, func(ctx context.Context, _ *spi.CallMeta, v any) (any, error) { return nil, fn(ctx, v.(spi.Message)) }, true)
+	}
 	conn, err := b.ensureConn(ctx)
 	if err != nil {
 		return err
 	}
-
 	sub, err := conn.Subscribe(topic, func(nm *nats.Msg) {
-		b.wg.Add(1)
+		if !b.begin() {
+			return
+		}
 		defer b.wg.Done()
 		b.dispatch(ctx, conn, topic, nm, fn)
 	})
@@ -469,12 +502,30 @@ func (b *Broker) Subscribe(ctx context.Context, topic string, fn func(ctx contex
 	}
 
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return sub.Unsubscribe()
+	}
 	b.subs = append(b.subs, sub)
 	b.mu.Unlock()
 
-	<-ctx.Done()
-	_ = sub.Unsubscribe()
-	return nil
+	select {
+	case <-b.serveEnd:
+		return nil
+	case <-ctx.Done():
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.closed {
+			return nil
+		}
+		for i, s := range b.subs {
+			if s == sub {
+				b.subs = append(b.subs[:i], b.subs[i+1:]...)
+				break
+			}
+		}
+		return sub.Unsubscribe()
+	}
 }
 
 func (b *Broker) dispatch(ctx context.Context, conn connIface, topic string, nm *nats.Msg, fn func(context.Context, spi.Message) error) {
@@ -513,22 +564,31 @@ func (b *Broker) releaseInboxOnRetry(ctx context.Context, key string) {
 	}
 }
 
-func (b *Broker) handlePoison(ctx context.Context, conn connIface, msg spi.Message, cause error) {
-	if b.cfg.dlqTopic != "" && conn != nil {
-		dlqMsg := &nats.Msg{
-			Subject: b.cfg.dlqTopic,
-			Data:    msg.Payload,
-			Header:  make(nats.Header, len(msg.Headers)+3),
-		}
-		for k, v := range msg.Headers {
+func (b *Broker) deadLetter(msg spi.Message, cause error) *nats.Msg {
+	dlqMsg := &nats.Msg{
+		Subject: b.cfg.dlqTopic,
+		Data:    msg.Payload,
+		Header:  make(nats.Header, len(msg.Headers)+3),
+	}
+	for k, v := range msg.Headers {
+		// Carry event metadata, never the source stream's deduplication or rollup directives.
+		if !strings.HasPrefix(strings.ToLower(k), "nats-") {
 			dlqMsg.Header.Set(k, v)
 		}
-		dlqMsg.Header.Set("X-Original-Topic", msg.Topic)
-		if msg.IdempotencyKey != "" {
-			dlqMsg.Header.Set(HeaderIdempotencyKey, msg.IdempotencyKey)
-		}
-		dlqMsg.Header.Set("X-Poison-Error", cause.Error())
-		if err := conn.PublishMsg(dlqMsg); err != nil {
+	}
+	dlqMsg.Header.Set("X-Original-Topic", msg.Topic)
+	if msg.IdempotencyKey != "" {
+		dlqMsg.Header.Set(HeaderIdempotencyKey, msg.IdempotencyKey)
+	}
+	summary, _, _ := strings.Cut(cause.Error(), "\n")
+	summary, _, _ = strings.Cut(summary, "\r")
+	dlqMsg.Header.Set("X-Poison-Error", summary)
+	return dlqMsg
+}
+
+func (b *Broker) handlePoison(ctx context.Context, conn connIface, msg spi.Message, cause error) {
+	if b.cfg.dlqTopic != "" && conn != nil {
+		if err := conn.PublishMsg(b.deadLetter(msg, cause)); err != nil {
 			b.cfg.logger.ErrorContext(ctx, "nats dlq publish failed", "dlq", b.cfg.dlqTopic, "error", err)
 		}
 	}
@@ -542,8 +602,10 @@ func fromNATSMsg(topic string, nm *nats.Msg) spi.Message {
 	for k := range nm.Header {
 		hdrs[k] = nm.Header.Get(k)
 	}
+	eventTime, _ := time.Parse(time.RFC3339Nano, hdrs["ce-time"])
 	return spi.Message{
-		TraceParent:    cmp.Or(hdrs["traceparent"], hdrs["Traceparent"]),
+		ID: hdrs["ce-id"], Source: hdrs["ce-source"], Type: hdrs["ce-type"], Subject: hdrs["ce-subject"],
+		Time: eventTime, ContentType: hdrs["ce-datacontenttype"], TraceParent: cmp.Or(hdrs["traceparent"], hdrs["Traceparent"]),
 		Topic:          topic,
 		Key:            nm.Header.Get(HeaderMessageKey),
 		IdempotencyKey: nm.Header.Get(HeaderIdempotencyKey),
@@ -552,20 +614,48 @@ func fromNATSMsg(topic string, nm *nats.Msg) spi.Message {
 	}
 }
 
-func (b *Broker) ensureConn(_ context.Context) (connIface, error) {
+// Pair every callback or subscription with Drain under the same lock.
+func (b *Broker) begin() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return false
+	}
+	b.wg.Add(1)
+	return true
+}
+
+func (b *Broker) ensureConn(ctx context.Context) (connIface, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
 		return nil, errors.New("natsbroker: broker closed")
 	}
-	if b.conn != nil {
-		return b.conn, nil
+	if b.conn == nil {
+		nc, err := nats.Connect(b.cfg.url, b.cfg.natsOpts...)
+		if err != nil {
+			return nil, fmt.Errorf("natsbroker: connect: %w", err)
+		}
+		b.conn = natsConnAdapter{nc: nc}
 	}
-	nc, err := nats.Connect(b.cfg.url, b.cfg.natsOpts...)
-	if err != nil {
-		return nil, fmt.Errorf("natsbroker: connect %s: %w", b.cfg.url, err)
+	if cfg := b.cfg.stream; cfg != nil && b.js == nil {
+		client, ok := b.conn.(natsConnAdapter)
+		if !ok {
+			return nil, errors.New("natsbroker: native NATS connection required")
+		}
+		js, err := cfg.open(ctx, client.nc)
+		if err != nil {
+			if b.cfg.conn == nil {
+				b.conn.Close()
+				b.conn = nil
+			}
+			return nil, fmt.Errorf("natsbroker: open stream %s: %w", cfg.name, err)
+		}
+		b.js = js
 	}
-	b.conn = natsConnAdapter{nc: nc}
 	return b.conn, nil
 }
 

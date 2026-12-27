@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
 	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/redis/go-redis/v9"
@@ -156,7 +157,7 @@ func WithFailOpen(failOpen bool) Option {
 
 func WithClient(rdb redis.UniversalClient) Option {
 	return func(c *config) error {
-		if rdb == nil {
+		if contract.IsNil(rdb) {
 			return errors.New("redislimit: client must not be nil")
 		}
 		c.client = goRedisAdapter{rdb: rdb}
@@ -217,6 +218,18 @@ func New(opts ...Option) (*Limiter, error) {
 }
 
 func (l *Limiter) Name() string { return l.cfg.name }
+
+// Client returns the current native client without opening a connection.
+// The limiter owns the client and closes it during OnStop.
+func (l *Limiter) Client() redis.UniversalClient {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return nil
+	}
+	adapter, _ := l.client.(goRedisAdapter)
+	return adapter.rdb
+}
 
 func (l *Limiter) OnStart(ctx context.Context) error {
 	cl, err := l.ensureClient()

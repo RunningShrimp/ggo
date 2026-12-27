@@ -9,6 +9,7 @@ import (
 
 	"github.com/RunningShrimp/ggo/core/host"
 	"github.com/RunningShrimp/ggo/core/spi"
+	"github.com/redis/go-redis/v9"
 )
 
 type fakeRedis struct {
@@ -166,5 +167,35 @@ func TestLimiterWithName(t *testing.T) {
 	}
 	if l.Name() != "custom-redis" {
 		t.Fatalf("Name() = %q, want custom-redis", l.Name())
+	}
+}
+
+func TestLimiterNativeClient(t *testing.T) {
+	for _, opt := range []Option{WithAddr("localhost:6379"), withClient(&fakeRedis{})} {
+		l, err := New(opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l.Client() != nil {
+			t.Fatal("uninitialized or mock client escaped")
+		}
+	}
+	var missing *redis.Client
+	if _, err := New(WithClient(missing)); err == nil {
+		t.Fatal("typed nil client accepted")
+	}
+	c := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
+	l, err := New(WithClient(c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Client() != c {
+		t.Fatal("native client not returned")
+	}
+	if err = l.OnStop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if l.Client() != nil {
+		t.Fatal("closed client exposed")
 	}
 }

@@ -26,6 +26,9 @@ func TestRedisIntegration(t *testing.T) {
 	}
 	defer func() { _ = lim.OnStop(ctx) }()
 
+	if lim.Client() == nil || lim.Client().Ping(ctx).Err() != nil {
+		t.Fatal("native Redis client unavailable")
+	}
 	if err := lim.Health(ctx); err != nil {
 		t.Fatalf("Health: %v", err)
 	}
