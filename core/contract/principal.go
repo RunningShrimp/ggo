@@ -22,17 +22,15 @@ func (p Principal) HasRole(role string) bool { return slices.Contains(p.Roles, r
 
 // Clone returns a deep copy so request handlers cannot mutate shared cached principals.
 func (p Principal) Clone() Principal {
-	cp := Principal{
-		Subject: p.Subject,
-		Tenant:  p.Tenant,
-		Roles:   slices.Clone(p.Roles),
-		Perms:   maps.Clone(p.Perms),
-	}
-	if p.Claims != nil {
-		cp.Claims = make(map[string]any, len(p.Claims))
-		for k, v := range p.Claims {
-			cp.Claims[k] = cloneClaimValue(v)
-		}
+	p.Roles, p.Perms = slices.Clone(p.Roles), maps.Clone(p.Perms)
+	p.Claims = cloneClaims(p.Claims)
+	return p
+}
+
+func cloneClaims(src map[string]any) map[string]any {
+	cp := maps.Clone(src)
+	for k, v := range cp {
+		cp[k] = cloneClaimValue(v)
 	}
 	return cp
 }
@@ -50,11 +48,7 @@ func cloneClaimValue(v any) any {
 	case map[string]string:
 		return maps.Clone(tv)
 	case map[string]any:
-		cp := make(map[string]any, len(tv))
-		for k, val := range tv {
-			cp[k] = cloneClaimValue(val)
-		}
-		return cp
+		return cloneClaims(tv)
 	default:
 		return v
 	}
@@ -74,8 +68,5 @@ func ClearPrincipal(ctx context.Context) context.Context {
 // PrincipalFromContext retrieves a cloned copy of the principal stored in ctx.
 func PrincipalFromContext(ctx context.Context) (Principal, bool) {
 	p, ok := ctx.Value(principalKey{}).(Principal)
-	if !ok {
-		return Principal{}, false
-	}
-	return p.Clone(), true
+	return p.Clone(), ok
 }

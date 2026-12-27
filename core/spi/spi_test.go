@@ -54,3 +54,15 @@ func TestSPICloudEventsAndLeaseContracts(t *testing.T) {
 		t.Fatal("metadata lost")
 	}
 }
+
+func TestIdempotencyAndFlagPorts(t *testing.T) {
+	var _ func(spi.IdempotencyStore, context.Context, string, string, string, time.Duration) (*spi.IdempotencyRecord, bool, error) = spi.IdempotencyStore.Begin
+	var _ func(spi.IdempotencyStore, context.Context, string, string, spi.IdempotencyRecord, time.Duration) error = spi.IdempotencyStore.Complete
+	var _ func(spi.IdempotencyStore, context.Context, string, string) error = spi.IdempotencyStore.Release
+	var _ func(spi.FlagEvaluator, context.Context, string, bool, spi.EvalContext) bool = spi.FlagEvaluator.BoolValue
+	var _ func(spi.FlagEvaluator, context.Context, string, string, spi.EvalContext) string = spi.FlagEvaluator.StringValue
+	var _ func(spi.FlagEvaluator, context.Context, string, int64, spi.EvalContext) int64 = spi.FlagEvaluator.IntValue
+	if spi.ErrIdempotencyInFlight == nil || spi.ErrIdempotencyConflict == nil || spi.ErrIdempotencyInFlight == spi.ErrIdempotencyConflict {
+		t.Fatal("callers must be able to distinguish a replay conflict from a pending lease")
+	}
+}

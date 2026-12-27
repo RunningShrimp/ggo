@@ -150,12 +150,10 @@ func (r *HealthRunner) executeProbes(ctx context.Context) HealthReport {
 	var wg sync.WaitGroup
 	for i, p := range r.probes {
 		sem <- struct{}{}
-		wg.Add(1)
-		go func(idx int, pr namedProbe) {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() { <-sem }()
-			results[idx] = r.runSingleProbe(ctx, pr)
-		}(i, p)
+			results[i] = r.runSingleProbe(ctx, p)
+		})
 	}
 	wg.Wait()
 

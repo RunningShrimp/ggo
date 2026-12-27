@@ -38,16 +38,12 @@ type ConfigSource interface {
 
 // ServiceInstance represents a registered service endpoint across registries.
 type ServiceInstance struct {
-	ID        string
-	Name      string
-	Namespace string
-	Group     string
-	Cluster   string
-	Version   string
-	Endpoints []string // e.g. "http://10.0.0.1:8080", "grpc://10.0.0.1:9090"
-	Weight    float64
-	Ephemeral bool
-	Metadata  map[string]string
+	ID, Name                           string
+	Namespace, Group, Cluster, Version string
+	Endpoints                          []string // e.g. "http://10.0.0.1:8080", "grpc://10.0.0.1:9090"
+	Weight                             float64
+	Ephemeral                          bool
+	Metadata                           map[string]string
 }
 
 // Registry registers and deregisters the current service instance.
@@ -181,4 +177,38 @@ func WithPrefetch(n int) SubscribeOption {
 
 type DeliverySubscriber interface {
 	SubscribeDelivery(ctx context.Context, topic string, fn func(context.Context, Delivery) error, opts ...SubscribeOption) error
+}
+
+var (
+	ErrIdempotencyConflict = errors.New("spi: idempotency key payload mismatch")
+	ErrIdempotencyInFlight = errors.New("spi: idempotency key already in flight")
+)
+
+type IdempotencyRecord struct {
+	Key, RequestHash      string
+	StatusCode            int
+	Headers               map[string]string
+	Body                  []byte
+	InFlight              bool
+	LeaseUntil, ExpiresAt time.Time
+}
+
+// IdempotencyStore atomically claims a scoped key, replays a completed result,
+// or reports a hash conflict or active lease. Only the claimant may settle it.
+type IdempotencyStore interface {
+	Begin(ctx context.Context, scope, key, requestHash string, leaseTTL time.Duration) (*IdempotencyRecord, bool, error)
+	Complete(ctx context.Context, scope, key string, rec IdempotencyRecord, ttl time.Duration) error
+	Release(ctx context.Context, scope, key string) error
+}
+
+type EvalContext struct {
+	TargetingKey, Tenant, Subject string
+	Attributes                    map[string]any
+}
+
+// FlagEvaluator returns the caller's default when evaluation fails.
+type FlagEvaluator interface {
+	BoolValue(context.Context, string, bool, EvalContext) bool
+	StringValue(context.Context, string, string, EvalContext) string
+	IntValue(context.Context, string, int64, EvalContext) int64
 }

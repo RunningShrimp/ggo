@@ -45,9 +45,9 @@ flowchart LR
 | `core/spi` | `Message` | 扩展支持 CloudEvents v1.0 字段（`ID`, `Source`, `Type`, `Subject`, `Time`, `ContentType`, `TraceParent`, `IdempotencyKey`, `Payload`, `Headers`） |
 | `core/spi` | `Delivery` | 可确认消息投递接口：`Message() Message`, `Ack(ctx context.Context) error`, `Nack(ctx context.Context, requeue bool) error` |
 | `core/spi` | `SubscribeOption` | `WithConsumerGroup`, `WithConcurrency`, `WithPrefetch` |
-| `core/spi` | `Locker`, `Lease` | 分布式锁端口；`Lease` 含 `Token() uint64`, `Renew(ctx context.Context) error`, `Release(ctx context.Context) error` |
-| `core/spi` | `IdempotencyStore` | 请求幂等键存储端口（锁定、哈希冲突判定、结果缓存回放） |
-| `core/spi` | `FlagEvaluator` | 特性开关最小评估端口 |
+| `core/spi` | `Locker`, `Lease` | `Acquire(context.Context, string, time.Duration) (Lease, bool, error)`，`Lease` 含 `Token() uint64`, `Renew(ctx context.Context) error`, `Release(ctx context.Context) error` |
+| `core/spi` | `IdempotencyStore`, `IdempotencyRecord`, `ErrIdempotencyConflict`, `ErrIdempotencyInFlight` | 请求幂等键存储端口（锁定、哈希冲突判定、结果缓存回放） |
+| `core/spi` | `FlagEvaluator`, `EvalContext` | 特性开关最小评估端口 |
 | `core/host` | `EndpointAddr.Metadata` | 多协议注册元信息字段（定义于 `core/host/transport.go`，透传至 `spi.Registry`） |
 | `core/host` | `NewFuncComponent` | Tier-1 生命周期函数包装器（选项：`WithOnStart`, `WithOnStop`, `WithHealth`） |
 | `core/host` | `NewWorkerTransport` | Tier-1 `RoleWorker` 包装器（选项：`WithDrainTimeout`） |
@@ -76,7 +76,9 @@ flowchart LR
 | `kit/outbox` | `Store`, `Relay`, `InboxStore` | Stage 2 |
 | `kit/outbox` | `DBTX`, `TxExtractor`, `Record`, `ClaimRequest`, `Status`（`StatusPending`、`StatusLeased`、`StatusPublished`、`StatusDeadLetter`） | Stage 2 事务边界与消息租约 |
 | `kit/outbox` | `Dialect`（`DialectPostgres`、`DialectSQLite`）、`SQLStore`、`SQLStoreOption`、`NewSQLStore`、`WithDB`、`WithDialect`、`WithTableName`、`WithInboxTableName`、`WithTxExtractor`、`WithDefaultMaxAttempts` | Stage 2 SQL 实现遵循 `Store` 的 `Enqueue`、`Claim`、`MarkPublished`、`Reschedule` 和 `MarkDeadLetter` 签名 |
-| `kit/resilience` | `IdempotencyMiddleware` | Stage 2 |
+| `kit/outbox` | `RelayOption`, `NewRelay`, `Flush`, `Run`, `AsTransport`，选项逐项见 Stage 2 §3.1.2。内存去重使用 `MemoryInbox`, `NewMemoryInbox`, `InboxOption`, `WithMaxEntries` | Stage 2 |
+| `kit/resilience` | `IdempotencyMiddleware`, `IdempotencyHTTPMiddleware`, `IdempotencyOption`，选项逐项见 Stage 2 §3.2.2 | Stage 2 |
+| `testkit` | `RPCClient`, `MemoryBroker`, `RecordedSpan`, `ReplayController` 与 Stage 2 §3.8 列出的构造器和断言 | Stage 2 |
 
 ### 2.3 `contrib/*` 扩展模块
 
@@ -93,7 +95,8 @@ flowchart LR
 | `contrib/resilience/sentinel` | Stage 1 | `alibaba/sentinel-golang` 动态流控适配器 |
 | `contrib/transport/grpc` | Stage 1 | `NewResolverBuilder(*client.GRPCResolverBuilder) resolver.Builder` |
 | `contrib/defaults` | Stage 1 | `NewEnterpriseHostSuite(opts ...Option)`（方案 A，`Option`, `WithServiceName`, `WithOIDC`, `WithHTTP`, `WithAdminAddr`, `WithLimiter`, `WithTracing`） |
-| `contrib/flags/openfeature` | Stage 2 | CNCF OpenFeature Go SDK 领域级特性开关 |
+| `contrib/resilience/redis` | Stage 2 | `NewLocker`, `LockerOption`, `LeaseHandle`, `ErrLockNotAcquired`, `ErrLeaseLost` 和 Stage 2 §3.3.1 的锁选项 |
+| `contrib/flags/openfeature` | Stage 2 | `openfeatureflags.New`, `Option`, `Evaluator`, `WithDomain`, `WithProvider`, `WithEvalTimeout`, `WithLogger` |
 | `contrib/mcp` | Stage 3 | 基于 `EndpointMeta` 与 `spi.Invoker` 的运行时 MCP Server |
 | `contrib/ai` | Stage 3 | 可选 LLM 客户端观测（OTel GenAI 语义 + SSE 取消级联） |
 
@@ -103,7 +106,9 @@ flowchart LR
 |---|---|---|
 | `cmd/ggo` | `ggo add`, `ggo gen adapter` | Stage 1 |
 | `analyzer` | `GGO010`–`GGO014`（gRPC/Connect/MQ 鉴权、`WithinTx` 内 RPC、非 Outbox 双写、野生 goroutine / `httpx.Context` 泄漏、OTel 高基数属性） | Stage 2 |
-| `cmd/ggo` | `ggo check --workspace`, `ggo map --workspace` | Stage 2 |
+| `analyzer` | `WorkspaceModule`, `DiscoverWorkspace`, `Violation.Module` | Stage 2 |
+| `cmd/ggo/internal/contract` | `ServiceNode`, `TopologyEdge`, `MapReport.Services`, `MapReport.Edges`, `MapReport.Impact` 和 Stage 2 §3.6.1 定义的六个 Delta 类型常量 | Stage 2 |
+| `cmd/ggo` | `ggo delta --kind openapi\|proto\|asyncapi`, `ggo docs`, `ggo check --workspace`, `ggo map --workspace` | Stage 2 |
 | `cmd/ggo` | `ggo dev`, `ggo docs --otel-weaver` | Stage 3 |
 | `cmd/ggo/mcp` | `ggo_trace_inspect`, `ggo_smoke_call` | Stage 3 |
 

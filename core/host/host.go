@@ -106,23 +106,19 @@ func New(opts ...Option) (*Host, error) {
 	if err := WithSuite(opts)(h); err != nil {
 		return nil, err
 	}
-	seen := make(map[string]struct{}, len(h.components)+len(h.transports))
-	hrOpts := []HealthOption{WithHealthLogger(h.logger), WithHealthComponents(h.components...)}
-	for _, c := range h.components {
-		if _, dup := seen[c.Name()]; dup {
+	all := h.components
+	for _, t := range h.transports {
+		all = append(all, t)
+	}
+	seen := make(map[string]bool, len(all))
+	for _, c := range all {
+		if seen[c.Name()] {
 			return nil, fmt.Errorf("host: duplicate name %q", c.Name())
 		}
-		seen[c.Name()] = struct{}{}
-	}
-	for _, t := range h.transports {
-		if _, dup := seen[t.Name()]; dup {
-			return nil, fmt.Errorf("host: duplicate name %q", t.Name())
-		}
-		seen[t.Name()] = struct{}{}
-		hrOpts = append(hrOpts, WithHealthComponents(t))
+		seen[c.Name()] = true
 	}
 	if h.health == nil {
-		hr, err := NewHealthRunner(hrOpts...)
+		hr, err := NewHealthRunner(WithHealthLogger(h.logger), WithHealthComponents(all...))
 		if err != nil {
 			return nil, err
 		}
@@ -199,10 +195,8 @@ func (h *Host) Run(ctx context.Context) error {
 	if configCh != nil {
 		serveWG.Go(func() { h.watchConfig(compCtx, configCh) })
 	}
-	for _, t := range h.transports {
-		serveWG.Add(1)
-		go func(tr Transport) {
-			defer serveWG.Done()
+	for _, tr := range h.transports {
+		serveWG.Go(func() {
 			defer func() {
 				if rec := recover(); rec != nil {
 					h.logger.ErrorContext(compCtx, "transport serve panic",
@@ -213,7 +207,7 @@ func (h *Host) Run(ctx context.Context) error {
 			if err := tr.Serve(compCtx); err != nil && !errors.Is(err, context.Canceled) {
 				serveErrCh <- fmt.Errorf("host: serve %s: %w", tr.Name(), err)
 			}
-		}(t)
+		})
 	}
 
 	// Phase 4: HealthRunner OK -> ready=true -> Registry.Register.
@@ -222,13 +216,11 @@ func (h *Host) Run(ctx context.Context) error {
 	}
 	h.ready.Store(true)
 
-	var registered bool
 	if h.registry != nil {
 		if err := h.registry.Register(compCtx, inst); err != nil {
 			h.ready.Store(false)
 			return h.failStart(ctx, fmt.Errorf("host: register: %w", err), bound, started, &serveWG, cancelComp)
 		}
-		registered = true
 	}
 
 	// Serving: wait for cancellation, signal, or unexpected Serve failure.
@@ -242,24 +234,21 @@ func (h *Host) Run(ctx context.Context) error {
 	}
 
 	// Phase 5: Single shared shutdown deadline.
-	drainCtx, cancelDrain := context.WithDeadline(context.WithoutCancel(ctx), time.Now().Add(h.shutdownTimeout))
+	drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(ctx), h.shutdownTimeout)
 	defer cancelDrain()
 
 	h.ready.Store(false)
-	if registered {
+	if h.registry != nil {
 		if err := h.registry.Deregister(drainCtx, inst); err != nil {
 			errs = append(errs, fmt.Errorf("host: deregister: %w", err))
 		}
 	}
 	if h.drainDelay > 0 {
-		timer := time.NewTimer(h.drainDelay)
 		select {
-		case <-timer.C:
+		case <-time.After(h.drainDelay):
 		case sig := <-sigCh:
-			timer.Stop()
 			h.logger.Warn("second signal received during drain delay, proceeding immediately", "signal", sig.String())
 		case <-drainCtx.Done():
-			timer.Stop()
 		}
 	}
 	for _, role := range [3]TransportRole{RoleEntry, RoleWorker, RoleAdmin} {

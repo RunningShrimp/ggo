@@ -2,6 +2,7 @@
 package contract
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -93,10 +94,7 @@ type Error struct {
 type ErrorMapper func(err error) *Error
 
 func NewError(kind ErrorKind, code, message string) *Error {
-	if code == "" {
-		code = lookupKindMeta(kind).defaultCode
-	}
-	return &Error{kind: kind, code: code, message: message}
+	return &Error{kind: kind, code: cmp.Or(code, kind.DefaultCode()), message: message}
 }
 
 func (e *Error) update(fn func(*Error)) *Error {
@@ -163,9 +161,7 @@ func sanitize(ce *Error) (*Error, int) {
 		return &Error{kind: ce.kind, code: meta.defaultCode, message: internalErrorMessage, cause: ce}, meta.httpStatus
 	}
 	cp := ce.update(nil)
-	if cp.code == "" {
-		cp.code = meta.defaultCode
-	}
+	cp.code = cmp.Or(cp.code, meta.defaultCode)
 	return cp, meta.httpStatus
 }
 
@@ -175,8 +171,7 @@ func ResolveError(err error, mapper ErrorMapper) (*Error, int) {
 	if err == nil {
 		return nil, 0
 	}
-	var ce *Error
-	if errors.As(err, &ce) && ce != nil {
+	if ce, ok := errors.AsType[*Error](err); ok && ce != nil {
 		return sanitize(ce)
 	}
 	if mapper != nil {
