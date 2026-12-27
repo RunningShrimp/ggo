@@ -316,3 +316,35 @@ services:
 		t.Fatalf("invalid diagnostics %v", err)
 	}
 }
+
+func TestDevCheckPortsPodmanContiguousMapping(t *testing.T) {
+	listener, p := addr(t, "tcp4")
+	defer listener.Close()
+	dir, opts := setup(t, fmt.Sprintf("dashboard: {enabled: true, otlp_http_port: %d}", p))
+	r := mustRunner(t, opts...)
+	for _, tc := range []struct {
+		start, width int
+		ip, protocol string
+		want         int
+	}{
+		{p - 1, 2, "127.0.0.1", "tcp", 0},
+		{p - 1, 1, "127.0.0.1", "tcp", 1},
+		{p, 1, "127.0.0.1", "udp", 1},
+		{p, 1, "127.0.0.2", "tcp", 1},
+	} {
+		write(t, dir+"/containers", fmt.Sprintf(`[{"Id":"0123456789abcdef","Names":["ggo-test-dashboard"],"State":"running","Labels":{"io.ggo.dev.project":"test","io.ggo.dev.service":"dashboard"},"Ports":[{"host_ip":%q,"host_port":%d,"range":%d,"protocol":%q}]}]`, tc.ip, tc.start, tc.width, tc.protocol))
+		got, err := r.CheckPorts(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, conflict := range got {
+			if conflict.Port == p && conflict.Network == "tcp4" {
+				count++
+			}
+		}
+		if count != tc.want {
+			t.Errorf("mapping %+v: got %v", tc, got)
+		}
+	}
+}

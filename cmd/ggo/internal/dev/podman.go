@@ -14,7 +14,10 @@ import (
 const prefix = "io.ggo.dev."
 
 type hostPort struct {
-	Host int `json:"host_port"`
+	Host     int    `json:"host_port"`
+	IP       string `json:"host_ip"`
+	Range    int
+	Protocol string
 }
 type instance struct {
 	ID, State string
@@ -78,7 +81,9 @@ func (r *Runner) CheckPorts(ctx context.Context) ([]PortConflict, error) {
 				_ = listener.Close()
 				continue
 			}
-			if network == "tcp4" && owner.State == "running" && slices.ContainsFunc(owner.Ports, func(v hostPort) bool { return v.Host == p }) {
+			if network == "tcp4" && owner.State == "running" && slices.ContainsFunc(owner.Ports, func(v hostPort) bool {
+				return v.Protocol == "tcp" && v.IP == "127.0.0.1" && p >= v.Host && p-v.Host < max(v.Range, 1)
+			}) {
 				continue
 			}
 			out = append(out, PortConflict{p, network, err.Error()})
