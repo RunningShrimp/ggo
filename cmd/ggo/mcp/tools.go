@@ -2,6 +2,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,32 +29,24 @@ type Options struct {
 
 type Option func(*Options) error
 
-func WithRoot(dir string) Option {
+func checked(valid bool, msg string, set func(*Options)) Option {
 	return func(o *Options) error {
-		if strings.TrimSpace(dir) == "" {
-			return errors.New("root must not be empty")
+		if !valid {
+			return errors.New(msg)
 		}
-		o.Root = dir
+		set(o)
 		return nil
 	}
+}
+
+func WithRoot(dir string) Option {
+	return checked(strings.TrimSpace(dir) != "", "root must not be empty", func(o *Options) { o.Root = dir })
 }
 func WithMaxChars(n int) Option {
-	return func(o *Options) error {
-		if n <= 0 {
-			return errors.New("max-chars must be positive")
-		}
-		o.MaxChars = n
-		return nil
-	}
+	return checked(n > 0, "max-chars must be positive", func(o *Options) { o.MaxChars = n })
 }
 func WithTestTimeout(sec int) Option {
-	return func(o *Options) error {
-		if sec <= 0 {
-			return errors.New("test-timeout must be positive")
-		}
-		o.TestTimeout = sec
-		return nil
-	}
+	return checked(sec > 0, "test-timeout must be positive", func(o *Options) { o.TestTimeout = sec })
 }
 
 type harness struct{ opts Options }
@@ -125,16 +118,11 @@ type snapshotOut struct {
 }
 
 func (h *harness) toolCheck(_ context.Context, _ *sdkmcp.CallToolRequest, in checkIn) (*sdkmcp.CallToolResult, analyzer.Report, error) {
-	if in.Mode == "" {
-		in.Mode = analyzer.ModeDiff
-	}
+	in.Mode = cmp.Or(in.Mode, analyzer.ModeDiff)
 	if in.Mode != analyzer.ModeDiff && in.Mode != analyzer.ModeAudit {
 		return nil, analyzer.Report{}, errors.New("mode must be diff|audit")
 	}
-	if in.Base == "" {
-		in.Base = "HEAD"
-	}
-	rep, err := analyzer.Run(analyzer.Options{Root: h.opts.Root, Mode: in.Mode, DiffBase: in.Base, MaxItems: 50, Now: time.Now()})
+	rep, err := analyzer.Run(analyzer.Options{Root: h.opts.Root, Mode: in.Mode, DiffBase: cmp.Or(in.Base, "HEAD"), MaxItems: 50, Now: time.Now()})
 	if err == nil {
 		trimSlice(&rep.Violations, &rep.Truncated, &rep, h.opts.MaxChars)
 	}
@@ -174,6 +162,33 @@ func isValidTestTarget(target string) bool {
 	return true
 }
 
+func privateCache(info fs.FileInfo, uid int) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(stat.Uid) == uid && info.Mode() == fs.ModeDir|0700
+}
+
+func userGoCacheDir() (string, error) {
+	base, err := os.UserCacheDir()
+	dir := filepath.Join(base, "ggo-mcp-gocache")
+	if err != nil {
+		dir = filepath.Join(os.TempDir(), fmt.Sprintf("ggo-mcp-gocache-%d", os.Getuid()))
+	}
+	info, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err = os.MkdirAll(dir, 0700); err != nil {
+			return "", err
+		}
+		info, err = os.Lstat(dir)
+	}
+	if err != nil {
+		return "", err
+	}
+	if !privateCache(info, os.Getuid()) {
+		return "", fmt.Errorf("GOCACHE %q must be a user-owned directory with mode 0700", dir)
+	}
+	return dir, nil
+}
+
 func (h *harness) toolTest(ctx context.Context, _ *sdkmcp.CallToolRequest, in testIn) (*sdkmcp.CallToolResult, testOut, error) {
 	if !isValidTestTarget(in.Target) {
 		return nil, testOut{}, errors.New("target must be a module-relative pattern")
@@ -184,15 +199,13 @@ func (h *harness) toolTest(ctx context.Context, _ *sdkmcp.CallToolRequest, in te
 	cmd := exec.CommandContext(tctx, "go", "test", "-race", "-count=1", in.Target)
 	cmd.Dir, cmd.WaitDelay = h.opts.Root, 2*time.Second
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process != nil {
-			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return nil
-	}
-	cmd.Env = os.Environ()
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	if os.Getenv("GOCACHE") == "" {
-		cmd.Env = append(cmd.Env, "GOCACHE="+filepath.Join(os.TempDir(), "ggo-mcp-gocache"))
+		cache, err := userGoCacheDir()
+		if err != nil {
+			return nil, testOut{}, fmt.Errorf("configure GOCACHE: %w", err)
+		}
+		cmd.Env = append(os.Environ(), "GOCACHE="+cache)
 	}
 	raw, err := cmd.CombinedOutput()
 	out := testOut{Target: in.Target, Passed: err == nil, Output: string(raw)}
