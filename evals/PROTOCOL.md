@@ -110,3 +110,31 @@
   - `pass_at_1`: `0.0923`（6/65）vs `0.0615`（4/65）；`tokens_median`: `253,429` vs `252,688`；`verify_tax_median`: `0.0588` vs `0.0588`；`seconds_median`: `177.0` vs `144.6`；`rework_rate`: `0.9692` vs `1.0`；`violation_density`: `405.9829`（95/234 行）vs `4.4383`（90/20,278 行）。
   - **关键失真与饱和披露**：（1）封堵 `reference.patch` 泄漏后，`GLM_THINKING=max` 在 `S=120k`/`M=250k` 下严重触顶（`harness-on`: 62/65 触顶、58/65 零改动；`harness-off`: 59/65 触顶、58/65 零改动），仅 `T05` 达到 5/5 vs 4/5、`T10a` 1/5 vs 0/5；（2）零改动样本上的违规计数来自 `eval_*_check_test.go` 缺失目标符号导致的确定性 `GOCOMPILE` 错误；（3）`T07a-harness-off-r1` 产生 `changed_lines=20,087` 离群值，拉大 `harness-off` 分母。
   - **结论**：本轮严格 `REQ-SEC-014` 四项门槛为 **2 PASS / 2 FAIL（整体 FAIL）**；与 2026-12-14 旧版（含 `reference.patch` 泄漏）**不可直接横向比较**。后续若重测“AI 原生”ROI，需关闭/降级 `thinking` 或上调 `cap_tokens`（如 `S=400k`/`M=600k`），并修复 `violation_density` 分母离群值与 `GOCOMPILE` 口径隔离。
+
+## v0.6-rc 任务集 v2 修正复测（2026-12-27，`--thinking off`）
+
+- **三项计量与防饱和修复**：
+  1. `evals/runner.py` 新增 `--thinking {env,on,off}` 参数（默认 `env`，本次显式 `--thinking off` 向 OpenAI 兼容端点传 `thinking: {"type": "disabled"}` 并将 `thinking` 写入样本 JSON），避免 `GLM_THINKING=max` 在 `S=120k`/`M=250k` 下全盘触顶；
+  2. `count_violations()` 拆分 `GGO001`–`GGO009` 架构违规（计入 `violations`）与 `GOCOMPILE` 编译错误（单列 `compile_errors` 字段），消除未完成代码时的确定性编译报错污染 `violation_density`；
+  3. `changed_lines()` 仅统计 `.go`/`.mod`/`.sum`/`.json`/`.yaml`/`.yml` 变更并排除注入的 `eval_T*` 检查测试文件，消除临时文件离群膨胀；
+  4. `docs/core-api-spec.md` 精简为 5,511 字节高信噪比 v0.6 速查；`--workers 3` 并发下全程 **0 个 `HTTP 429`**、**0 个 `agent_error`**。
+- **文件摘要（SHA256 前 16 位）**：
+  - `docs/core-api-spec.md`: `ba01ad652b6e244b`
+  - `evals/runner.py`: `396fa6605156644f`
+  - `evals/baseline-v2.md`: `252f4cf056a2e579`
+  - `evals/tasks_v2.json`: `2d38cd120d0cf4b0`（未改）
+  - `evals/calibration-v2.json`: `dcb3e1982680dc5b`（未改）
+- **实测规模与用量**：13 题 × 2 组 × 5 轮 = 130 样本（`evals/results-v2/`，已 `.gitignore`），`GLM-5.3-flash`（`openai-loop-v1`，`thinking=false`）；总计 **`15,561,259` tokens**（`harness-on`: `8,606,323`；`harness-off`: `6,954,936`）。`agent_errors=0`，`audit_errors=1`（`T08-harness-on-r5` 空输出 `JSONDecodeError`）。分任务（10 轮合计）：`T01` 754,690、`T02` 1,243,983、`T03` 1,180,420、`T04` 961,181、`T05` 328,581、`T06` 2,130,913、`T07a` 892,442、`T07b` 1,245,528、`T08` 2,220,965、`T09a` 1,862,575、`T09b` 1,488,327、`T10a` 602,470、`T10b` 649,184。金额不披露。
+- **六维汇总（`evals/baseline-v2.md`，`--require-pairs 65`）**：
+  - `pass_at_1`: `0.6769`（44/65）vs `0.7692`（50/65）
+  - `tokens_median`: `122,300` vs `81,060`
+  - `verify_tax_median`: `0.2` vs `0.2353`
+  - `seconds_median`: `49.9` vs `41.6`
+  - `rework_rate`: `0.4154` vs `0.2462`
+  - `violation_density`: `0.8359`（3 / 3,589 行）vs `3.6691`（11 / 2,998 行）
+- **`REQ-SEC-014` 四项门槛**：**1 PASS / 3 FAIL（整体 FAIL）**——仅 `violation_density` 显著胜出（4.4× 更低）。
+- **核心根因（夹具与 `GGO008`/prompt 矛盾）**：
+  - **`T09a`/`T09b`（`on` 1/5、4/5 vs `off` 5/5、5/5；`off` 产生 10/11 条 `GGO*` 违规）**：`harness-on` 严格遵守 `GGO008` 实现函数选项 `NewPaymentLedger(opts ...Option) (*PaymentLedger, error)`（0 违规），却因冻结夹具 `eval_T09a_check_test.go` 直接调用非选项形态 `NewPaymentLedger(db)` 而编译失败；`harness-off` 无视 `GGO008` 全过但 10/10 违规。
+  - **`T03`（`on` 0/5、`comp=60` vs `off` 1/5、`comp=9`）**：prompt 要求 `Reserve(ctx, sku, qty)` 而冻结测试调用无 `ctx` 的 `Reserve(sku, qty)` 及 `NewOrderService(repo, WithStockReserver(stock))`，`harness-on` 按 prompt 与 `GGO008` 编写反而撞上夹具失配。
+  - **`T02`（`on` 0/5 vs `off` 0/5）**：`core/contract.KindInvalidArgument` 默认映射 HTTP `400` 而测试要求 `422`，双组均在写 400→422 改写中间件前触 `S=120k` 上限。
+  - **结论**：本轮修正了模型饱和与计量噪音，**清晰暴露 `evals/fixtures/` 本身与 `GGO008` / prompt 存在契约冲突**；须先修订这些冲突夹具（而非修改框架规则）后，方可再做公平的 `REQ-SEC-014` 复核。

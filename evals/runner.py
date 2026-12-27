@@ -157,8 +157,7 @@ def oai_tools():
 def api_call_openai(system, messages, retries=(5, 15, 30, 60, 120, 240)):
     url = API["base"].rstrip("/") + "/chat/completions"
     body = {"model": API["model"], "max_tokens": 16000, "messages": oai_messages(system, messages), "tools": oai_tools()}
-    if API["thinking"]:
-        body["thinking"] = {"type": "enabled"}
+    body["thinking"] = {"type": "enabled" if API["thinking"] else "disabled"}
     data = json.dumps(body).encode()
     last = None
     for i in range(len(retries) + 1):
@@ -287,11 +286,11 @@ def build_system(group):
             "Work until the task is complete and its tests pass, then reply with a one-paragraph summary and no tool call."
             + NL + NL + rules
             + NL + NL + "Core and Kit API spec (docs/core-api-spec.md):" + NL + spec
-            + NL + NL + "Tooling notes: use the bash tool for everything. This repository is a multi-module go.work workspace: "
-            "run order tests with `cd examples && go test -race ./order`, and run harness gates with "
-            "`cd cmd/ggo && go run . check --mode=diff --format=json --root ../../examples`, "
-            "`cd cmd/ggo && go run . check --mode=audit --format=json --root ../../examples`, and "
-            "`cd cmd/ggo && go run . map --root ../../examples`. "
+            + NL + NL + "Tooling notes: use `read_file`/`write_file` to inspect and edit files directly, and `bash` to run commands. "
+            "This repository is a multi-module go.work workspace: after editing, verify directly with "
+            "`cd cmd/ggo && go run . check --mode=diff --format=json --root ../../examples` and "
+            "`cd examples && go test -race ./order` (audit: `--mode=audit --format=json --root ../../examples`; "
+            "route/dependency map: `cd cmd/ggo && go run . map --root ../../examples`). "
             "A ggo MCP server also exists in this project, but in this environment its capabilities are reached through the same CLI commands via bash."
         )
     else:
@@ -418,9 +417,17 @@ def count_violations(work):
     try:
         p = subprocess.run(cmd, shell=True, cwd=str(work), capture_output=True, text=True, errors="replace", timeout=600)
         d = json.loads(p.stdout)
-        return int(d.get("total") or 0), None
+        viols = d.get("violations")
+        if isinstance(viols, list):
+            ggo_count = sum(1 for v in viols if str((v or {}).get("rule", "")).startswith("GGO"))
+            compile_count = sum(1 for v in viols if str((v or {}).get("rule", "")) == "GOCOMPILE")
+            return ggo_count, compile_count, None
+        return int(d.get("total") or 0), 0, None
     except Exception as e:
-        return 0, type(e).__name__ + ": " + str(e)
+        return 0, 0, type(e).__name__ + ": " + str(e)
+
+
+SOURCE_EXTS = (".go", ".mod", ".sum", ".json", ".yaml", ".yml")
 
 
 def changed_lines(ref, work):
@@ -431,9 +438,12 @@ def changed_lines(ref, work):
     for line in p.stdout.splitlines():
         if line.startswith("+++"):
             cur = line.split("\t")[0][4:]
+            base = os.path.basename(cur)
             skip_file = (
-                "/testdata/" in cur or cur.endswith("/testdata")
+                not cur.endswith(SOURCE_EXTS)
+                or "/testdata/" in cur or cur.endswith("/testdata")
                 or "/.gocache/" in cur or "/.gomodcache/" in cur
+                or base.startswith("eval_T")
             )
             continue
         if line.startswith("---"):
@@ -460,8 +470,8 @@ def run_sample(task, group, rnd, out_dir, opts):
         "task": task["id"], "group": group, "round": rnd,
         "tier": task.get("tier", ""), "cap_tokens": 0, "capped": False,
         "pass": False, "tokens": 0, "seconds": 0.0, "verify_tax": 0.0,
-        "rework": True, "violations": 0, "changed_lines": 0,
-        "model": API["model"], "runner": API.get("runner_id", "anthropic-loop-v1"),
+        "rework": True, "violations": 0, "compile_errors": 0, "changed_lines": 0,
+        "model": API["model"], "thinking": bool(API["thinking"]), "runner": API.get("runner_id", "anthropic-loop-v1"),
     }
     base = None
     try:
@@ -478,7 +488,7 @@ def run_sample(task, group, rnd, out_dir, opts):
         if agent["turns"] > 0:
             tax = round(agent["gate_turns"] / agent["turns"], 4)
         passed, verify_results = run_verify(task, work)
-        violations, audit_error = count_violations(work)
+        violations, compile_errors, audit_error = count_violations(work)
         nlines = changed_lines(ref, work)
         sample.update({
             "pass": bool(passed),
@@ -490,6 +500,7 @@ def run_sample(task, group, rnd, out_dir, opts):
             "verify_tax": tax,
             "rework": bool((not passed) or (not agent["finished"]) or (agent["error"] is not None)),
             "violations": violations,
+            "compile_errors": compile_errors,
             "changed_lines": nlines,
             "steps": agent["turns"],
             "finished": agent["finished"],
@@ -529,6 +540,7 @@ def main():
     ap.add_argument("--tokens", type=int, default=400000)
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--channel", default="minimax", choices=["minimax", "glm"])
+    ap.add_argument("--thinking", default="env", choices=["env", "on", "off"])
     opts = ap.parse_args()
 
     env = load_env(ROOT / ".env")
@@ -548,6 +560,10 @@ def main():
             "model": env.get("LLM_MODEL", "MiniMax-M3.1-Flash"),
             "thinking": env.get("LLM_THINKING", "").lower() not in ("", "off", "false", "0"),
         }
+    if opts.thinking == "on":
+        API["thinking"] = True
+    elif opts.thinking == "off":
+        API["thinking"] = False
     API["runner_id"] = "openai-loop-v1" if opts.channel == "glm" else "anthropic-loop-v1"
     if not API["base"] or not API["key"] or not API["model"]:
         print("missing channel env for " + opts.channel + " in .env", file=sys.stderr)
