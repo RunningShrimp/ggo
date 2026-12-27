@@ -118,8 +118,9 @@ func (b *TraceBuffer) Record(rec SpanRecord) {
 	}
 	var raw []byte
 	if len(rec.Name)+len(rec.Service)+len(rec.Kind)+len(rec.Route)+len(rec.SpanID)+len(rec.ParentSpanID)+len(rec.TraceID) <= b.limit {
-		for _, value := range []*string{&rec.Name, &rec.Service, &rec.Route, &rec.StatusMsg, &rec.Kind, &rec.SpanID, &rec.ParentSpanID, &rec.TraceID} {
-			if len(*value) > 512 || isSensitiveVal(*value) {
+		for key, value := range map[string]*string{"span.name": &rec.Name, "service.name": &rec.Service, "http.route": &rec.Route, "rpc.method": &rec.Route,
+			"status_msg": &rec.StatusMsg, "kind": &rec.Kind, "span_id": &rec.SpanID, "parent_span_id": &rec.ParentSpanID, "trace_id": &rec.TraceID} {
+			if len(*value) > 512 || isSensitiveVal(*value) || *value != "" && len(b.keys) > 0 && isSensitive(key, b.keys) {
 				*value = "[REDACTED]"
 			}
 		}
