@@ -92,9 +92,11 @@ func (s *Server) basePipeline(next http.Handler) http.Handler {
 	pre := chainMiddleware(next, s.preAuthMws)
 	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("X-Frame-Options", "DENY")
-		h.Set("Referrer-Policy", "no-referrer")
+		// Keep the three values in one allocation, with independent append capacity.
+		security := []string{"nosniff", "DENY", "no-referrer"}
+		h["X-Content-Type-Options"] = security[:1:1]
+		h["X-Frame-Options"] = security[1:2:2]
+		h["Referrer-Policy"] = security[2:]
 		if r.Body != nil && r.Body != http.NoBody && s.maxBodyBytes > 0 {
 			r.Body = http.MaxBytesReader(w, r.Body, s.maxBodyBytes)
 		}
@@ -115,7 +117,9 @@ func (s *Server) requestIDMw(next http.Handler) http.Handler {
 		}
 		w.Header().Set("X-Request-Id", id)
 		st := &reqState{requestID: id, traceID: tid}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), reqStateKey{}, st)))
+		ctx := contract.ContextWithRequestID(r.Context(), id)
+		ctx = contract.ContextWithTraceID(ctx, tid)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, reqStateKey{}, st)))
 	})
 }
 

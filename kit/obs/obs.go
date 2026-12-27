@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/RunningShrimp/ggo/core/httpx"
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/spi"
 )
 
@@ -96,9 +96,9 @@ func (h traceHandler) Handle(ctx context.Context, r slog.Record) error {
 		if tid, sid := h.extractor(ctx); tid != "" {
 			r.AddAttrs(slog.String("trace_id", tid), slog.String("span_id", sid))
 		}
-	} else if tid := httpx.TraceIDFromContext(ctx); tid != "" {
+	} else if tid := contract.TraceIDFromContext(ctx); tid != "" {
 		r.AddAttrs(slog.String("trace_id", tid))
-	} else if rid := httpx.RequestIDFromContext(ctx); rid != "" {
+	} else if rid := contract.RequestIDFromContext(ctx); rid != "" {
 		r.AddAttrs(slog.String("request_id", rid))
 	}
 	return h.inner.Handle(ctx, r)

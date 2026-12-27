@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
-	"github.com/RunningShrimp/ggo/core/httpx"
 	"github.com/RunningShrimp/ggo/core/spi"
 )
 
@@ -124,11 +124,11 @@ func (p *Pool) Enqueue(ctx context.Context, job Job) error {
 		if p.extractor != nil {
 			job.TraceID, _ = p.extractor(ctx)
 		} else {
-			job.TraceID = httpx.TraceIDFromContext(ctx)
+			job.TraceID = contract.TraceIDFromContext(ctx)
 		}
 	}
 	if job.RequestID == "" {
-		job.RequestID = httpx.RequestIDFromContext(ctx)
+		job.RequestID = contract.RequestIDFromContext(ctx)
 	}
 	job.Payload = slices.Clone(job.Payload)
 	return p.push(job)

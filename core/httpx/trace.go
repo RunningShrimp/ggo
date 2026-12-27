@@ -6,6 +6,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+
+	"github.com/RunningShrimp/ggo/core/contract"
 )
 
 type reqStateKey struct{}
@@ -22,19 +24,11 @@ func reqStateFromContext(ctx context.Context) *reqState {
 	return st
 }
 
-func RequestIDFromContext(ctx context.Context) string {
-	if st := reqStateFromContext(ctx); st != nil {
-		return st.requestID
-	}
-	return ""
-}
+// Deprecated: use contract.RequestIDFromContext.
+func RequestIDFromContext(ctx context.Context) string { return contract.RequestIDFromContext(ctx) }
 
-func TraceIDFromContext(ctx context.Context) string {
-	if st := reqStateFromContext(ctx); st != nil {
-		return st.traceID
-	}
-	return ""
-}
+// Deprecated: use contract.TraceIDFromContext.
+func TraceIDFromContext(ctx context.Context) string { return contract.TraceIDFromContext(ctx) }
 
 // RoutePattern returns the matched low-cardinality route pattern for ctx.
 func RoutePattern(ctx context.Context) string {
