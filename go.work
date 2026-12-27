@@ -29,6 +29,7 @@ use (
 	./core
 	./examples
 	./examples/interop-nacos-java
+	./examples/recipes
 	./kit
 	./testkit
 )
@@ -60,3 +61,5 @@ replace github.com/RunningShrimp/ggo/contrib/registry/nacos v1.2.0 => ./contrib/
 replace github.com/RunningShrimp/ggo/contrib/transport/grpc v1.2.0 => ./contrib/transport/grpc
 
 replace github.com/RunningShrimp/ggo/contrib/resilience/sentinel v1.2.0 => ./contrib/resilience/sentinel
+
+replace github.com/RunningShrimp/ggo/contrib/data/pgx v1.2.0 => ./contrib/data/pgx
