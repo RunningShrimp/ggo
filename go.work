@@ -8,6 +8,7 @@ use (
 	./cmd/ggo
 	./contrib/auth/oidc
 	./contrib/broker/nats
+	./contrib/broker/watermill
 	./contrib/config/nacos
 	./contrib/config/yaml
 	./contrib/data/pgx
