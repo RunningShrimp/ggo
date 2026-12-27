@@ -1,10 +1,11 @@
-"""Check amendment A-1 against the constitution and tracked physical Go lines."""
+"""Check amendment A-2 against the constitution and tracked physical Go lines."""
 from pathlib import Path
 from subprocess import check_output
 
 root = Path(__file__).resolve().parents[1]
 constitution = (root / "docs/sdd/constitution.md").read_text()
-limits = {"core": 3400, "kit": 3300, "analyzer": 1600, "cmd/ggo": 2400, "testkit": 950}
+limits = {"core": 3400, "kit": 4100, "analyzer": 1600, "cmd/ggo": 2400, "testkit": 950}
+total_limit = 12450
 failed = False
 total = 0
 for module, limit in limits.items():
@@ -17,9 +18,9 @@ for module, limit in limits.items():
     total += count
     print(f"{module}: {count}/{limit}")
     if f"| `{module}/` | **{limit:,}** |" not in constitution:
-        print(f"missing A-1 ceiling for {module}")
+        print(f"missing A-2 ceiling for {module}")
         failed = True
     failed |= not 0 < count <= limit
-print(f"total: {total}/11650")
-if failed or total > 11650 or "| **五模块合计** | **11,650** |" not in constitution:
+print(f"total: {total}/{total_limit}")
+if failed or total > total_limit or f"| **五模块合计** | **{total_limit:,}** |" not in constitution:
     raise SystemExit(1)
