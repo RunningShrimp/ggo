@@ -18,8 +18,9 @@ _PROFILE = r"""
 (allow signal (target same-sandbox))
 (allow sysctl-read)
 (deny sysctl-read (sysctl-name-prefix "kern.proc"))
+(allow file-read-metadata (literal "/var") (literal "/private/var") (literal "/private/var/select"))
 (allow file-read*
-    (literal "/") (literal "/private/var/select/sh")
+    (literal "/") (literal "/private/var/select/sh") (literal "/private/var/select/developer_dir")
     (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random")
     (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/lib")
     (subpath "/usr/share") (subpath "/System/Library")
@@ -100,7 +101,7 @@ def popen(work, command, *, cwd=None, env=None, loopback=False, **kwargs):
         "CC": str(clang), "SDKROOT": str(sdk), "GOROOT": str(goroot),
         "GOPATH": str(cache / "go"), "GOCACHE": str(cache / "go-build"),
         "GOMODCACHE": str(modules), "GOENV": "off", "GOPROXY": "off",
-        "GOTOOLCHAIN": "local", "GOTELEMETRY": "off",
+        "GOTOOLCHAIN": "local", "GOTELEMETRY": "off", "GIT_CONFIG_NOSYSTEM": "1",
     }
     for name in ("GGO_EVAL_PROBE", "GGO_DEV_TRACE_PEERS"):
         if env and name in env:
@@ -110,7 +111,8 @@ def popen(work, command, *, cwd=None, env=None, loopback=False, **kwargs):
         raise ValueError("expected an executable name")
     # mkdir -p and Go inspect ancestor directory metadata before descending.
     profile = _PROFILE + (_LOOPBACK if loopback is True else "")
-    for i, folder in enumerate(work.parents):
+    ancestors = {folder for base in (work, developer, goroot, modules) for folder in base.parents}
+    for i, folder in enumerate(sorted(ancestors)):
         name = f"ANCESTOR{i}"
         paths[name] = folder
         profile += f'(allow file-read-metadata (literal (param "{name}")))\n'

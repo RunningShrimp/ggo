@@ -313,8 +313,9 @@ def build_system(group, task=None):
         s = s.split("Tooling:")[0] + (
             "GGO010–014: require explicit RPC and MQ auth, keep network calls out of transactions, "
             "use transactional outbox, supervised goroutines and bounded metric labels. "
-            "Use read_file/write_file directly. Audit changes with "
-            f"`go run ./cmd/ggo check --mode=audit --format=json --root {module}`."
+            "Use read_file/write_file directly. Before replying, run "
+            f"`go run ./cmd/ggo check --mode=audit --format=json --root {module}` and fix any GGO* violations. "
+            "When `ggo_smoke_call` and `ggo_trace_inspect` tools are provided, call them to inspect live HTTP status and correlated spans."
         )
     if task:
         checks = [c for c in task.get("checks", []) + task.get("verify", []) if "go test" in c]

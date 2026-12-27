@@ -133,6 +133,15 @@ func main() {
 """)
         self.assertEqual("local", self.run_check(["go", "run", "main.go"],loopback=True))
 
+    def test_cgo_race_and_python_in_sandbox(self):
+        self.assertEqual("ok\n", self.run_check(["python3", "-c", "print('ok')"]))
+        pkg = self.work / "racepkg"
+        pkg.mkdir()
+        (pkg / "go.mod").write_text("module example.com/racecheck\n\ngo 1.26.0\n")
+        (pkg / "race_test.go").write_text("package racecheck\nimport \"testing\"\nfunc TestOK(t *testing.T) {}\n")
+        self.run_check(["go", "test", "-race", "-count=1", "."], cwd=pkg)
+        self.run_check("git --version")
+
     def test_clone_is_independent(self):
         self.run_check('mkdir -p "$GOCACHE"; printf clean > "$GOCACHE/sentinel"')
         target = self.base / "other" / "work"

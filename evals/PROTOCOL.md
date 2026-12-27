@@ -199,6 +199,8 @@ python3 -B -m unittest discover -s evals -p '*_test.py'
 
 ### 运行与隔离
 
+当前 `ggo mcp` 完整工具清单（7 个工具）：`ggo_check`、`ggo_map`、`ggo_delta`、`ggo_run_behavior_test`、`ggo_contract_snapshot`、`ggo_trace_inspect`、`ggo_smoke_call`。
+
 两组均有文件读写和命令工具。harness-on 额外获得规则、API 参考和审计提示。T11、T13 的 harness-on 还可使用两个固定目标的诊断工具。`ggo_smoke_call` 重建当前样本，提交夹具定义的请求并按 Trace ID 查各管理端。`ggo_trace_inspect` 返回最近一次请求结束前取得的同一链路，避免下一轮对话期间临时服务继续运行。模型不能通过工具参数改变地址。
 
 本机 v3 执行器使用 macOS 的 `sandbox-exec` 与 APFS 写时复制。预热只在可信副本进行，各样本单独复制 Go 编译缓存。模型命令默认断网。仅题集登记的精确验证命令和探针可启用本机 IPv4 TCP。Darwin 的 localhost 规则仍可能允许通配监听，固定验证命令也会运行样本中的代码。请在受控开发机运行。其他系统可执行校准器和统计脚本，在线执行器缺少隔离能力会退出。模型只接收任务所需的仓库内容与工具输出，副本排除 `.env`、评测答案和历史结果。原始记录保留在忽略目录内。
@@ -239,3 +241,7 @@ python3 evals/summarize.py --protocol v3 --input evals/results-v3 --rounds 5 --r
 | `evals/summarize_test.py` | `96a0de27521202f4` |
 | `evals/paired.py` | `9098e1e05cd16d3e` |
 | `scripts/dev_smoke.py` | `0c83d43992bd3ac4` |
+
+### 沙箱阻断轮次隔离记录（2026-12-28）
+
+首轮 210 样本（历史报告留档于提交 `4594f45` 的 `evals/baseline-v3.md`，原始文件已隔离至 `evals/results-v3/quarantine-sandbox/`）中 `evals/isolation.py` 未放行 `DEV`/`GOROOT`/`MODCACHE` 祖先元数据与 `/private/var/select/developer_dir`，导致沙箱内 `clang`（`posix_spawn failed`，使 `T07b` 10/10 构建失败）与 `python3`（`realpath: Operation not permitted`，使 `T01`/`T02`/`T06`/`T09a`/`T09b` 反复编辑失败触顶）不可用。已修复 `evals/isolation.py` 并以 `isolation_test.py` `test_cgo_race_and_python_in_sandbox` 守卫（同时设置 `GIT_CONFIG_NOSYSTEM=1` 消除 `/etc/gitconfig` 告警噪音），同步刷新 `docs/core-api-spec.md` 至 v1.6/SDD v2 精简速查。
