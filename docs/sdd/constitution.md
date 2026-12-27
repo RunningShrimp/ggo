@@ -55,9 +55,24 @@ flowchart LR
 
 ## 3. 逐包非测试 Go 代码量硬预算（LOC Ceiling）
 
-统计口径：Git 跟踪的非测试 `.go` 文件物理行（含空行与注释），排除 `testdata/` 与 `evals/`。经 Stage 1/2 裁决（Ruling S1-9 / S1-10 / S1-11 / S2-6）如实修订：原 `5,500` 行目标仅按“删除旧轮子”估算，未充分计入 v0.5/v0.6 净增的 6 阶段 `host` 生命周期、统一 `spi` 契约、分片限流、熔断器与出站预算 `OutboundRoundTripper`、`Dynamic[T]` 热更新、安全 `reflect` 编译引擎、`cmd/ggo` AST/Types `map`、递归 `delta`、`new`/`gen`/`sdk` 脚手架与官方 MCP Go SDK 重写。仓库另行移除了 `examples/ruoyi/ui`（−28,428 行）与 `evals/results-v2`（−260 个跟踪文件）。
+### 修订案 A-1（项目负责人已批准，适用于 v1.0 至 v2.0）
 
-| 模块 / 层级 | v0.4 候选实测 | Stage 0 实测 | 最终硬预算上限 | 净增减（vs v0.4） | v0.6-rc 实测 | 主要结构性来源 |
+本次裁决按[演进路线图第 5 节](../roadmap-v1-to-v2.md#5-宪法修订案草案constitution-amendment-a-1)同步调整五个模块的硬上限，P1–P9 和依赖边界保持不变。统计口径：Git 跟踪的非测试 `.go` 文件物理行（含空行与注释），排除 `testdata/` 与 `evals/`。用 `python3 scripts/check_loc.py` 逐项检查。
+
+| 模块 | 非测试 Go LOC 上限 | 主要用途 |
+|---|---:|---|
+| `core/` | **3,400** | 跨传输契约、生命周期和 HTTP 扩展 |
+| `kit/` | **3,300** | 客户端治理、配置、Outbox 与装配插槽 |
+| `analyzer/` | **1,600** | 分布式规则与工作区分析 |
+| `cmd/ggo/` | **2,400** | 适配器生成、多服务工具与运行时诊断 |
+| `testkit/` | **950** | 共享契约测试和多传输测试助手 |
+| **五模块合计** | **11,650** | 各模块额度独立，不能挪用 |
+
+### v0.6-rc 历史基线
+
+经 Stage 1/2 裁决（Ruling S1-9 / S1-10 / S1-11 / S2-6）如实修订：原 `5,500` 行目标仅按“删除旧轮子”估算，未充分计入 v0.5/v0.6 净增的 6 阶段 `host` 生命周期、统一 `spi` 契约、分片限流、熔断器与出站预算 `OutboundRoundTripper`、`Dynamic[T]` 热更新、安全 `reflect` 编译引擎、`cmd/ggo` AST/Types `map`、递归 `delta`、`new`/`gen`/`sdk` 脚手架与官方 MCP Go SDK 重写。仓库另行移除了 `examples/ruoyi/ui`（−28,428 行）与 `evals/results-v2`（−260 个跟踪文件）。
+
+| 模块 / 层级 | v0.4 候选实测 | Stage 0 实测 | v0.6-rc 历史上限 | 净增减（vs v0.4） | v0.6-rc 实测 | 主要结构性来源 |
 |---|---:|---:|---:|---:|---:|---|
 | `core/` | 3,074 | 3,223 | **2,800** *(Ruling S1-9)* | −9.8% | **2,774** | 删旧 `unsafe` 引擎与 OpenAPI，净增 `contract`/`spi`/`host` 6 阶段内核与安全 `httpx` |
 | `kit/` | 3,319 | 3,639 | **2,300** *(Ruling S1-11)* | −30.8% | **2,298** | 删 4 个残轮与 11 个僵尸 Config，净增 `Dynamic[T]`、`OutboundRoundTripper`、熔断器与 `Pool` |
