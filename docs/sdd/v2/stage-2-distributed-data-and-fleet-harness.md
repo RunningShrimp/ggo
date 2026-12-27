@@ -808,6 +808,7 @@ type MemoryBroker struct { /* ... */ }
 func NewMemoryBroker(opts ...MemoryBrokerOption) (*MemoryBroker, error)
 func (b *MemoryBroker) Publish(ctx context.Context, msg spi.Message) error
 func (b *MemoryBroker) Subscribe(ctx context.Context, topic string, fn func(context.Context, spi.Message) error) error
+func (b *MemoryBroker) SubscribeDelivery(ctx context.Context, topic string, fn func(context.Context, spi.Delivery) error, opts ...spi.SubscribeOption) error
 func (b *MemoryBroker) Published(topic string) []spi.Message
 func (b *MemoryBroker) AssertPublishedCount(t testing.TB, topic string, want int)
 
@@ -836,6 +837,8 @@ func (rc *ReplayController) Advance(d time.Duration)
 func (rc *ReplayController) ScriptErrors(op string, errs ...error)
 func (rc *ReplayController) NextError(op string) error
 ```
+
+外部 SDK 夹具使用 `grpctest.NewClient(t testing.TB, register func(grpc.ServiceRegistrar)) *grpc.ClientConn` 和 `oteltest.RecordedSpans(rec *tracetest.SpanRecorder) []testkit.RecordedSpan`。内存 Broker 串行交付，测试订阅从当前有界历史开始，Nack(true) 重新交付。
 
 > **依赖隔离说明**：针对真实 `google.golang.org/grpc` 的 `bufconn` 客户端夹具放在 `contrib/transport/grpc/grpctest`（或测试包内），避免把 `google.golang.org/grpc` 拉入零外部依赖的 `testkit/go.mod`；针对 OTel `tracetest.SpanRecorder` 的转换函数放在 `contrib/obs/otel/oteltest`，输出 `[]testkit.RecordedSpan` 供断言函数复用。
 

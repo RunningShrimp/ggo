@@ -4,6 +4,7 @@ package spitest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -88,31 +89,22 @@ func TestConfigSource(t *testing.T, factory func(t *testing.T) spi.ConfigSource)
 // paths with all its endpoints and metadata, then disappears after deregistration.
 func TestRegistryDiscovery(t *testing.T, factory func(t *testing.T) (spi.Registry, spi.Discovery)) {
 	t.Helper()
-	for _, tc := range []struct {
-		name      string
-		endpoints []string
-	}{
-		{"http", []string{"http://127.0.0.1:8080"}},
-		{"multi", []string{"http://127.0.0.1:8080", "grpc://127.0.0.1:9090"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for i, name := range []string{"http", "multi"} {
+		endpoints := []string{"http://127.0.0.1:8080", "grpc://127.0.0.1:9090"}[:i+1]
+		t.Run(name, func(t *testing.T) {
 			reg, discovery := factory(t)
 			ctx, cancel := context.WithTimeout(t.Context(), timeout)
 			defer cancel()
 			inst := spi.ServiceInstance{
-				ID: "spitest-1", Name: "spitest", Endpoints: slices.Clone(tc.endpoints),
+				ID: "spitest-1", Name: "spitest", Endpoints: slices.Clone(endpoints),
 				Weight: 1, Ephemeral: true, Metadata: map[string]string{"zone": "east"},
 			}
 			matches := func(rows []spi.ServiceInstance) bool {
-				return len(rows) == 1 && rows[0].Name == inst.Name && rows[0].Metadata["zone"] == "east" && slices.Equal(rows[0].Endpoints, tc.endpoints)
+				return len(rows) == 1 && rows[0].Name == inst.Name && rows[0].Metadata["zone"] == "east" && slices.Equal(rows[0].Endpoints, endpoints)
 			}
 			watch, err := discovery.Watch(ctx, inst.Name)
 			check(t, err)
-			defer func() {
-				if err := watch.Stop(); err != nil {
-					t.Error(err)
-				}
-			}()
+			defer func() { check(t, watch.Stop()) }()
 			check(t, reg.Register(ctx, inst))
 			rows, err := discovery.Instances(ctx, inst.Name)
 			check(t, err)
@@ -122,11 +114,8 @@ func TestRegistryDiscovery(t *testing.T, factory func(t *testing.T) (spi.Registr
 			check(t, wait(t, ctx, async(func() error {
 				for ctx.Err() == nil {
 					snapshot, err := watch.Next()
-					if err != nil {
+					if err != nil || matches(snapshot) {
 						return err
-					}
-					if matches(snapshot) {
-						return nil
 					}
 				}
 				return ctx.Err()
@@ -166,10 +155,7 @@ func TestTxManager(t *testing.T, factory func(t *testing.T) (spi.TxManager, TxPr
 	abort := errors.New("spitest: abort")
 	write := func(key string, result error) func(context.Context) error {
 		return func(tc context.Context) error {
-			if err := probe.Insert(tc, key); err != nil {
-				return err
-			}
-			return result
+			return cmp.Or(probe.Insert(tc, key), result)
 		}
 	}
 	check(t, tx.WithinTx(ctx, write("committed", nil)))

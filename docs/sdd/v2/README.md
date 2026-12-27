@@ -80,7 +80,7 @@ flowchart LR
 | `kit/outbox` | `RelayOption`, `NewRelay`, `Flush`, `Run`, `AsTransport`，选项逐项见 Stage 2 §3.1.2。内存去重使用 `MemoryInbox`, `NewMemoryInbox`, `InboxOption`, `WithMaxEntries`，SQL 清理使用 `(*SQLStore).PurgeExpired(context.Context, time.Time) (int64, error)` | Stage 2 |
 | `kit/resilience` | `IdempotencyMiddleware`, `IdempotencyHTTPMiddleware`, `IdempotencyOption`、`WithIdempotencyResponseFactory(func(string) any)`，选项逐项见 Stage 2 §3.2.2。HTTP 调用从 `CallMeta.Metadata[":method"]` 和 `[":path"]` 读取服务端方法和路径 | Stage 2 |
 | `examples/recipes/contract` | `WorkflowEnvelope{Tenant string; Subject string; Roles []string; TraceParent, IdempotencyKey string}` | Stage 2 §3.5，业务示例 |
-| `testkit` | `RPCClient`, `MemoryBroker`, `RecordedSpan`, `ReplayController` 与 Stage 2 §3.8 列出的构造器和断言 | Stage 2 |
+| `testkit` | `RPCClient`, `MemoryBroker`, `RecordedSpan`, `ReplayController` 与 Stage 2 §3.8 列出的构造器和断言，`(*MemoryBroker).SubscribeDelivery` 实现 `spi.DeliverySubscriber` | Stage 2 |
 
 ### 2.3 `contrib/*` 扩展模块
 
@@ -95,6 +95,8 @@ flowchart LR
 | `contrib/config/k8s` | Stage 1 | 零 `client-go` 依赖的 ConfigMap/Secret 原子符号链接监听（`OnStart`、`OnStop`、`Health`） |
 | `contrib/registry/etcd` | Stage 1 | `etcd/clientv3` 租约注册与 Watch |
 | `contrib/resilience/sentinel` | Stage 1 | `alibaba/sentinel-golang` 动态流控适配器 |
+| `contrib/transport/grpc/grpctest` | Stage 2 | `NewClient(t testing.TB, register func(grpc.ServiceRegistrar)) *grpc.ClientConn` |
+| `contrib/obs/otel/oteltest` | Stage 2 | `RecordedSpans(rec *tracetest.SpanRecorder) []testkit.RecordedSpan` |
 | `contrib/transport/grpc` | Stage 1 | `NewResolverBuilder(*client.GRPCResolverBuilder) resolver.Builder` |
 | `contrib/defaults` | Stage 1 | `NewEnterpriseHostSuite(opts ...Option)`（方案 A，`Option`, `WithServiceName`, `WithOIDC`, `WithHTTP`, `WithAdminAddr`, `WithLimiter`, `WithTracing`） |
 | `contrib/resilience/redis` | Stage 2 | `NewLocker`, `LockerOption`, `LeaseHandle`, `ErrLockNotAcquired`, `ErrLeaseLost` 和 Stage 2 §3.3.1 的锁选项 |

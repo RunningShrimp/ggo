@@ -5,7 +5,7 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/RunningShrimp/ggo/core v1.2.0
+	github.com/RunningShrimp/ggo/core v1.5.0
 	github.com/open-feature/go-sdk v1.20.1
 )
 

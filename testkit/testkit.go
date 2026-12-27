@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -73,15 +72,12 @@ func NewAppWithOptions(t testing.TB, register func(*httpx.Server), opts ...httpx
 		base = append(base, httpx.WithAuthVerifier(TestAuthVerifier{}))
 	}
 	srv, err := httpx.New(append(base, opts...)...)
-	if err != nil {
-		t.Fatalf("testkit: NewApp: %v", err)
-	}
+	require(t, err == nil, "testkit: NewApp: %v", err)
 	if register != nil {
 		register(srv)
 	}
-	if err := srv.Build(); err != nil {
-		t.Fatalf("testkit: Build: %v", err)
-	}
+	err = srv.Build()
+	require(t, err == nil, "testkit: Build: %v", err)
 	ta.Server = srv
 	for _, e := range srv.Endpoints() {
 		ta.endpoints[e.Method+" "+e.Pattern] = &e
@@ -114,12 +110,11 @@ func (a *TestApp) req(m, p string) *RequestBuilder {
 
 // RequestBuilder constructs a single in-memory HTTP request.
 type RequestBuilder struct {
-	a      *TestApp
-	method string
-	path   string
-	ctx    context.Context
-	header http.Header
-	body   []byte
+	a            *TestApp
+	method, path string
+	ctx          context.Context
+	header       http.Header
+	body         []byte
 }
 
 func (r *RequestBuilder) csv(k string, vals []string) *RequestBuilder {
@@ -149,12 +144,8 @@ func (r *RequestBuilder) Anonymous() *RequestBuilder {
 func (r *RequestBuilder) JSON(body any) *RequestBuilder {
 	r.a.t.Helper()
 	b, err := json.Marshal(body)
-	if err != nil {
-		r.a.t.Fatalf("testkit: JSON marshal: %v", err)
-	}
-	r.body = b
-	r.header.Set("Content-Type", "application/json")
-	return r
+	require(r.a.t, err == nil, "testkit: JSON marshal: %v", err)
+	return r.Raw(b).Header("Content-Type", "application/json")
 }
 
 type assertionKey struct{}
@@ -189,9 +180,7 @@ func (r *RequestBuilder) Do() *ResponseAssertion {
 func WithRollbackTx(t testing.TB, db *sql.DB) *sql.Tx {
 	t.Helper()
 	tx, err := db.BeginTx(context.WithoutCancel(context.Background()), nil)
-	if err != nil {
-		t.Fatalf("testkit: WithRollbackTx: %v", err)
-	}
+	require(t, err == nil, "testkit: WithRollbackTx: %v", err)
 	t.Cleanup(func() {
 		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
 			t.Errorf("testkit: WithRollbackTx rollback: %v", err)
@@ -202,13 +191,12 @@ func WithRollbackTx(t testing.TB, db *sql.DB) *sql.Tx {
 
 // ResponseAssertion provides chainable assertions on a single test response.
 type ResponseAssertion struct {
-	a        testingTB
-	endpoint *httpx.EndpointMeta
-	method   string
-	path     string
-	status   int
-	body     []byte
-	header   http.Header
+	a            testingTB
+	endpoint     *httpx.EndpointMeta
+	method, path string
+	status       int
+	body         []byte
+	header       http.Header
 }
 
 type testingTB interface {
@@ -222,17 +210,14 @@ func (r *ResponseAssertion) Header() http.Header { return r.header }
 
 func (r *ResponseAssertion) AssertStatus(code int) *ResponseAssertion {
 	r.a.Helper()
-	if r.status != code {
-		r.a.Fatalf("AssertStatus %s %s: got %d want %d, body: %.512s", r.method, r.path, r.status, code, r.body)
-	}
+	require(r.a, r.status == code, "AssertStatus %s %s: got %d want %d, body: %.512s", r.method, r.path, r.status, code, r.body)
 	return r
 }
 
 func (r *ResponseAssertion) AssertHeader(key, want string) *ResponseAssertion {
 	r.a.Helper()
-	if got := r.header.Get(key); got != want {
-		r.a.Fatalf("AssertHeader %q: got %q want %q", key, got, want)
-	}
+	got := r.header.Get(key)
+	require(r.a, got == want, "AssertHeader %q: got %q want %q", key, got, want)
 	return r
 }
 
@@ -244,9 +229,7 @@ func (r *ResponseAssertion) jsonPath(op, path string) (any, bool) {
 		return nil, false
 	}
 	got, ok := lookupPath(doc, path)
-	if !ok {
-		r.a.Fatalf("%s %q: path not found in %.512s", op, path, r.body)
-	}
+	require(r.a, ok, "%s %q: path not found in %.512s", op, path, r.body)
 	return got, ok
 }
 
@@ -285,9 +268,8 @@ func (r *ResponseAssertion) AssertJSONPath(path string, want any) *ResponseAsser
 // Decode decodes bare JSON directly into target without stripping any field.
 func (r *ResponseAssertion) Decode(target any) *ResponseAssertion {
 	r.a.Helper()
-	if err := decodeJSON(r.body, target); err != nil {
-		r.a.Fatalf("Decode: %v; body: %.512s", err, r.body)
-	}
+	err := decodeJSON(r.body, target)
+	require(r.a, err == nil, "Decode: %v; body: %.512s", err, r.body)
 	return r
 }
 
@@ -330,19 +312,12 @@ func lookupPath(doc any, path string) (any, bool) {
 }
 
 func decodeJSON(b []byte, target any) error {
+	if !json.Valid(b) {
+		return errors.New("invalid or trailing JSON data")
+	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
-	if err := dec.Decode(target); err != nil {
-		return err
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return errors.New("trailing JSON data")
-		}
-		return err
-	}
-	return nil
+	return dec.Decode(target)
 }
 
 func isFrameworkError(code string) bool {

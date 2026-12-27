@@ -5,8 +5,8 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/RunningShrimp/ggo/core v1.2.0
-	github.com/RunningShrimp/ggo/testkit v1.2.0
+	github.com/RunningShrimp/ggo/core v1.5.0
+	github.com/RunningShrimp/ggo/testkit v1.5.0
 	github.com/nats-io/nats.go v1.56.0
 )
 

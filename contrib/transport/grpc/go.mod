@@ -5,13 +5,13 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/RunningShrimp/ggo/core v1.2.0
-	github.com/RunningShrimp/ggo/testkit v1.2.0
+	github.com/RunningShrimp/ggo/core v1.5.0
+	github.com/RunningShrimp/ggo/testkit v1.5.0
 	google.golang.org/grpc v1.86.0
 )
 
 require (
-	github.com/RunningShrimp/ggo/kit v1.2.0
+	github.com/RunningShrimp/ggo/kit v1.5.0
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
