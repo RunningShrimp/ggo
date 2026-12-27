@@ -5,7 +5,8 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/RunningShrimp/ggo/core v0.6.0-rc.2
+	github.com/RunningShrimp/ggo/core v1.0.0
+	github.com/RunningShrimp/ggo/testkit v1.0.0
 	google.golang.org/grpc v1.86.0
 )
 
@@ -16,5 +17,3 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260921155816-b14227669459 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
-
-replace github.com/RunningShrimp/ggo/core => ../../../core

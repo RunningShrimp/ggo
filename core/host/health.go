@@ -42,27 +42,17 @@ type healthFlight struct {
 // HealthOption configures a HealthRunner.
 type HealthOption func(*HealthRunner) error
 
-func healthOpt(ok bool, msg string, fn func(*HealthRunner)) HealthOption {
-	return func(r *HealthRunner) error {
-		if !ok {
-			return errors.New(msg)
-		}
-		fn(r)
-		return nil
-	}
-}
-
 func WithProbeTimeout(d time.Duration) HealthOption {
-	return healthOpt(d > 0, "host: probe timeout must be positive", func(r *HealthRunner) { r.probeTimeout = d })
+	return checkedOption(d > 0, "host: probe timeout must be positive", func(r *HealthRunner) { r.probeTimeout = d })
 }
 func WithMaxConcurrency(n int) HealthOption {
-	return healthOpt(n > 0, "host: max concurrency must be positive", func(r *HealthRunner) { r.maxConcurrency = n })
+	return checkedOption(n > 0, "host: max concurrency must be positive", func(r *HealthRunner) { r.maxConcurrency = n })
 }
 func WithCacheWindow(d time.Duration) HealthOption {
-	return healthOpt(d >= 0, "host: cache window must not be negative", func(r *HealthRunner) { r.cacheWindow = d })
+	return checkedOption(d >= 0, "host: cache window must not be negative", func(r *HealthRunner) { r.cacheWindow = d })
 }
 func WithHealthLogger(l *slog.Logger) HealthOption {
-	return healthOpt(l != nil, "host: health logger must not be nil", func(r *HealthRunner) { r.logger = l })
+	return checkedOption(l != nil, "host: health logger must not be nil", func(r *HealthRunner) { r.logger = l })
 }
 
 func WithHealthComponents(cs ...Component) HealthOption {

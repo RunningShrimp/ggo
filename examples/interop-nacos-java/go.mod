@@ -5,11 +5,12 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/RunningShrimp/ggo/contrib/config/nacos v0.0.0
-	github.com/RunningShrimp/ggo/contrib/obs/otel v0.0.0
-	github.com/RunningShrimp/ggo/contrib/registry/nacos v0.0.0
-	github.com/RunningShrimp/ggo/core v0.0.0
-	github.com/RunningShrimp/ggo/kit v0.0.0
+	github.com/RunningShrimp/ggo/contrib/config/nacos v1.0.0
+	github.com/RunningShrimp/ggo/contrib/obs/otel v1.0.0
+	github.com/RunningShrimp/ggo/contrib/registry/nacos v1.0.0
+	github.com/RunningShrimp/ggo/contrib/transport/grpc v1.0.0
+	github.com/RunningShrimp/ggo/core v1.0.0
+	github.com/RunningShrimp/ggo/kit v1.0.0
 	github.com/nacos-group/nacos-sdk-go/v2 v2.3.6
 	go.opentelemetry.io/otel/sdk v1.48.0
 )
@@ -37,7 +38,7 @@ require (
 	github.com/aliyun/aliyun-secretsmanager-client-go v1.1.5 // indirect
 	github.com/aliyun/credentials-go v1.4.3 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
-	github.com/buger/jsonparser v1.1.1 // indirect
+	github.com/buger/jsonparser v1.1.2 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/clbanning/mxj/v2 v2.5.5 // indirect
 	github.com/deckarep/golang-set v1.7.1 // indirect
@@ -78,12 +79,4 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/ini.v1 v1.67.0 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.0.0 // indirect
-)
-
-replace (
-	github.com/RunningShrimp/ggo/contrib/config/nacos => ../../contrib/config/nacos
-	github.com/RunningShrimp/ggo/contrib/obs/otel => ../../contrib/obs/otel
-	github.com/RunningShrimp/ggo/contrib/registry/nacos => ../../contrib/registry/nacos
-	github.com/RunningShrimp/ggo/core => ../../core
-	github.com/RunningShrimp/ggo/kit => ../../kit
 )

@@ -13,6 +13,7 @@ verify-only 占位（runner=verify-only 或缺 pass 字段）、缺字段、类�
 """
 import argparse
 import json
+import random
 import statistics
 import sys
 from pathlib import Path
@@ -98,12 +99,30 @@ def count_pairs(rows):
     return sum(1 for groups in seen.values() if set(REQUIRED_GROUPS) <= groups)
 
 
+def _violations_ci95(rows):
+    """按题目整簇重采样，保留同一题的各轮观测及其原始权重。"""
+    tasks = {}
+    for row in rows:
+        key = row["task"]
+        total, n = tasks.get(key, (0, 0))
+        tasks[key] = total + row["violations"], n + 1
+    clusters = [tasks[key] for key in sorted(tasks)]
+    rng = random.Random(0)
+    rates = []
+    for _ in range(10_000):
+        draw = rng.choices(clusters, k=len(clusters))
+        rates.append(sum(v for v, _ in draw) / sum(n for _, n in draw))
+    cuts = statistics.quantiles(rates, n=40, method="inclusive")
+    return round(cuts[0], 4), round(cuts[-1], 4)
+
+
 def summarize_group(rows):
     n = len(rows)
+    violations = sum(r["violations"] for r in rows)
     total_lines = sum(r["changed_lines"] for r in rows)
     density = "n/a"
     if total_lines > 0:
-        density = round(sum(r["violations"] for r in rows) * 1000 / total_lines, 4)
+        density = round(violations * 1000 / total_lines, 4)
     return {
         "pass_at_1": round(sum(1 for r in rows if r["pass"]) / n, 4),
         "tokens_median": statistics.median(r["tokens"] for r in rows),
@@ -111,6 +130,8 @@ def summarize_group(rows):
         "seconds_median": round(statistics.median(r["seconds"] for r in rows), 2),
         "rework_rate": round(sum(1 for r in rows if r["rework"]) / n, 4),
         "violation_density": density,
+        "violations_per_task": round(violations / n, 4),
+        "violations_per_task_ci95": _violations_ci95(rows),
     }
 
 
@@ -130,6 +151,13 @@ def render(table, pairs, counts, results_dir):
         on = table.get("harness-on", {}).get(k, "n/a")
         off = table.get("harness-off", {}).get(k, "n/a")
         lines.append("| " + k + " | " + str(on) + " | " + str(off) + " |")
+    lines.extend(["", "| 并行指标 | harness-on | harness-off |", "|---|---|---|"])
+    for k in ("violations_per_task", "violations_per_task_ci95"):
+        cells = []
+        for g in REQUIRED_GROUPS:
+            value = table.get(g, {}).get(k, "n/a")
+            cells.append("[{:.4f}, {:.4f}]".format(*value) if isinstance(value, tuple) else str(value))
+        lines.append(f"| {k} | " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
 
 

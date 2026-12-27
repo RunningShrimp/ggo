@@ -5,7 +5,8 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/RunningShrimp/ggo/core v0.6.0-rc.2
+	github.com/RunningShrimp/ggo/core v1.0.0
+	github.com/RunningShrimp/ggo/testkit v1.0.0
 	github.com/jackc/pgx/v5 v5.14.0
 )
 
@@ -18,5 +19,3 @@ require (
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )
-
-replace github.com/RunningShrimp/ggo/core => ../../../core

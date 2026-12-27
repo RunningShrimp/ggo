@@ -170,3 +170,21 @@ func TestWriteSSEInterruptsBlockedWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPublicRouteAllocationBudget(t *testing.T) {
+	s, err := httpx.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Raw("GET", "/public", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }), httpx.Public())
+	req := httptest.NewRequest("GET", "/public", nil)
+	rec := httptest.NewRecorder()
+	allocs := testing.AllocsPerRun(100, func() {
+		clear(rec.Header())
+		rec.Code = 0
+		s.ServeHTTP(rec, req)
+	})
+	if allocs > 8 {
+		t.Fatalf("public request allocated %.0f times, want <=8", allocs)
+	}
+}

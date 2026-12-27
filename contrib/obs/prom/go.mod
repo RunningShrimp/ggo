@@ -5,7 +5,8 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/RunningShrimp/ggo/core v0.6.0-rc.2
+	github.com/RunningShrimp/ggo/core v1.0.0
+	github.com/RunningShrimp/ggo/testkit v1.0.0
 	github.com/prometheus/client_golang v1.25.0
 )
 
@@ -19,5 +20,3 @@ require (
 	golang.org/x/sys v0.48.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
-
-replace github.com/RunningShrimp/ggo/core => ../../../core

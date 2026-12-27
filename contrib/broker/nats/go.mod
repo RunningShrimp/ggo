@@ -5,7 +5,8 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/RunningShrimp/ggo/core v0.6.0-rc.2
+	github.com/RunningShrimp/ggo/core v1.0.0
+	github.com/RunningShrimp/ggo/testkit v1.0.0
 	github.com/nats-io/nats.go v1.56.0
 )
 
@@ -16,5 +17,3 @@ require (
 	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 )
-
-replace github.com/RunningShrimp/ggo/core => ../../../core

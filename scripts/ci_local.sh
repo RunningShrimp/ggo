@@ -71,20 +71,11 @@ main() {
   done
 
   echo; echo "=== golangci-lint ==="
-  if [ "${SKIP_GOLANGCI_LINT:-0}" = "1" ]; then
-    echo "INFO: SKIP_GOLANGCI_LINT=1; skipping (already run in caller)"
-  elif command -v golangci-lint >/dev/null 2>&1; then
-    if golangci-lint version 2>/dev/null | grep -qE 'version v?2\.'; then
-      for dir in "${MODULE_DIRS[@]}"; do
-        echo "--- golangci-lint $(rel_dir "$dir") ---"
-        (cd "$dir" && golangci-lint run --config "$ROOT/.golangci.yml" ./...)
-      done
-    else
-      echo "INFO: golangci-lint found but is not v2; skipping (install golangci-lint v2 to enable)"
-    fi
-  else
-    echo "INFO: golangci-lint not installed locally; skipping (install golangci-lint v2 to enable)"
-  fi
+  golangci-lint version | grep -E 'version v?2\.'
+  for dir in "${MODULE_DIRS[@]}"; do
+    echo "--- golangci-lint $(rel_dir "$dir") ---"
+    (cd "$dir" && golangci-lint run --config "$ROOT/.golangci.yml" ./...)
+  done
 
   echo; echo "=== test -race ==="
   for dir in "${MODULE_DIRS[@]}"; do
@@ -121,6 +112,16 @@ main() {
 
   echo; echo "=== dep: harness not in core ==="
   test -z "$(go list -deps "${ROOT_MODULE}/core/..." | grep -E "^${ROOT_MODULE}/(testkit|analyzer|cmd)(/|$)")"
+
+  echo; echo "=== dep: core zero unsafe ==="
+  go list -f '{{range .Imports}}{{println .}}{{end}}' ./core/... > "$TMPDIR_CI/imports"
+  if grep -x unsafe "$TMPDIR_CI/imports"; then return 1; fi
+
+  echo; echo "=== LOC: amendment A-1 ==="
+  python3 scripts/check_loc.py
+  echo; echo "=== dep: GOWORK=off per-module ==="
+  python3 scripts/check_modules.py --standalone
+  python3 -B -m unittest discover -s evals -p '*_test.py'
 
   echo; echo "=== supply chain ==="
   bash scripts/check_vuln.sh

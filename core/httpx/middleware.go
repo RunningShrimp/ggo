@@ -204,7 +204,10 @@ func (s *Server) authGate(ep *endpoint, next http.Handler) http.Handler {
 			st.routePattern = ep.Pattern
 		}
 		if ep.Policy == contract.PolicyPublic {
-			next.ServeHTTP(w, r.WithContext(contract.ClearPrincipal(r.Context())))
+			if _, present := contract.PrincipalFromContext(r.Context()); present {
+				r = r.WithContext(contract.ClearPrincipal(r.Context()))
+			}
+			next.ServeHTTP(w, r)
 			return
 		}
 		p, err := ep.verifier.Verify(r.Context(), r)

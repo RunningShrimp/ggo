@@ -21,6 +21,8 @@ const (
 )
 
 // AuthVerifier validates an HTTP request and returns the authenticated Principal.
+// Deprecated for non-HTTP transports. Use Authenticator for new integrations
+// and HTTPAuthAdapter to bridge existing HTTP verifiers.
 type AuthVerifier interface {
 	Verify(ctx context.Context, r *http.Request) (Principal, error)
 }

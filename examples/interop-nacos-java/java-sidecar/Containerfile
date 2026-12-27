@@ -1,0 +1,10 @@
+FROM docker.io/library/maven:3.9-eclipse-temurin-17 AS build
+WORKDIR /build
+COPY pom.xml ./
+COPY src ./src
+RUN mvn --batch-mode --no-transfer-progress package
+
+FROM docker.io/library/eclipse-temurin:17-jre
+COPY --from=build /build/target/consumer.jar /consumer.jar
+COPY live.test /live.test
+ENTRYPOINT ["java","-XX:ActiveProcessorCount=2","-Xmx384m","-jar","/consumer.jar"]

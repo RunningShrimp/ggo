@@ -392,9 +392,15 @@ type EndpointAddr struct {
   - `examples/go.mod` 与 `examples/interop-nacos-java/go.mod` 仍固定 `v0.0.0` 且含 12/5 条本地 `replace`。
   - `go.work:29` 存在单行 `replace google.golang.org/genproto => google.golang.org/genproto v0.0.0-20261221170044-6871568f69e5`（因 `nacos-sdk-go/v2` → `github.com/tjfoc/gmsm@v1.4.1` 依赖拆分前 `genproto@2019`）。
 - **处置方案**：
-  1. **发版时统一版本**：制定 `scripts/release_version.sh`（或 Makefile 目标），在打 `v1.0.0` tag 前统一更新全部 `contrib/*/go.mod`、`kit/go.mod`、`testkit/go.mod`、`cmd/ggo/go.mod`、`examples*/go.mod` 的内部模块 `require` 为 `v1.0.0`，并移除 `contrib/*/go.mod` 与 `kit/go.mod`、`testkit/go.mod` 中的本地 `replace` 行（本地多模块开发完全由 `go.work` 的 `use` 指令解析！）。
+  1. **发版时统一版本**：制定 `scripts/release_version.sh`（或 Makefile 目标），在打 `v1.0.0` tag 前统一更新全部 `contrib/*/go.mod`、`kit/go.mod`、`testkit/go.mod`、`cmd/ggo/go.mod`、`examples*/go.mod` 的内部模块 `require` 为 `v1.0.0`，并移除 `contrib/*/go.mod` 与 `kit/go.mod`、`testkit/go.mod` 中的本地 `replace` 行（开发期由 `go.work` 解析，未发布版本处理见下文）。
   2. **外部未发布 tag 过渡机制**：在 `v1.0.0` tag 尚未推送到远端前，`GOWORK=off` 构建/测试需要一个临时隔离方案：在 `scripts/ci_local.sh` 新增 `=== dep: GOWORK=off per-module ===` 段——对每个模块在临时目录通过 `go work init` 或临时 `go.mod` 验证“**无 `contrib/*/go.mod` 本地 `replace` 时外部仅靠版本/单向 replace 即可解析**”；`v1.0.0` 正式打标后直接执行裸 `GOWORK=off go build ./...` 与 `go test ./...`（无任何 replace）。
   3. **`genproto` 隔离策略**：验证将 `contrib/config/nacos`、`contrib/registry/nacos` 的 `github.com/tjfoc/gmsm` 通过模块级 `exclude`/`require` 固定后能否消除 `go.work` 的全局 `replace`；若上游 `nacos-sdk-go/v2` 暂无法消除，则将 `genproto` `replace` 严格限定为文档化临时隔离并仅出现在 `go.work`（绝不写入 `core/`、`kit/` 或非 Nacos `contrib/*`），由 `scripts/ci_local.sh` 断言非 Nacos 模块 `GOWORK=off go list -m all` 不包含 `genproto@2019` 或 `tjfoc/gmsm`。
+
+**S0-T12 实测与复验**
+
+- `bash scripts/release_version.sh v1.0.0` 同步内部版本。Go 1.27.5 解析合并依赖图时，即使有 `use` 也可能查询未发布的版本。开发工作区将内部模块的指定版本映射到本地目录。各模块自身的 `go.mod` 不含本地路径。脚本不打标签、不发布。
+- `python3 scripts/check_modules.py --standalone` 在临时源码副本中逐模块执行 `GOWORK=off` 和 `-mod=readonly` 构建、测试。仅为未发布的同版本内部模块加入单向映射。CLI 与 MCP 的路由测试会通过 `go/packages` 另行加载示例模块，因此每个模块需要独立的临时 `go.mod`。待各模块版本发布后，以 `python3 scripts/check_modules.py --published` 核验真实依赖解析。
+- 两个 Nacos 适配器显式依赖拆分后的 `genproto` 版本，工作区已移除其全局替换。两个示例模块都直接接入 Nacos。其余 15 个模块均检查依赖图，禁止 `genproto@2019` 和 `tjfoc/gmsm`。
 
 ### 3.6 `core/httpx` 可扩展性与 `kit/auth`/`kit/resilience` 错误编码统一（`REQ-V2-S0-010`、`REQ-V2-S0-011`）
 
@@ -524,6 +530,8 @@ type TxProbe interface {
     - `contrib/resilience/redis` 新增 `func (l *Limiter) Client() redis.UniversalClient`（未初始化或使用测试桩时返回 `nil`）。
 
 ### 3.8 3 项 GA 放行阻塞关闭方案（`REQ-V2-S0-014`）
+
+验收记录见[基准原始样本](../v1.0-ga-perf-report.md)、[历史评测复算](../v1.0-ga-eval-report.md)与[真实互通验收](../v1.0-ga-interop-report.md)。
 
 1. **`REQ-SEC-012`（性能基线复验）**：在负载隔离 Linux CI/基准机（建议固定 CPU 亲和 `taskset -c 0`，禁用超频/CPU 节能）上执行 AB/BA 对比：`go test -run=^$ -bench=. -benchmem -count=10 ./httpx/...` 并以 `python3 scripts/check_perf.py` 校验 `ns/op ratio < 1.10` 且 `allocs/op` 不退化（`53`/`11`/`21` 基准线不劣于基线）；输出归档至 `docs/sdd/v1.0-ga-perf-report.md`。
 2. **`REQ-SEC-014`（Eval 违规密度口径补齐）**：在 `evals/summarize.py` 与 `evals/PROTOCOL.md` 中**保留既有 `violation_density`（不改历史数字）**，新增并行报告指标 `violations_per_task`（违规总数 / 任务样本数）及置信区间；在 Stage 0 期间仅完成指标脚本补齐与单测，不在 Stage 0 内混跑付费评测（正式 Eval v3 归属 Stage 3）。
