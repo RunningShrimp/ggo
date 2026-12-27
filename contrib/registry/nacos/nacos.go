@@ -170,6 +170,9 @@ func withClientFactory(fn func() (namingClient, error)) Option {
 
 // Registry implements spi.Registry, spi.Discovery, and host.Component.
 type Registry struct {
+	workers  sync.WaitGroup
+	stopDone chan struct{}
+	stopErr  error
 	cfg      config
 	mu       sync.Mutex
 	client   namingClient
@@ -193,7 +196,7 @@ func New(opts ...Option) (*Registry, error) {
 			return nil, err
 		}
 	}
-	return &Registry{cfg: cfg, client: cfg.client}, nil
+	return &Registry{cfg: cfg, client: cfg.client, stopDone: make(chan struct{})}, nil
 }
 
 func (r *Registry) Name() string { return r.cfg.name }
@@ -203,28 +206,36 @@ func (r *Registry) OnStart(ctx context.Context) error {
 	return err
 }
 
-func (r *Registry) OnStop(_ context.Context) error {
+func (r *Registry) OnStop(ctx context.Context) error {
 	r.mu.Lock()
-	if r.stopped {
-		r.mu.Unlock()
-		return nil
+	if !r.stopped {
+		r.stopped = true
+		cl := r.client
+		watchers := r.watchers
+		r.watchers = nil
+		go func() {
+			defer close(r.stopDone)
+			defer func() {
+				if recover() != nil {
+					r.stopErr = errors.Join(r.stopErr, errors.New("nacosregistry: shutdown panic"))
+				}
+			}()
+			for _, w := range watchers {
+				r.stopErr = errors.Join(r.stopErr, w.Stop())
+			}
+			r.workers.Wait()
+			if cl != nil {
+				cl.CloseClient()
+			}
+		}()
 	}
-	r.stopped = true
-	watchers := append([]*nacosWatcher(nil), r.watchers...)
-	r.watchers = nil
-	cl := r.client
 	r.mu.Unlock()
-
-	var errs []error
-	for _, w := range watchers {
-		if err := w.Stop(); err != nil {
-			errs = append(errs, err)
-		}
+	select {
+	case <-r.stopDone:
+		return r.stopErr
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	if cl != nil {
-		cl.CloseClient()
-	}
-	return errors.Join(errs...)
 }
 
 func (r *Registry) Register(ctx context.Context, inst spi.ServiceInstance) error {
@@ -342,16 +353,19 @@ func (r *Registry) Watch(ctx context.Context, service string) (spi.Watcher, erro
 	}
 
 	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		return nil, errors.Join(errors.New("nacosregistry: stopped during watch"), w.Stop())
+	}
 	r.watchers = append(r.watchers, w)
-	r.mu.Unlock()
-
-	go func() {
+	r.workers.Go(func() {
 		select {
 		case <-ctx.Done():
 			_ = w.Stop()
 		case <-w.done:
 		}
-	}()
+	})
+	r.mu.Unlock()
 	return w, nil
 }
 
@@ -362,6 +376,7 @@ type nacosWatcher struct {
 	ch      chan []spi.ServiceInstance
 	done    chan struct{}
 	once    sync.Once
+	stopErr error
 }
 
 func (w *nacosWatcher) push(insts []spi.ServiceInstance) {
@@ -392,16 +407,20 @@ func (w *nacosWatcher) Next() ([]spi.ServiceInstance, error) {
 }
 
 func (w *nacosWatcher) Stop() error {
-	var err error
 	w.once.Do(func() {
+		defer func() {
+			if recover() != nil {
+				w.stopErr = fmt.Errorf("nacosregistry: unsubscribe %s panic", w.service)
+			}
+		}()
 		close(w.done)
 		if w.cl != nil && w.param != nil {
 			if uErr := w.cl.Unsubscribe(w.param); uErr != nil {
-				err = fmt.Errorf("nacosregistry: unsubscribe %s: %w", w.service, uErr)
+				w.stopErr = fmt.Errorf("nacosregistry: unsubscribe %s: %w", w.service, uErr)
 			}
 		}
 	})
-	return err
+	return w.stopErr
 }
 
 func buildRegisterParams(inst spi.ServiceInstance, defaults config) ([]vo.RegisterInstanceParam, error) {
@@ -576,6 +595,9 @@ func (r *Registry) ensureClient(ctx context.Context) (namingClient, error) {
 		r.mu.Unlock()
 		return cl, nil
 	}
+	// Reserve the init operation before Stop can begin waiting.
+	r.workers.Add(1)
+	defer r.workers.Done()
 	factory := r.cfg.clientFactory
 	r.mu.Unlock()
 
@@ -605,36 +627,30 @@ func (r *Registry) ensureClient(ctx context.Context) (namingClient, error) {
 		cl  namingClient
 		err error
 	}
-	ch := make(chan result, 1)
-	var resMu sync.Mutex
-	abandoned := false
-	go func() {
+	// An unbuffered handoff leaves the factory responsible for late clients.
+	ch := make(chan result)
+	r.workers.Go(func() {
+		defer func() {
+			if recover() != nil {
+				err := errors.New("nacosregistry: client factory or cleanup panic")
+				select {
+				case ch <- result{err: err}:
+				case <-initCtx.Done():
+					slog.Error("nacosregistry: abandoned client cleanup failed", "error", err)
+				}
+			}
+		}()
 		cl, err := factory()
-		resMu.Lock()
-		if abandoned {
-			resMu.Unlock()
+		select {
+		case ch <- result{cl: cl, err: err}:
+		case <-initCtx.Done():
 			if cl != nil {
 				cl.CloseClient()
 			}
-			return
 		}
-		ch <- result{cl: cl, err: err}
-		resMu.Unlock()
-	}()
-
+	})
 	select {
 	case <-initCtx.Done():
-		resMu.Lock()
-		abandoned = true
-		var drained result
-		select {
-		case drained = <-ch:
-		default:
-		}
-		resMu.Unlock()
-		if drained.cl != nil {
-			drained.cl.CloseClient()
-		}
 		return nil, fmt.Errorf("nacosregistry: init timeout after %s: %w", r.cfg.initTimeout, initCtx.Err())
 	case res := <-ch:
 		if res.err != nil {

@@ -123,8 +123,13 @@ func (b bounded) ReadBytes() ([]byte, error) {
 	return data, err
 }
 
-func (s *Source) Load(ctx context.Context) (spi.ConfigEvent, error) {
-	var ev spi.ConfigEvent
+func (s *Source) Load(ctx context.Context) (ev spi.ConfigEvent, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			ev = spi.ConfigEvent{}
+			err = fmt.Errorf("koanf: load panic: %v", p)
+		}
+	}()
 	s.reads.Lock()
 	defer s.reads.Unlock()
 	k := koanf.New(s.cfg.delim)
@@ -235,6 +240,11 @@ func (s *Source) shutdown() {
 	providers := s.providers()
 	go func() {
 		defer close(s.done)
+		defer func() {
+			if p := recover(); p != nil {
+				s.stopErr = fmt.Errorf("koanf: shutdown panic: %v", p)
+			}
+		}()
 		// Isolate slow providers without spawning one goroutine per layer.
 		// Hooks for a single provider still run sequentially.
 		jobs := make(chan int)

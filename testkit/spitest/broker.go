@@ -29,6 +29,7 @@ func TestBroker(t *testing.T, factory func(t *testing.T) (spi.Publisher, spi.Sub
 		defer stop()
 		got := make(chan spi.Message, 1)
 		done := async(func() error {
+			// ggo:allow GGO010 TestBroker receives only its own fixture on an isolated test topic.
 			return sub.Subscribe(subCtx, msg.Topic, func(_ context.Context, m spi.Message) error {
 				select {
 				case got <- m:

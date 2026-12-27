@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -319,5 +320,99 @@ func TestSourceWithName(t *testing.T) {
 	}
 	if s.Name() != "custom-nacos-cfg" {
 		t.Fatalf("Name() = %q, want custom-nacos-cfg", s.Name())
+	}
+}
+
+func TestFactoryPanicIsObservable(t *testing.T) {
+	s, err := New(WithDataID("service"), withClientFactory(func() (configClient, error) { panic("factory") }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := s.OnStart(ctx); err == nil || !strings.Contains(err.Error(), "panic") {
+		t.Fatalf("factory panic was not reported: %v", err)
+	}
+	if err := s.OnStop(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStopJoinsAbandonedFactory(t *testing.T) {
+	release := make(chan struct{})
+	late := &fakeConfigClient{}
+	s, err := New(WithDataID("service"), WithInitTimeout(25*time.Millisecond), withClientFactory(func() (configClient, error) { <-release; return late, nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.OnStart(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("init timeout: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if err := s.OnStop(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("OnStop should wait for the abandoned factory: %v", err)
+	}
+	close(release)
+	if err := s.OnStop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	late.mu.Lock()
+	defer late.mu.Unlock()
+	if !late.closed {
+		t.Fatal("OnStop returned before late client was closed")
+	}
+}
+
+type cancelPanicClient struct{ fakeConfigClient }
+
+func (c *cancelPanicClient) CancelListenConfig(vo.ConfigParam) error { panic("cancel") }
+
+func TestWatchCallbackPanicKeepsSnapshotAndCloses(t *testing.T) {
+	fc := &cancelPanicClient{fakeConfigClient{content: "first"}}
+	reported := make(chan error, 2)
+	s, err := New(WithClient(fc), WithDataID("service"), WithOnError(func(err error) { reported <- err; panic("report") }), WithValidator(func(data []byte) error {
+		if string(data) == "bad" {
+			panic("validator")
+		}
+		return nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out, err := s.Watch(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-out
+	fc.push("bad")
+	select {
+	case err := <-reported:
+		if !strings.Contains(err.Error(), "panic") {
+			t.Fatalf("rejection: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing callback panic")
+	}
+	fc.push("next")
+	if ev := <-out; string(ev.Data) != "next" || ev.Version != "2" {
+		t.Fatalf("event after rejection: %+v", ev)
+	}
+	cancel()
+	select {
+	case _, ok := <-out:
+		if ok {
+			t.Fatal("watch not closed")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("watch close timed out")
+	}
+	if err := s.OnStop(t.Context()); err == nil || !strings.Contains(err.Error(), "panic") {
+		t.Fatalf("cancel panic was not reported: %v", err)
+	}
+	if !fc.closed {
+		t.Fatal("client leaked")
 	}
 }

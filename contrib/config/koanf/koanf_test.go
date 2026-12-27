@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -245,5 +246,22 @@ func TestKoanfInvalidFactoryReleasesProvider(t *testing.T) {
 	}
 	if err := s.OnStop(t.Context()); err != nil || p.closed.Load() != 1 {
 		t.Fatalf("close count=%d, err=%v", p.closed.Load(), err)
+	}
+}
+
+func TestFactoryPanicReturnsErrorAndReleasesEarlierLayers(t *testing.T) {
+	first := &provider{}
+	s, err := cfg.New(cfg.WithProvider(first, nil), cfg.WithProviders(cfg.ProviderPair{Factory: func(context.Context) (koanf.Provider, koanf.Parser, error) { panic("factory") }}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.OnStart(t.Context()); err == nil || !strings.Contains(err.Error(), "panic") {
+		t.Fatalf("factory panic was not reported: %v", err)
+	}
+	if err := s.OnStop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if first.closed.Load() != 1 {
+		t.Fatal("previous layer was not released exactly once")
 	}
 }

@@ -3,6 +3,7 @@ package nacosregistry
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -368,5 +369,84 @@ func TestRegistryWithNameAndDeregister(t *testing.T) {
 	}
 	if len(cl.deregistered) != 1 {
 		t.Fatalf("deregistered = %d, want 1", len(cl.deregistered))
+	}
+}
+
+func TestFactoryPanicIsObservable(t *testing.T) {
+	s, err := New(withClientFactory(func() (namingClient, error) { panic("factory") }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := s.OnStart(ctx); err == nil || !strings.Contains(err.Error(), "panic") {
+		t.Fatalf("factory panic was not reported: %v", err)
+	}
+	if err := s.OnStop(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStopJoinsAbandonedFactory(t *testing.T) {
+	release := make(chan struct{})
+	late := &fakeNamingClient{}
+	s, err := New(WithInitTimeout(25*time.Millisecond), withClientFactory(func() (namingClient, error) { <-release; return late, nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.OnStart(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("init timeout: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if err := s.OnStop(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("OnStop should wait for the abandoned factory: %v", err)
+	}
+	close(release)
+	if err := s.OnStop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	late.mu.Lock()
+	defer late.mu.Unlock()
+	if !late.closed {
+		t.Fatal("OnStop returned before late client was closed")
+	}
+}
+
+type unsubscribePanicClient struct {
+	fakeNamingClient
+	called chan struct{}
+}
+
+func (c *unsubscribePanicClient) Unsubscribe(*vo.SubscribeParam) error {
+	close(c.called)
+	panic("unsubscribe")
+}
+
+func TestWatchCancellationPanicStillClosesClient(t *testing.T) {
+	fc := &unsubscribePanicClient{called: make(chan struct{})}
+	s, err := New(WithClient(fc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	w, err := s.Watch(ctx, "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case <-fc.called:
+	case <-time.After(time.Second):
+		t.Fatal("unsubscribe not called")
+	}
+	if err := w.Stop(); err == nil || !strings.Contains(err.Error(), "panic") {
+		t.Fatalf("unsubscribe panic was not reported: %v", err)
+	}
+	if err := s.OnStop(t.Context()); err == nil || !strings.Contains(err.Error(), "panic") {
+		t.Fatalf("shutdown panic was not reported: %v", err)
+	}
+	if !fc.closed {
+		t.Fatal("client leaked")
 	}
 }

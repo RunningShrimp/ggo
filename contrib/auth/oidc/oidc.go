@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"math"
 	"math/big"
@@ -239,12 +240,11 @@ type Verifier struct {
 	staticKeys      map[string]keyEntry
 	claimsMapper    func(jwt.MapClaims) (contract.Principal, error)
 
-	mu             sync.Mutex
-	keys           map[string]keyEntry
-	negCache       map[string]time.Time
-	inflight       chan struct{}
-	lastRefresh    time.Time
-	lastRefreshErr error
+	mu          sync.Mutex
+	keys        map[string]keyEntry
+	negCache    map[string]time.Time
+	inflight    *refresh
+	lastRefresh time.Time
 
 	lifeMu   sync.Mutex
 	cancel   context.CancelFunc
@@ -348,6 +348,11 @@ func (v *Verifier) OnStart(ctx context.Context) error {
 	v.wg.Add(1)
 	go func() {
 		defer v.wg.Done()
+		defer func() {
+			if recover() != nil {
+				slog.ErrorContext(bgCtx, "oidc: periodic JWKS refresh panicked")
+			}
+		}()
 		t := time.NewTicker(v.refreshInterval)
 		defer t.Stop()
 		for {
@@ -383,6 +388,18 @@ func (v *Verifier) OnStop(ctx context.Context) error {
 	}()
 	select {
 	case <-done:
+		v.mu.Lock()
+		active := v.inflight
+		v.mu.Unlock()
+		if active != nil {
+			active.cancel()
+			select {
+			case <-active.done:
+				active.wg.Wait()
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -526,67 +543,64 @@ func (v *Verifier) addNegCache(kid string, now time.Time) {
 	v.negCache[kid] = now.Add(v.negCacheTTL)
 }
 
+// A shared refresh outlives a canceled token lookup, but never its own deadline.
+type refresh struct {
+	wg     sync.WaitGroup
+	done   chan struct{}
+	cancel context.CancelFunc
+	err    error
+}
+
 func (v *Verifier) refreshJWKS(ctx context.Context, force bool) error {
 	v.mu.Lock()
-	if v.inflight != nil {
-		ch := v.inflight
-		v.mu.Unlock()
-		select {
-		case <-ch:
-			v.mu.Lock()
-			err := v.lastRefreshErr
+	job := v.inflight
+	if job == nil {
+		now := time.Now()
+		if !force && !v.lastRefresh.IsZero() && now.Sub(v.lastRefresh) < v.refreshCooldown {
 			v.mu.Unlock()
-			return err
-		case <-ctx.Done():
-			return ctx.Err()
+			return errRefreshCooldown
 		}
-	}
-	now := time.Now()
-	if !force && !v.lastRefresh.IsZero() && now.Sub(v.lastRefresh) < v.refreshCooldown {
-		v.mu.Unlock()
-		return errRefreshCooldown
-	}
-	ch := make(chan struct{})
-	v.inflight = ch
-	v.lastRefresh = now
-	v.mu.Unlock()
-
-	fetchCtx := ctx
-	var cancel context.CancelFunc
-	if !force {
-		fetchCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), v.httpClient.Timeout)
-	}
-
-	go func() {
-		if cancel != nil {
+		parent := ctx
+		if !force {
+			parent = context.WithoutCancel(ctx)
+		}
+		fetchCtx, cancel := context.WithTimeout(parent, v.httpClient.Timeout)
+		job = &refresh{done: make(chan struct{}), cancel: cancel}
+		v.inflight = job
+		v.lastRefresh = now
+		job.wg.Go(func() {
 			defer cancel()
-		}
-		keys, err := v.fetchJWKS(fetchCtx)
-
-		v.mu.Lock()
-		if err == nil {
-			merged := make(map[string]keyEntry, len(keys)+len(v.staticKeys))
-			maps.Copy(merged, keys)
+			defer func() {
+				if recover() != nil {
+					job.err = errors.New("oidc: JWKS fetch panic")
+				}
+				v.mu.Lock()
+				v.inflight = nil
+				close(job.done)
+				v.mu.Unlock()
+			}()
+			keys, err := v.fetchJWKS(fetchCtx)
+			if err != nil {
+				job.err = err
+				return
+			}
 			// Immutable static keys always take precedence over remote JWKS.
-			maps.Copy(merged, v.staticKeys)
-			v.keys = merged
+			maps.Copy(keys, v.staticKeys)
+			v.mu.Lock()
+			defer v.mu.Unlock()
+			v.keys = keys
 			// Clear negative cache entries that are now present in the refreshed key set.
-			for kid := range merged {
+			for kid := range keys {
 				delete(v.negCache, kid)
 			}
-		}
-		v.lastRefreshErr = err
-		v.inflight = nil
-		close(ch)
-		v.mu.Unlock()
-	}()
+		})
+	}
+	v.mu.Unlock()
 
 	select {
-	case <-ch:
-		v.mu.Lock()
-		err := v.lastRefreshErr
-		v.mu.Unlock()
-		return err
+	case <-job.done:
+		job.wg.Wait()
+		return job.err
 	case <-ctx.Done():
 		return ctx.Err()
 	}

@@ -26,24 +26,26 @@ const (
 var (
 	allowRe   = regexp.MustCompile(`^//\s*ggo:allow\s+(GGO[0-9]{3})(?:$|\s|[:—-])`)
 	errorType = types.Universe.Lookup("error").Type()
-	ruleFixes = [9]string{
-		"Import only <module>/contract (or subpackages) or allowed_shared; keep domain/app free of contrib/.",
-		"Single Handling Rule: wrap (%w) or log once, never both in one branch.",
-		"Remove func init() and package-level stateful deps/maps (or // ggo:allow GGO003).",
-		"Add explicit Public(), RequireAuth(), or non-empty RequirePerm(\"<domain:action>\").",
-		"Propagate ctx (or context.WithoutCancel(ctx), or // ggo:allow GGO005).",
-		"Set a non-zero Timeout on http.Client (or Transport.ResponseHeaderTimeout).",
-		"Use bounded label values (constants/route templates), not dynamic vars or URL paths.",
-		"Use functional options returning error: NewX(opts ...Option) (*T, error).",
-		"Avoid unsafe APIs in core subpackages and uncached type/tag reflection on hot paths.",
-	}
 )
 
 func ruleFixFor(r string) string {
-	if len(r) == 6 && strings.HasPrefix(r, "GGO00") && r[5] >= '1' && r[5] <= '9' {
-		return ruleFixes[r[5]-'1']
+	ruleFixes := map[string]string{
+		"GGO001": "Import only <module>/contract (or subpackages) or allowed_shared; keep domain/app free of contrib/.",
+		"GGO002": "Single Handling Rule: wrap (%w) or log once, never both in one branch.",
+		"GGO003": "Remove func init() and package-level stateful deps/maps (or // ggo:allow GGO003).",
+		"GGO004": "Add explicit Public(), RequireAuth(), or non-empty RequirePerm(\"<domain:action>\").",
+		"GGO005": "Propagate ctx (or context.WithoutCancel(ctx), or // ggo:allow GGO005).",
+		"GGO006": "Set a non-zero Timeout on http.Client (or Transport.ResponseHeaderTimeout).",
+		"GGO007": "Use bounded label values (constants/route templates), not dynamic vars or URL paths.",
+		"GGO008": "Use functional options returning error: NewX(opts ...Option) (*T, error).",
+		"GGO009": "Avoid unsafe APIs in core subpackages and uncached type/tag reflection on hot paths.",
+		"GGO010": "Declare explicit auth policy (WithMethodPolicy / Public / RequireAuth / RequirePerm) for every gRPC, Connect, or MQ handler.",
+		"GGO011": "Move outbound HTTP/gRPC/Connect calls outside WithinTx; persist intent via kit/outbox inside the transaction instead.",
+		"GGO012": "Replace DB write + spi.Publisher.Publish dual-write with kit/outbox.Store.Enqueue inside WithinTx and async kit/outbox.Relay.",
+		"GGO013": "Use WaitGroup.Go/errgroup.Group.Go with recover() instead of bare go func(), and copy values out of *httpx.Context before spawning.",
+		"GGO014": "Use bounded low-cardinality attributes (constants, enums, httpx.RoutePattern) on OTel Meter calls; put IDs on spans/logs instead.",
 	}
-	return ""
+	return ruleFixes[r]
 }
 
 func All() []*analysis.Analyzer { return DefaultConfig().analyzers() }
@@ -60,6 +62,11 @@ func (cfg Config) analyzers() []*analysis.Analyzer {
 		mk("GGO001", runGGO001, map[string]string{"modules-root": cfg.ModulesRoot, "public-contracts": strings.Join(cfg.PublicContracts, ","), "allowed-shared": strings.Join(cfg.AllowedShared, ",")}),
 		mk("GGO002", runGGO002, nil), mk("GGO003", runGGO003, nil), mk("GGO004", runGGO004, nil), mk("GGO005", runGGO005, nil),
 		mk("GGO006", runGGO006, nil), mk("GGO007", runGGO007, nil), mk("GGO008", runGGO008, nil), mk("GGO009", runGGO009, map[string]string{"hot-packages": corePkg}),
+		mk("GGO010", runGGO010, nil),
+		mk("GGO011", runGGO011, nil),
+		mk("GGO012", runGGO012, nil),
+		mk("GGO013", runGGO013, nil),
+		mk("GGO014", runGGO014, nil),
 	}
 }
 
@@ -503,6 +510,21 @@ func runGGO006(pass *analysis.Pass) (any, error) {
 	})
 	return nil, nil
 }
+func isHighCardinalityExpr(pass *analysis.Pass, e ast.Expr) bool {
+	switch v := e.(type) {
+	case *ast.CallExpr:
+		cf, _ := funcObj(pass, v)
+		return isPkg(cf, "net/http", false) && cf.Name() == "PathValue"
+	case *ast.SelectorExpr:
+		u, isURL := v.X.(*ast.SelectorExpr)
+		return (v.Sel.Name == "Path" && isURL && u.Sel.Name == "URL" && isNamed(pass.TypesInfo.TypeOf(u), "net/url", "URL")) ||
+			((v.Sel.Name == "RequestURI" || v.Sel.Name == "Method") && isNamed(pass.TypesInfo.TypeOf(v.X), "net/http", "Request"))
+	case *ast.Ident:
+		_, isVar := pass.TypesInfo.ObjectOf(v).(*types.Var)
+		return isVar
+	}
+	return false
+}
 func runGGO007(pass *analysis.Pass) (any, error) {
 	visitProd(pass, "GGO007", []ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node, _ map[int]bool) {
 		c := n.(*ast.CallExpr)
@@ -512,21 +534,11 @@ func runGGO007(pass *analysis.Pass) (any, error) {
 			return
 		}
 		chk := func(e ast.Expr) {
-			switch v := e.(type) {
-			case *ast.CallExpr:
-				if cf, _ := funcObj(pass, v); isPkg(cf, "net/http", false) && cf.Name() == "PathValue" {
-					pass.Reportf(e.Pos(), "high-cardinality metric label (%s)", exprText(v.Fun))
+			if isHighCardinalityExpr(pass, e) {
+				if call, ok := e.(*ast.CallExpr); ok {
+					e = call.Fun
 				}
-			case *ast.SelectorExpr:
-				u, isURL := v.X.(*ast.SelectorExpr)
-				if (v.Sel.Name == "Path" && isURL && u.Sel.Name == "URL" && isNamed(pass.TypesInfo.TypeOf(u), "net/url", "URL")) ||
-					((v.Sel.Name == "RequestURI" || v.Sel.Name == "Method") && isNamed(pass.TypesInfo.TypeOf(v.X), "net/http", "Request")) {
-					pass.Reportf(e.Pos(), "high-cardinality metric label (%s)", exprText(v))
-				}
-			case *ast.Ident:
-				if _, isVar := pass.TypesInfo.ObjectOf(v).(*types.Var); isVar {
-					pass.Reportf(e.Pos(), "high-cardinality metric label (%s)", v.Name)
-				}
+				pass.Reportf(e.Pos(), "high-cardinality metric label (%s)", exprText(e))
 			}
 		}
 		for _, a := range c.Args {

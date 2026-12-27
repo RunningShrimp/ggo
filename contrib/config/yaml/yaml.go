@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/spi"
@@ -299,14 +301,28 @@ func (w *wrappedSource) Load(ctx context.Context) (spi.ConfigEvent, error) {
 	return convertEvent(ev)
 }
 
-func (w *wrappedSource) Watch(ctx context.Context) (<-chan spi.ConfigEvent, error) {
+func (w *wrappedSource) Watch(ctx context.Context) (events <-chan spi.ConfigEvent, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer func() {
+		if recover() != nil {
+			cancel()
+			err = errors.New("yaml: source watch panic")
+		}
+	}()
 	in, err := w.inner.Watch(ctx)
 	if err != nil || in == nil {
+		cancel()
 		return nil, err
 	}
 	out := make(chan spi.ConfigEvent)
-	go func() {
-		defer close(out)
+	var worker sync.WaitGroup
+	worker.Go(func() {
+		defer cancel()
+		defer func() {
+			if recover() != nil {
+				slog.ErrorContext(ctx, "yaml: watch conversion panicked")
+			}
+		}()
 		for {
 			select {
 			case <-ctx.Done():
@@ -327,7 +343,12 @@ func (w *wrappedSource) Watch(ctx context.Context) (<-chan spi.ConfigEvent, erro
 				}
 			}
 		}
-	}()
+	})
+	// Closing out signals that conversion has finished, even on cancellation.
+	context.AfterFunc(ctx, func() {
+		worker.Wait()
+		close(out)
+	})
 	return out, nil
 }
 

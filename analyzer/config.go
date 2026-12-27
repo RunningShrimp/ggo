@@ -29,6 +29,8 @@ func DefaultConfig() Config {
 			"GGO001": SevError, "GGO002": SevError, "GGO003": SevError,
 			"GGO004": SevError, "GGO005": SevError, "GGO006": SevWarn,
 			"GGO007": SevWarn, "GGO008": SevError, "GGO009": SevError,
+			"GGO010": SevError, "GGO011": SevWarn, "GGO012": SevWarn,
+			"GGO013": SevError, "GGO014": SevWarn,
 		},
 		BaselinePath: ".ggo-baseline.json",
 	}

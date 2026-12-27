@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -191,11 +192,14 @@ func withClientFactory(fn func() (configClient, error)) Option {
 
 // Source implements spi.ConfigSource backed by Nacos config center.
 type Source struct {
-	cfg config
+	workers  sync.WaitGroup
+	stopDone chan struct{}
+	stopErr  error
+	cfg      config
 
 	mu         sync.Mutex
 	client     configClient
-	listening  bool
+	watchErr   error
 	stopped    bool
 	cancelSub  context.CancelFunc
 	hasSnap    bool
@@ -224,7 +228,7 @@ func New(opts ...Option) (*Source, error) {
 	if cfg.dataID == "" {
 		return nil, errors.New("nacosconfig: dataID is required")
 	}
-	return &Source{cfg: cfg, client: cfg.client}, nil
+	return &Source{cfg: cfg, client: cfg.client, stopDone: make(chan struct{})}, nil
 }
 
 func (s *Source) Name() string { return s.cfg.name }
@@ -234,33 +238,35 @@ func (s *Source) OnStart(ctx context.Context) error {
 	return err
 }
 
-func (s *Source) OnStop(_ context.Context) error {
+func (s *Source) OnStop(ctx context.Context) error {
 	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		return nil
-	}
-	s.stopped = true
-	cancelSub := s.cancelSub
-	s.cancelSub = nil
-	wasListening := s.listening
-	s.listening = false
-	cl := s.client
-	s.mu.Unlock()
-
-	if cancelSub != nil {
-		cancelSub()
-	}
-	var err error
-	if cl != nil {
-		if wasListening {
-			if cErr := cl.CancelListenConfig(s.baseParam()); cErr != nil {
-				err = fmt.Errorf("nacosconfig: cancel listen: %w", cErr)
-			}
+	if !s.stopped {
+		s.stopped = true
+		cl := s.client
+		if s.cancelSub != nil {
+			s.cancelSub()
 		}
-		cl.CloseClient()
+		go func() {
+			defer close(s.stopDone)
+			defer func() {
+				if recover() != nil {
+					s.stopErr = errors.Join(s.stopErr, errors.New("nacosconfig: shutdown panic"))
+				}
+			}()
+			s.workers.Wait()
+			s.stopErr = s.watchErr
+			if cl != nil {
+				cl.CloseClient()
+			}
+		}()
 	}
-	return err
+	s.mu.Unlock()
+	select {
+	case <-s.stopDone:
+		return s.stopErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (s *Source) Load(ctx context.Context) (spi.ConfigEvent, error) {
@@ -329,21 +335,43 @@ func (s *Source) Watch(ctx context.Context) (<-chan spi.ConfigEvent, error) {
 	}
 
 	s.mu.Lock()
-	if s.stopped {
+	if s.stopped || s.cancelSub != nil {
 		s.mu.Unlock()
 		cancel()
-		return nil, errors.New("nacosconfig: source stopped")
+		return nil, errors.New("nacosconfig: stopped or already watching")
 	}
 	s.cancelSub = cancel
+	s.workers.Add(1)
 	s.mu.Unlock()
-
+	defer s.workers.Done()
 	if err := cl.ListenConfig(param); err != nil {
 		cancel()
+		s.mu.Lock()
+		s.cancelSub = nil
+		s.mu.Unlock()
 		return nil, fmt.Errorf("nacosconfig: listen config %s/%s: %w", s.cfg.group, s.cfg.dataID, err)
 	}
-	s.mu.Lock()
-	s.listening = true
-	s.mu.Unlock()
+
+	s.workers.Go(func() {
+		var watchErr error
+		defer func() {
+			if recover() != nil {
+				watchErr = errors.New("nacosconfig: cancel listen panic")
+			}
+			s.mu.Lock()
+			s.watchErr = errors.Join(s.watchErr, watchErr)
+			s.cancelSub = nil
+			s.mu.Unlock()
+			sendMu.Lock()
+			closed = true
+			close(out)
+			sendMu.Unlock()
+		}()
+		<-watchCtx.Done()
+		if err := cl.CancelListenConfig(s.baseParam()); err != nil {
+			watchErr = fmt.Errorf("nacosconfig: cancel listen: %w", err)
+		}
+	})
 
 	// Re-read immediately AFTER registering listener to close the race gap.
 	raw, err := cl.GetConfig(s.baseParam())
@@ -358,27 +386,15 @@ func (s *Source) Watch(ctx context.Context) (<-chan spi.ConfigEvent, error) {
 		s.reportError(fmt.Errorf("nacosconfig: initial re-read %s/%s: %w", s.cfg.group, s.cfg.dataID, err))
 	}
 
-	go func() {
-		<-watchCtx.Done()
-		s.mu.Lock()
-		wasListening := s.listening && !s.stopped
-		if wasListening {
-			s.listening = false
-		}
-		s.mu.Unlock()
-		if wasListening {
-			_ = cl.CancelListenConfig(s.baseParam())
-		}
-		sendMu.Lock()
-		closed = true
-		close(out)
-		sendMu.Unlock()
-	}()
-
 	return out, nil
 }
 
-func (s *Source) accept(data []byte) (spi.ConfigEvent, bool, error) {
+func (s *Source) accept(data []byte) (event spi.ConfigEvent, accepted bool, err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("nacosconfig: snapshot callback panic")
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -440,6 +456,11 @@ func (s *Source) baseParam() vo.ConfigParam {
 
 func (s *Source) reportError(err error) {
 	if s.cfg.onError != nil && err != nil {
+		defer func() {
+			if recover() != nil {
+				slog.Error("nacosconfig: error callback panicked")
+			}
+		}()
 		s.cfg.onError(err)
 	}
 }
@@ -455,6 +476,9 @@ func (s *Source) ensureClient(ctx context.Context) (configClient, error) {
 		s.mu.Unlock()
 		return cl, nil
 	}
+	// Reserve the init operation before Stop can begin waiting.
+	s.workers.Add(1)
+	defer s.workers.Done()
 	factory := s.cfg.clientFactory
 	s.mu.Unlock()
 
@@ -485,36 +509,30 @@ func (s *Source) ensureClient(ctx context.Context) (configClient, error) {
 		cl  configClient
 		err error
 	}
-	ch := make(chan result, 1)
-	var resMu sync.Mutex
-	abandoned := false
-	go func() {
+	// An unbuffered handoff leaves the factory responsible for late clients.
+	ch := make(chan result)
+	s.workers.Go(func() {
+		defer func() {
+			if recover() != nil {
+				err := errors.New("nacosconfig: client factory or cleanup panic")
+				select {
+				case ch <- result{err: err}:
+				case <-initCtx.Done():
+					slog.Error("nacosconfig: abandoned client cleanup failed", "error", err)
+				}
+			}
+		}()
 		cl, err := factory()
-		resMu.Lock()
-		if abandoned {
-			resMu.Unlock()
+		select {
+		case ch <- result{cl: cl, err: err}:
+		case <-initCtx.Done():
 			if cl != nil {
 				cl.CloseClient()
 			}
-			return
 		}
-		ch <- result{cl: cl, err: err}
-		resMu.Unlock()
-	}()
-
+	})
 	select {
 	case <-initCtx.Done():
-		resMu.Lock()
-		abandoned = true
-		var drained result
-		select {
-		case drained = <-ch:
-		default:
-		}
-		resMu.Unlock()
-		if drained.cl != nil {
-			drained.cl.CloseClient()
-		}
 		return nil, fmt.Errorf("nacosconfig: init timeout after %s: %w", s.cfg.initTimeout, initCtx.Err())
 	case res := <-ch:
 		if res.err != nil {

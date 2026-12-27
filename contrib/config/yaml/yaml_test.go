@@ -266,3 +266,43 @@ func TestWithName(t *testing.T) {
 		t.Fatalf("Name() = %q, want custom-yaml", src.Name())
 	}
 }
+
+type panicSource struct{ stubSource }
+
+func (panicSource) Watch(context.Context) (<-chan spi.ConfigEvent, error) { panic("watch") }
+
+func TestWrapSourceWatchPanicIsReported(t *testing.T) {
+	s, err := yamlcfg.WrapSource(&panicSource{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := s.Watch(t.Context()); out != nil || err == nil || !strings.Contains(err.Error(), "panic") {
+		t.Fatalf("watch panic was not reported: %v %v", out, err)
+	}
+}
+
+func TestWrapSourceCancelWhileForwarding(t *testing.T) {
+	in := make(chan spi.ConfigEvent)
+	s, err := yamlcfg.WrapSource(&stubSource{watch: in})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out, err := s.Watch(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in <- spi.ConfigEvent{Format: spi.FormatJSON}
+	cancel()
+	for {
+		select {
+		case _, open := <-out:
+			if !open {
+				return
+			}
+		case <-time.After(time.Second):
+			t.Fatal("canceled watcher did not exit")
+		}
+	}
+}

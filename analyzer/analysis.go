@@ -1,4 +1,4 @@
-// Package analyzer implements gGo's deterministic architecture and safety gates (GGO001..GGO009).
+// Package analyzer implements gGo's deterministic architecture and safety gates (GGO001..GGO014).
 package analyzer
 
 type Severity string
