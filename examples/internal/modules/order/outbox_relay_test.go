@@ -2,14 +2,18 @@ package order_test
 
 import (
 	"context"
-	"github.com/RunningShrimp/ggo/examples/internal/modules/order"
+	"github.com/RunningShrimp/ggo/kit/outbox"
 	"testing"
 	"time"
 )
 
 func TestOutboxRelayDrainsBeforeComponentCancellation(t *testing.T) {
 	env := setupEnv(t, "local")
-	relay, err := order.NewOutboxRelay(order.WithRelayRepo(env.mod.Repo), order.WithRelayPublisher(&capturePublisher{}), order.WithRelayInterval(time.Hour))
+	worker, err := outbox.NewRelay(outbox.WithStore(env.mod.Repo.Outbox), outbox.WithPublisher(&capturePublisher{}), outbox.WithPollInterval(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay, err := worker.AsTransport("order-outbox-relay", 10*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

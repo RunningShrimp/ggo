@@ -23,7 +23,9 @@ import (
 	"github.com/RunningShrimp/ggo/examples/internal/modules/order/app"
 	ordercontract "github.com/RunningShrimp/ggo/examples/internal/modules/order/contract"
 	"github.com/RunningShrimp/ggo/examples/internal/modules/order/domain"
+	"github.com/RunningShrimp/ggo/kit/client"
 	"github.com/RunningShrimp/ggo/kit/data"
+	"github.com/RunningShrimp/ggo/kit/outbox"
 	"github.com/RunningShrimp/ggo/kit/resilience"
 	"github.com/RunningShrimp/ggo/testkit"
 	"google.golang.org/grpc"
@@ -516,7 +518,8 @@ func (p *capturePublisher) Publish(_ context.Context, msg spi.Message) error {
 }
 
 func TestOrderOutboxRelayAndGetSummary(t *testing.T) {
-	ctx := context.Background()
+	const tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	ctx := client.W3CTraceBaggagePropagator{}.Extract(t.Context(), map[string]string{"traceparent": tp})
 	env := setupEnv(t, "local")
 	created, err := env.mod.Service.Create(ctx, app.CreateCommand{
 		Actor:          app.Actor{Subject: "alice", Tenant: "t1"},
@@ -536,21 +539,25 @@ func TestOrderOutboxRelayAndGetSummary(t *testing.T) {
 	}
 
 	pub := &capturePublisher{}
-	relay, err := order.NewOutboxRelay(
-		order.WithRelayRepo(env.mod.Repo),
-		order.WithRelayPublisher(pub),
-		order.WithRelayInterval(10*time.Millisecond),
-		order.WithRelayBatchSize(10),
+	relay, err := outbox.NewRelay(
+		outbox.WithClock(env.clock.Now),
+		outbox.WithStore(env.mod.Repo.Outbox),
+		outbox.WithPublisher(pub),
+		outbox.WithPollInterval(10*time.Millisecond),
+		outbox.WithBatchSize(10),
 	)
 	if err != nil {
 		t.Fatalf("NewOutboxRelay: %v", err)
 	}
-	sent, err := relay.Flush(ctx)
-	if err != nil || sent != 1 || len(pub.msgs) != 1 || pub.msgs[0].Topic != "order.created" {
+	sent, retry, dead, err := relay.Flush(ctx)
+	if err != nil || retry != 0 || dead != 0 || sent != 1 || len(pub.msgs) != 1 || pub.msgs[0].Topic != "order.created" {
 		t.Fatalf("Flush = (%d, %v), msgs=%+v", sent, err, pub.msgs)
 	}
-	sent2, err := relay.Flush(ctx)
-	if err != nil || sent2 != 0 {
+	if m := pub.msgs[0]; m.ID == "" || m.Type != "order.created" || m.Source == "" || m.Subject != created.ID || m.TraceParent != tp || m.Time.IsZero() || m.ContentType != "application/json" {
+		t.Fatalf("missing CloudEvents fields: %+v", m)
+	}
+	sent2, retry, dead, err := relay.Flush(ctx)
+	if err != nil || retry != 0 || dead != 0 || sent2 != 0 {
 		t.Fatalf("second Flush = (%d, %v), want (0, nil)", sent2, err)
 	}
 }

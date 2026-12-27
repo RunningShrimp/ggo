@@ -33,6 +33,7 @@ import (
 	"github.com/RunningShrimp/ggo/kit/auth"
 	"github.com/RunningShrimp/ggo/kit/data"
 	"github.com/RunningShrimp/ggo/kit/obs"
+	"github.com/RunningShrimp/ggo/kit/outbox"
 	"github.com/RunningShrimp/ggo/kit/resilience"
 )
 
@@ -152,7 +153,11 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		pub = broker
 		transports = append(transports, broker)
 	}
-	relay, err := order.NewOutboxRelay(order.WithRelayRepo(mod.Repo), order.WithRelayPublisher(pub), order.WithRelayLogger(logger))
+	worker, err := outbox.NewRelay(outbox.WithStore(mod.Repo.Outbox), outbox.WithPublisher(pub), outbox.WithLogger(logger))
+	if err != nil {
+		return err
+	}
+	relay, err := worker.AsTransport("order-outbox-relay", 10*time.Second)
 	if err != nil {
 		return err
 	}

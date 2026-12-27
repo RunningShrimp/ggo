@@ -321,3 +321,19 @@ func TestSPIMiddlewareCrossTransportParity(t *testing.T) {
 		t.Fatalf("%s %v", order, poison)
 	}
 }
+
+type poisonPublisher struct{}
+
+func (poisonPublisher) Publish(ctx context.Context, m spi.Message) error {
+	if m.ID != "good" {
+		return errors.New("poison")
+	}
+	return nil
+}
+func TestCompatibilityRelayContinuesPastPoison(t *testing.T) {
+	store := &memOutbox{records: []OutboxRecord{{ID: "broken", Topic: "orders"}, {ID: "good", Topic: "orders"}}}
+	n, err := RelayOutbox(t.Context(), store, poisonPublisher{}, 10)
+	if err == nil || n != 1 || len(store.marked) != 1 || store.marked[0] != "good" {
+		t.Fatalf("n=%d marked=%v err=%v", n, store.marked, err)
+	}
+}

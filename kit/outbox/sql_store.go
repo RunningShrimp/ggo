@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -15,6 +16,12 @@ import (
 
 	"github.com/RunningShrimp/ggo/core/contract"
 )
+
+//go:embed sqlite.sql
+var sqliteDDL string
+
+// SQLiteSchema returns the bundled DDL for local SQLite databases.
+func SQLiteSchema() string { return sqliteDDL }
 
 type DBTX interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)

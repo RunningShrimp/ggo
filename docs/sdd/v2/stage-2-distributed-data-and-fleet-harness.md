@@ -296,6 +296,7 @@ func WithInboxTableName(name string) SQLStoreOption // 同上
 func WithTxExtractor(fn TxExtractor) SQLStoreOption
 func WithDefaultMaxAttempts(n int) SQLStoreOption   // default: 8
 
+func SQLiteSchema() string // 嵌入 sqlite.sql，示例在运行时无需访问源码目录
 func NewSQLStore(opts ...SQLStoreOption) (*SQLStore, error)
 
 // RelayOption configures Relay (GGO008).
@@ -472,6 +473,7 @@ package resilience
 type IdempotencyOption func(*idempotencyCfg) error
 
 func WithIdempotencyStore(s spi.IdempotencyStore) IdempotencyOption
+func WithIdempotencyResponseFactory(fn func(operation string) any) IdempotencyOption // RPC 类型擦除时为反序列化提供新的具体响应指针
 func WithIdempotencyHeader(name string) IdempotencyOption        // default: "Idempotency-Key"
 func WithIdempotencyMaxKeyLen(n int) IdempotencyOption           // default: 128
 func WithIdempotencyTTL(d time.Duration) IdempotencyOption       // default: 24h
@@ -487,6 +489,8 @@ func IdempotencyMiddleware(opts ...IdempotencyOption) (spi.Middleware, error)
 // IdempotencyHTTPMiddleware returns a pure stdlib net/http middleware adapter.
 func IdempotencyHTTPMiddleware(opts ...IdempotencyOption) (func(http.Handler) http.Handler, error)
 ```
+
+`spi.Invoker` 的结果为 `any`。持久化 JSON 时，gRPC、Connect 等强类型结果由调用方按操作传入响应工厂（返回新指针），无工厂时回放通用 JSON 值。HTTP 适配器在读取请求头后写入保留键 `:method` 与 `:path`，避免由外部请求头决定是否豁免。原始 HTTP 事务在 `IdempotencyHTTPMiddleware` 层处理。
 
 **关键安全与流式豁免规则**：
 1. **安全方法与流式豁免**：`GET`/`HEAD`/`OPTIONS`、请求/响应 `Accept: text/event-stream`、`Content-Type: text/event-stream`、`Upgrade: websocket` 或 `Transfer-Encoding: chunked` 流式路由直接透传，不缓存体字节，避免阻塞 SSE 或耗尽内存。
@@ -703,6 +707,8 @@ func diffSchemaDeep(prefix string, oldRes, newRes *schemaResolver, oRaw, nRaw js
 // CLI: ggo delta --kind openapi|proto|asyncapi --old OLD --new NEW [--format text|json]
 ```
 
+内部入口为 `contract.DiffAsyncAPI(oldPath, newPath, root string) ([]DeltaFinding, error)` 和 `contract.DiffProto(oldPath, newPath, root string) ([]DeltaFinding, error)`。
+
 - **`--kind proto`（`buf breaking` 薄适配）**：
   - `exec.LookPath("buf")` 失败时返回退出码 **`3`**（与 `cmdSDK` `oapi-codegen` 语义一致）；
   - 仅接受受限本地路径/目录（`ResolveConfined`），使用 `exec.CommandContext(ctx, bin, "breaking", "--against", oldRef, "--error-format", "json", "--", newRef)`（`--` 隔离防参数注入）；
@@ -713,7 +719,7 @@ func diffSchemaDeep(prefix string, oldRes, newRes *schemaResolver, oRaw, nRaw js
 
 #### 3.6.3 分层 `ggo docs` 移除 4KB 硬拒绝（`REQ-V2-S2-010`）
 
-修复 `cmd/ggo/commands.go:177-179`：
+读取 `contract.Operation.Tags []string`。迁移 `TestOversizeLLMsRefused` 时保留 407 条路由，断言完整内容超限时仍拒绝将其写入轻量索引，同时验证退出码为 0、索引严格小于 4096 字节、所有路由均在全量文件及模块详情中。小型索引可附加路径示例。
 
 输出目录结构：
 ```text
@@ -770,7 +776,7 @@ func DiscoverWorkspace(startDir string) (workFile string, modules []WorkspaceMod
 
 | 规则 | 目标反模式 | 精确 AST / `go/types` 检测口径 | 误报缓解策略 | `suggested_fix` JSON 文案 |
 |---|---|---|---|---|
-| **`GGO010`** | gRPC / Connect / MQ Handler 缺少显式鉴权策略声明 | ① `grpctransport.New(...)` 调用中存在 `WithRegister(fn)` 时，收集函数体内 `Register*Server(s, impl)` 对应的导出 RPC 方法全名，校验同调用内存在覆盖该服务的 `WithMethodPolicy(...)`（且非 `PolicyUnset` / 空 `RequirePerm`）；② `contrib/transport/connect` 注册的 Handler 校验经过 `WithAuthPolicy` / 显式 `Public` / `RequireAuth` / `RequirePerm` 包装；③ `spi.Subscriber.Subscribe` 回调未声明 `// ggo:allow GGO010` 时检查回调或外层选项是否包含 `WithMessageAuth` / `Public`（内部可信队列允许行级标注） | 测试文件跳过；`grpc.health.v1.Health` 与反射服务豁免；仅当参数可静态定位 `Register*Server` 实现类型时断言，动态反射注册上报 `warn` 或要求 `// ggo:allow GGO010` | `"Declare explicit auth policy (WithMethodPolicy / Public / RequireAuth / RequirePerm) for every gRPC, Connect, or MQ handler."` |
+| **`GGO010`** | gRPC / Connect / MQ Handler 缺少显式鉴权策略声明 | ① `grpctransport.New(...)` 调用中存在 `WithRegister(fn)` 时，收集函数体内 `Register*Server(s, impl)` 对应的导出 RPC 方法全名，校验同调用内存在覆盖该服务的 `WithMethodPolicy(...)`（且非 `PolicyUnset` / 空 `RequirePerm`）；② `contrib/transport/connect` 注册的 Handler 校验经过 `WithProcedurePolicy` / `WithAuthPolicy` / 显式 `Public` / `RequireAuth` / `RequirePerm` 包装；③ `spi.Subscriber.Subscribe` 回调未声明 `// ggo:allow GGO010` 时检查回调或外层选项是否包含 `WithMessageAuth` / `Public`（内部可信队列允许行级标注） | 测试文件跳过；`grpc.health.v1.Health` 与反射服务豁免；仅当参数可静态定位 `Register*Server` 实现类型时断言，动态反射注册上报 `warn` 或要求 `// ggo:allow GGO010` | `"Declare explicit auth policy (WithMethodPolicy / Public / RequireAuth / RequirePerm) for every gRPC, Connect, or MQ handler."` |
 | **`GGO011`** | `TxManager.WithinTx` 闭包内发生出站网络 / RPC 调用 | 匹配接收者实现 `core/spi.TxManager`（或直接匹配 `WithinTx` 签名）的第 2 参数 `*ast.FuncLit`（并做 1 层同包函数摘要追踪），检查调用体是否含：`(*net/http.Client).Do/Get/Post/Head`、`net/http.Get/Post/Head`、`*kit/client.*` 出站调用、`google.golang.org/grpc.ClientConn.Invoke/NewStream`、Connect 生成 Client 调用 | 跳过 `database/sql` / `pgx` / `sqltx` / 内存 stub / `river.Client.InsertTx`（事务内 DB 操作）；`// ggo:allow GGO011 <reason>` 显式豁免；仅扫描生产文件 | `"Move outbound HTTP/gRPC/Connect calls outside WithinTx; persist intent via kit/outbox inside the transaction instead."` |
 | **`GGO012`** | 同函数内 DB 写入 + `spi.Publisher.Publish` 双写（未用 Outbox） | 在同一生产函数/方法内同时检测到：① DB 写调用（`Exec`/`ExecContext`/`QueryRowContext` 且 SQL 字面量含 `INSERT`/`UPDATE`/`DELETE`，或调用实现 `Repo` 的 `Create`/`Save`/`Update`/`Delete` 方法）；② `core/spi.Publisher.Publish` 调用（无论是否在 `WithinTx` 内） | **明确豁免**：① `river.InsertTx` 事务内原子入队；② 函数体内包含 `outbox.Store.Enqueue` 或处于 `kit/outbox` / `Relay` 包内；③ 只读查询（`SELECT`）；④ 测试文件；⑤ `// ggo:allow GGO012 <reason>` | `"Replace DB write + spi.Publisher.Publish dual-write with kit/outbox.Store.Enqueue inside WithinTx and async kit/outbox.Relay."` |
 | **`GGO013`** | 野生 `go func()`（无等待归属或无 `recover`）或闭包捕获池化 `*httpx.Context` | 扫描所有 `*ast.GoStmt`：① 若 `GoStmt.Call.Fun` 为 `*ast.FuncLit`，检查闭包外部变量引用是否包含类型 `*github.com/RunningShrimp/ggo/core/httpx.Context`（**致命 Use-After-Free**）；② 检查所在函数或该 goroutine 是否有 `sync.WaitGroup.Go`/`Add`+`Done`、`errgroup.Group.Go`、`host.Transport` 托管或显式 `defer recover()`（允许调用已知安全 wrapper 如 `wg.Go`） | 识别 Go 1.25/1.26 `(*sync.WaitGroup).Go` 与 `(*errgroup.Group).Go` 为结构化并发；跳过 `main` 顶层信号协程及测试文件；`// ggo:allow GGO013 <reason>` 豁免 | `"Use WaitGroup.Go/errgroup.Group.Go with recover() instead of bare go func(), and copy values out of *httpx.Context before spawning."` |

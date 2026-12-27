@@ -10,7 +10,10 @@ import (
 	"time"
 
 	"github.com/RunningShrimp/ggo/examples/internal/modules/order/domain"
+	"github.com/RunningShrimp/ggo/kit/client"
 	"github.com/RunningShrimp/ggo/kit/data/sqltx"
+	"github.com/RunningShrimp/ggo/kit/outbox"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 const schemaSQL = `
@@ -27,33 +30,43 @@ CREATE TABLE IF NOT EXISTS orders (
 	expires_at      INTEGER NOT NULL,
 	created_at      INTEGER NOT NULL,
 	UNIQUE(tenant, idempotency_key)
-);
-
-CREATE TABLE IF NOT EXISTS order_outbox (
-	id              TEXT PRIMARY KEY,
-	aggregate_id    TEXT NOT NULL,
-	tenant          TEXT NOT NULL,
-	topic           TEXT NOT NULL,
-	idempotency_key TEXT NOT NULL DEFAULT '',
-	payload         TEXT NOT NULL,
-	created_at      INTEGER NOT NULL,
-	published_at    INTEGER NOT NULL DEFAULT 0
 );`
 
-// InitSchema creates the orders and order_outbox tables idempotently.
+// InitSchema upgrades legacy rows without resetting published or in-flight records.
 func InitSchema(ctx context.Context, db *sql.DB) error {
 	if db == nil {
 		return errors.New("order/sqlrepo: nil db")
 	}
-	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err = tx.ExecContext(ctx, schemaSQL+outbox.SQLiteSchema()); err != nil {
 		return fmt.Errorf("order/sqlrepo: init schema: %w", err)
 	}
-	return nil
+	var legacy bool
+	if err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='order_outbox')").Scan(&legacy); err != nil {
+		return err
+	}
+	if legacy {
+		_, err = tx.ExecContext(ctx, `INSERT INTO ggo_outbox (id, aggregate_id, tenant, topic, msg_key, event_type, source, subject, idempotency_key, payload, created_at, status, published_at)
+    SELECT id, aggregate_id, tenant, topic, aggregate_id, topic, '/orders', aggregate_id, idempotency_key, CAST(payload AS BLOB),
+     strftime('%Y-%m-%d %H:%M:%f',created_at/1e9,'unixepoch'),
+     CASE WHEN published_at=0 THEN 'pending' ELSE 'published' END,
+     strftime('%Y-%m-%d %H:%M:%f',NULLIF(published_at,0)/1e9,'unixepoch')
+    FROM order_outbox WHERE true ON CONFLICT(id) DO NOTHING`)
+		if err != nil {
+			return fmt.Errorf("order/sqlrepo: migrate outbox: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 // Repo implements domain.OrderRepo and domain.OutboxWriter against *sql.DB.
 type Repo struct {
-	db *sql.DB
+	db     *sql.DB
+	Outbox *outbox.SQLStore
 }
 
 var (
@@ -89,6 +102,12 @@ func New(opts ...Option) (*Repo, error) {
 	if r.db == nil {
 		return nil, errors.New("order/sqlrepo: db is required")
 	}
+	store, err := outbox.NewSQLStore(outbox.WithDB(r.db), outbox.WithDialect(outbox.DialectSQLite),
+		outbox.WithTxExtractor(func(ctx context.Context) outbox.DBTX { return sqltx.Executor(ctx, r.db) }))
+	if err != nil {
+		return nil, err
+	}
+	r.Outbox = store
 	return r, nil
 }
 
@@ -162,66 +181,24 @@ func (r *Repo) TransitionStatus(ctx context.Context, tenant, id string, from, to
 
 // Write inserts an outbox event using the caller's active SQL transaction when present.
 func (r *Repo) Write(ctx context.Context, evt domain.OutboxEvent) error {
-	_, err := sqltx.Executor(ctx, r.db).ExecContext(ctx,
-		`INSERT INTO order_outbox (id, aggregate_id, tenant, topic, idempotency_key, payload, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		evt.ID, evt.AggregateID, evt.Tenant, evt.Topic, evt.IdempotencyKey, string(evt.Payload), evt.CreatedAt.UnixNano())
-	if err != nil {
-		return fmt.Errorf("order/sqlrepo: write outbox: %w", err)
-	}
-	return nil
+	headers := map[string]string{}
+	client.W3CTraceBaggagePropagator{}.Inject(ctx, headers)
+	propagation.TraceContext{}.Inject(ctx, propagation.MapCarrier(headers))
+	return r.Outbox.Enqueue(ctx, outbox.Record{
+		ID: evt.ID, AggregateID: evt.AggregateID, Tenant: evt.Tenant, Topic: evt.Topic, Key: evt.AggregateID,
+		EventType: evt.Topic, Source: "/orders", Subject: evt.AggregateID, TraceParent: headers["traceparent"], Headers: headers,
+		IdempotencyKey: evt.IdempotencyKey, Payload: evt.Payload, CreatedAt: evt.CreatedAt,
+	})
 }
 
 // CountOutbox returns the number of recorded outbox events for a given order and topic.
 func (r *Repo) CountOutbox(ctx context.Context, tenant, aggregateID, topic string) (int, error) {
 	var n int
 	err := r.db.QueryRowContext(ctx,
-		`SELECT COUNT(1) FROM order_outbox WHERE tenant = ? AND aggregate_id = ? AND topic = ?`,
+		`SELECT COUNT(1) FROM ggo_outbox WHERE tenant = ? AND aggregate_id = ? AND topic = ?`,
 		tenant, aggregateID, topic).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("order/sqlrepo: count outbox: %w", err)
 	}
 	return n, nil
-}
-
-// ListPendingOutbox returns up to limit unpublished outbox events ordered by creation time.
-func (r *Repo) ListPendingOutbox(ctx context.Context, limit int) ([]domain.OutboxEvent, error) {
-	if limit <= 0 {
-		limit = 32
-	}
-	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, aggregate_id, tenant, topic, idempotency_key, payload, created_at
-		 FROM order_outbox WHERE published_at = 0 ORDER BY created_at ASC LIMIT ?`, limit)
-	if err != nil {
-		return nil, fmt.Errorf("order/sqlrepo: list pending outbox: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []domain.OutboxEvent
-	for rows.Next() {
-		var (
-			evt     domain.OutboxEvent
-			payload string
-			created int64
-		)
-		if err := rows.Scan(&evt.ID, &evt.AggregateID, &evt.Tenant, &evt.Topic, &evt.IdempotencyKey, &payload, &created); err != nil {
-			return nil, fmt.Errorf("order/sqlrepo: scan outbox: %w", err)
-		}
-		evt.Payload = []byte(payload)
-		evt.CreatedAt = time.Unix(0, created).UTC()
-		out = append(out, evt)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("order/sqlrepo: iterate outbox: %w", err)
-	}
-	return out, nil
-}
-
-// MarkOutboxPublished marks an outbox event as published.
-func (r *Repo) MarkOutboxPublished(ctx context.Context, id string, at time.Time) error {
-	if _, err := r.db.ExecContext(ctx,
-		`UPDATE order_outbox SET published_at = ? WHERE id = ? AND published_at = 0`,
-		at.UTC().UnixNano(), id); err != nil {
-		return fmt.Errorf("order/sqlrepo: mark outbox published: %w", err)
-	}
-	return nil
 }

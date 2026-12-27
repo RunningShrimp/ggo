@@ -63,6 +63,8 @@ func (a natsConnAdapter) Drain() error { return a.nc.Drain() }
 func (a natsConnAdapter) Close()       { a.nc.Close() }
 
 // Inbox provides idempotent consumer deduplication backed by memory, SQL, or Redis.
+//
+// Deprecated: use github.com/RunningShrimp/ggo/kit/outbox.
 type Inbox interface {
 	MarkSeen(ctx context.Context, key string) (duplicate bool, err error)
 	Delete(ctx context.Context, key string) error
@@ -103,6 +105,8 @@ type inboxEntry struct {
 
 // MemoryInbox is a bounded, thread-safe in-memory Inbox for tests and single-process use.
 // Multi-instance production deployments should provide a SQL/Redis Inbox implementation.
+//
+// Deprecated: use github.com/RunningShrimp/ggo/kit/outbox.
 type MemoryInbox struct {
 	maxEntries int
 	ttl        time.Duration
@@ -169,6 +173,8 @@ func (m *MemoryInbox) Delete(_ context.Context, key string) error {
 }
 
 // OutboxRecord mirrors a row persisted in a transactional Outbox table.
+//
+// Deprecated: use github.com/RunningShrimp/ggo/kit/outbox.
 type OutboxRecord struct {
 	ID             string
 	Topic          string
@@ -179,12 +185,16 @@ type OutboxRecord struct {
 }
 
 // OutboxStore abstracts the SQL transactional outbox table.
+//
+// Deprecated: use github.com/RunningShrimp/ggo/kit/outbox.
 type OutboxStore interface {
 	Pending(ctx context.Context, limit int) ([]OutboxRecord, error)
 	MarkPublished(ctx context.Context, id string) error
 }
 
 // RelayOutbox publishes pending outbox rows and marks each published upon success.
+//
+// Deprecated: use github.com/RunningShrimp/ggo/kit/outbox.
 func RelayOutbox(ctx context.Context, store OutboxStore, pub spi.Publisher, limit int) (int, error) {
 	if store == nil || pub == nil {
 		return 0, errors.New("natsbroker: store and publisher are required")
@@ -197,23 +207,32 @@ func RelayOutbox(ctx context.Context, store OutboxStore, pub spi.Publisher, limi
 		return 0, fmt.Errorf("natsbroker: fetch pending outbox: %w", err)
 	}
 	sent := 0
+	var failures error
 	for _, r := range recs {
+		if err := ctx.Err(); err != nil {
+			return sent, errors.Join(failures, err)
+		}
 		err := pub.Publish(ctx, spi.Message{
-			Topic:          r.Topic,
+			ID: r.ID, Topic: r.Topic,
 			Key:            r.Key,
 			IdempotencyKey: r.IdempotencyKey,
 			Headers:        r.Headers,
 			Payload:        r.Payload,
 		})
 		if err != nil {
-			return sent, fmt.Errorf("natsbroker: publish outbox %s: %w", r.ID, err)
+			failures = errors.Join(failures, fmt.Errorf("natsbroker: publish outbox %s: %w", r.ID, err))
+			continue
 		}
-		if err := store.MarkPublished(ctx, r.ID); err != nil {
-			return sent, fmt.Errorf("natsbroker: mark outbox %s published: %w", r.ID, err)
+		ack, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err = store.MarkPublished(ack, r.ID)
+		cancel()
+		if err != nil {
+			failures = errors.Join(failures, fmt.Errorf("natsbroker: mark outbox %s published: %w", r.ID, err))
+			continue
 		}
 		sent++
 	}
-	return sent, nil
+	return sent, failures
 }
 
 // Option configures a NATS Broker.
