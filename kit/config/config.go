@@ -37,53 +37,40 @@ type loader struct {
 	validator                           func(any) error
 }
 
-func opt(ok bool, msg string, fn func(*loader)) Option {
-	return func(l *loader) error {
-		if !ok {
-			return errors.New(msg)
-		}
-		fn(l)
-		return nil
-	}
-}
-
 func WithFile(p string) Option {
-	return opt(p != "", "config: empty file", func(l *loader) { l.file = p })
+	return contract.CheckedOption(p != "", "config: empty file", func(l *loader) { l.file = p })
 }
 func WithRoot(dir string) Option {
-	return opt(dir != "", "config: empty root", func(l *loader) { l.root = dir })
+	return contract.CheckedOption(dir != "", "config: empty root", func(l *loader) { l.root = dir })
 }
 func WithEnv(e string) Option {
-	return opt(e != "" && safeEnv(e), "config: bad env", func(l *loader) { l.env = e })
+	return contract.CheckedOption(e != "" && safeEnv(e), "config: bad env", func(l *loader) { l.env = e })
 }
 func WithEnvPrefix(p string) Option {
-	return opt(p != "", "config: empty prefix", func(l *loader) { l.prefix = p })
+	return contract.CheckedOption(p != "", "config: empty prefix", func(l *loader) { l.prefix = p })
 }
 func WithSecretRoot(d string) Option {
-	return opt(d != "", "config: empty secret root", func(l *loader) { l.secretRoot = d })
+	return contract.CheckedOption(d != "", "config: empty secret root", func(l *loader) { l.secretRoot = d })
 }
-func WithAllowMissingFile() Option { return opt(true, "", func(l *loader) { l.allowMissing = true }) }
+func WithAllowMissingFile() Option {
+	return contract.CheckedOption(true, "", func(l *loader) { l.allowMissing = true })
+}
 func WithSource(s spi.ConfigSource) Option {
-	return opt(!contract.IsNil(s), "config: nil source", func(l *loader) { l.src = s })
+	return contract.CheckedOption(!contract.IsNil(s), "config: nil source", func(l *loader) { l.src = s })
 }
 func WithSources(srcs ...spi.ConfigSource) Option {
 	srcs = slices.Clone(srcs)
 	valid := len(srcs) > 0 && !slices.ContainsFunc(srcs, func(s spi.ConfigSource) bool { return contract.IsNil(s) })
-	return opt(valid, "config: empty or nil sources", func(l *loader) { l.srcs = append(l.srcs, srcs...) })
+	return contract.CheckedOption(valid, "config: empty or nil sources", func(l *loader) { l.srcs = append(l.srcs, srcs...) })
 }
 func WithValidator(fn func(any) error) Option {
-	return opt(fn != nil, "config: nil validator", func(l *loader) { l.validator = fn })
+	return contract.CheckedOption(fn != nil, "config: nil validator", func(l *loader) { l.validator = fn })
 }
 
 func newLoader(opts []Option) (*loader, error) {
 	l := &loader{}
-	for _, o := range opts {
-		if o == nil {
-			return nil, errors.New("config: nil option")
-		}
-		if err := o(l); err != nil {
-			return nil, err
-		}
+	if err := contract.ApplyOptions(l, opts, "config: nil option"); err != nil {
+		return nil, err
 	}
 	return l, nil
 }

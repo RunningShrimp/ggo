@@ -89,7 +89,7 @@ func NewRelay(opts ...RelayOption) (*Relay, error) {
 	r := &Relay{owner: fmt.Sprintf("%s-%x", name, id), batch: 32, parallel: 1, attempts: 8,
 		interval: 500 * time.Millisecond, ttl: 30 * time.Second, publish: 5 * time.Second, ack: 5 * time.Second,
 		base: 500 * time.Millisecond, cap: 5 * time.Minute, now: time.Now, rand: randv2.Int64N, log: slog.Default()}
-	if err := apply(r, opts); err != nil {
+	if err := contract.ApplyOptions(r, opts, "outbox: nil option"); err != nil {
 		return nil, err
 	}
 	if contract.IsNil(r.store) || contract.IsNil(r.pub) || r.log == nil || r.owner == "" || r.now == nil || r.rand == nil ||

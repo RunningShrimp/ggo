@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/RunningShrimp/ggo/core/contract"
 )
 
 var ErrCircuitOpen = errors.New("resilience: circuit breaker is open")
@@ -21,59 +23,37 @@ func (s bState) String() string {
 	return [...]string{sClosed: "closed", sOpen: "open", sHalfOpen: "half_open"}[s]
 }
 
-func configure[T any, O ~func(*T) error](cfg *T, opts []O, nilMessage string) error {
-	for _, opt := range opts {
-		if opt == nil {
-			return errors.New(nilMessage)
-		}
-		if err := opt(cfg); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func option[T any](ok bool, msg string, apply func(*T)) func(*T) error {
-	return func(cfg *T) error {
-		if !ok {
-			return errors.New(msg)
-		}
-		apply(cfg)
-		return nil
-	}
-}
-
 type BreakerOption func(*CircuitBreaker) error
 
 func WithBreakerName(v string) BreakerOption {
-	return option(true, "", func(b *CircuitBreaker) { b.name = v })
+	return contract.CheckedOption(true, "", func(b *CircuitBreaker) { b.name = v })
 }
 func WithFailureThreshold(n int) BreakerOption {
-	return option(n >= 1, "resilience: failThreshold < 1", func(b *CircuitBreaker) { b.failThreshold = n })
+	return contract.CheckedOption(n >= 1, "resilience: failThreshold < 1", func(b *CircuitBreaker) { b.failThreshold = n })
 }
 func WithWindowSize(n int) BreakerOption {
-	return option(n >= 1, "resilience: windowSize < 1", func(b *CircuitBreaker) { b.windowSize = n })
+	return contract.CheckedOption(n >= 1, "resilience: windowSize < 1", func(b *CircuitBreaker) { b.windowSize = n })
 }
 func WithMinRequests(n int) BreakerOption {
-	return option(n >= 1, "resilience: minRequests < 1", func(b *CircuitBreaker) { b.minRequests = n })
+	return contract.CheckedOption(n >= 1, "resilience: minRequests < 1", func(b *CircuitBreaker) { b.minRequests = n })
 }
 func WithProbeLimit(n int) BreakerOption {
-	return option(n >= 1, "resilience: probeLimit < 1", func(b *CircuitBreaker) { b.probeLimit = n })
+	return contract.CheckedOption(n >= 1, "resilience: probeLimit < 1", func(b *CircuitBreaker) { b.probeLimit = n })
 }
 func WithProbeSuccesses(n int) BreakerOption {
-	return option(n >= 1, "resilience: probeSuccesses < 1", func(b *CircuitBreaker) { b.probeOKNeed = n })
+	return contract.CheckedOption(n >= 1, "resilience: probeSuccesses < 1", func(b *CircuitBreaker) { b.probeOKNeed = n })
 }
 func WithFailureRate(r float64) BreakerOption {
-	return option(r > 0 && r <= 1, "resilience: failRate invalid", func(b *CircuitBreaker) { b.failRate = r })
+	return contract.CheckedOption(r > 0 && r <= 1, "resilience: failRate invalid", func(b *CircuitBreaker) { b.failRate = r })
 }
 func WithOpenTimeout(d time.Duration) BreakerOption {
-	return option(d > 0, "resilience: openTimeout <= 0", func(b *CircuitBreaker) { b.openTimeout = d })
+	return contract.CheckedOption(d > 0, "resilience: openTimeout <= 0", func(b *CircuitBreaker) { b.openTimeout = d })
 }
 func WithIsFailure(fn func(error) bool) BreakerOption {
-	return option(true, "", func(b *CircuitBreaker) { b.isFailure = fn })
+	return contract.CheckedOption(true, "", func(b *CircuitBreaker) { b.isFailure = fn })
 }
 func WithOnStateChange(fn func(name, from, to string)) BreakerOption {
-	return option(true, "", func(b *CircuitBreaker) { b.onChange = fn })
+	return contract.CheckedOption(true, "", func(b *CircuitBreaker) { b.onChange = fn })
 }
 
 type CircuitBreaker struct {
@@ -94,7 +74,7 @@ type CircuitBreaker struct {
 
 func NewCircuitBreaker(opts ...BreakerOption) (*CircuitBreaker, error) {
 	b := &CircuitBreaker{failThreshold: 5, openTimeout: 10 * time.Second, probeLimit: 1, probeOKNeed: 1}
-	if err := configure(b, opts, "resilience: nil option"); err != nil {
+	if err := contract.ApplyOptions(b, opts, "resilience: nil option"); err != nil {
 		return nil, err
 	}
 	if b.windowSize > 0 {

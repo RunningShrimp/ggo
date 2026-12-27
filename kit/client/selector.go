@@ -89,44 +89,24 @@ type selectorCfg struct {
 }
 type SelectorOption func(*selectorCfg) error
 
-func option[T any](ok bool, apply func(*T)) func(*T) error {
-	return func(c *T) error {
-		if !ok {
-			return errors.New("client: invalid option")
-		}
-		apply(c)
-		return nil
-	}
-}
-func configure[T any, O ~func(*T) error](c *T, opts []O) error {
-	for _, o := range opts {
-		if o == nil {
-			return errors.New("client: nil option")
-		}
-		if e := o(c); e != nil {
-			return e
-		}
-	}
-	return nil
-}
 func WithDiscovery(d spi.Discovery) SelectorOption {
-	return option(!contract.IsNil(d), func(c *selectorCfg) { c.disc = d })
+	return contract.CheckedOption(!contract.IsNil(d), "client: invalid option", func(c *selectorCfg) { c.disc = d })
 }
 func WithBalancer(b Balancer) SelectorOption {
-	return option(!contract.IsNil(b), func(c *selectorCfg) { c.bal = b })
+	return contract.CheckedOption(!contract.IsNil(b), "client: invalid option", func(c *selectorCfg) { c.bal = b })
 }
 func WithFilters(f ...Filter) SelectorOption {
-	return option(!slices.ContainsFunc(f, func(v Filter) bool { return contract.IsNil(v) }), func(c *selectorCfg) { c.filters = append(c.filters, f...) })
+	return contract.CheckedOption(!slices.ContainsFunc(f, func(v Filter) bool { return contract.IsNil(v) }), "client: invalid option", func(c *selectorCfg) { c.filters = append(c.filters, f...) })
 }
 func WithProtocol(v string) SelectorOption { return WithFilters(FilterProtocol(v)) }
 func WithInitialTimeout(d time.Duration) SelectorOption {
-	return option(d > 0, func(c *selectorCfg) { c.timeout = d })
+	return contract.CheckedOption(d > 0, "client: invalid option", func(c *selectorCfg) { c.timeout = d })
 }
 func WithOnWatchError(f func(error)) SelectorOption {
-	return option(f != nil, func(c *selectorCfg) { c.onError = f })
+	return contract.CheckedOption(f != nil, "client: invalid option", func(c *selectorCfg) { c.onError = f })
 }
 func WithSwimlaneFallback(l string) SelectorOption {
-	return option(l == "base", func(c *selectorCfg) { c.fallback = l })
+	return contract.CheckedOption(l == "base", "client: invalid option", func(c *selectorCfg) { c.fallback = l })
 }
 
 type Selector struct {
@@ -150,7 +130,7 @@ type serviceState struct {
 
 func NewSelector(opts ...SelectorOption) (*Selector, error) {
 	s := &Selector{selectorCfg: selectorCfg{timeout: 3 * time.Second, bal: NewP2CBalancer()}}
-	if err := configure(&s.selectorCfg, opts); err != nil {
+	if err := contract.ApplyOptions(&s.selectorCfg, opts, "client: nil option"); err != nil {
 		return nil, err
 	}
 	if s.disc == nil {

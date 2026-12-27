@@ -78,13 +78,8 @@ func (v *APIKeyVerifier) Rotate(opts ...APIKeyOption) error {
 }
 func (v *APIKeyVerifier) rotate(hdr string, opts []APIKeyOption) error {
 	s := &apiKeySet{header: hdr}
-	for _, o := range opts {
-		if o == nil {
-			return errors.New("auth: nil option")
-		}
-		if err := o(s); err != nil {
-			return err
-		}
+	if err := contract.ApplyOptions(s, opts, "auth: nil option"); err != nil {
+		return err
 	}
 	if len(s.records) == 0 {
 		return errors.New("auth: key required")

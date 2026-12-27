@@ -7,6 +7,8 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"time"
+
+	"github.com/RunningShrimp/ggo/core/contract"
 )
 
 type RetryOption func(*retryCfg) error
@@ -19,27 +21,27 @@ type retryCfg struct {
 }
 
 func WithMaxAttempts(n int) RetryOption {
-	return option(n >= 1, "resilience: maxAttempts < 1", func(c *retryCfg) { c.maxAttempts = n })
+	return contract.CheckedOption(n >= 1, "resilience: maxAttempts < 1", func(c *retryCfg) { c.maxAttempts = n })
 }
 func WithBaseDelay(d time.Duration) RetryOption {
-	return option(d >= 0, "resilience: baseDelay < 0", func(c *retryCfg) { c.baseDelay = d })
+	return contract.CheckedOption(d >= 0, "resilience: baseDelay < 0", func(c *retryCfg) { c.baseDelay = d })
 }
 func WithMaxDelay(d time.Duration) RetryOption {
-	return option(d >= 0, "resilience: maxDelay < 0", func(c *retryCfg) { c.maxDelay = d })
+	return contract.CheckedOption(d >= 0, "resilience: maxDelay < 0", func(c *retryCfg) { c.maxDelay = d })
 }
 func WithIdempotent(v bool) RetryOption {
-	return option(true, "", func(c *retryCfg) { c.idempotent = v })
+	return contract.CheckedOption(true, "", func(c *retryCfg) { c.idempotent = v })
 }
 func WithIsRetryable(fn func(error) bool) RetryOption {
-	return option(true, "", func(c *retryCfg) { c.isRetryable = fn })
+	return contract.CheckedOption(true, "", func(c *retryCfg) { c.isRetryable = fn })
 }
 func WithOnRetry(fn func(int, error, time.Duration)) RetryOption {
-	return option(true, "", func(c *retryCfg) { c.onRetry = fn })
+	return contract.CheckedOption(true, "", func(c *retryCfg) { c.onRetry = fn })
 }
 
 func parseRetry(opts []RetryOption) (retryCfg, error) {
 	c := retryCfg{maxAttempts: 1, baseDelay: 50 * time.Millisecond, maxDelay: 2 * time.Second}
-	if err := configure(&c, opts, "resilience: nil option"); err != nil {
+	if err := contract.ApplyOptions(&c, opts, "resilience: nil option"); err != nil {
 		return c, err
 	}
 	if !c.idempotent {
@@ -95,10 +97,10 @@ func WithOutboundBreaker(b *CircuitBreaker) OutboundOption {
 	return func(rt *outboundRT) error { rt.breaker = b; return nil }
 }
 func WithAttemptTimeout(d time.Duration) OutboundOption {
-	return option(d > 0, "resilience: attemptTimeout <= 0", func(rt *outboundRT) { rt.attemptTimeout = d })
+	return contract.CheckedOption(d > 0, "resilience: attemptTimeout <= 0", func(rt *outboundRT) { rt.attemptTimeout = d })
 }
 func WithMinRemainingBudget(d time.Duration) OutboundOption {
-	return option(d >= 0, "resilience: minRemainingBudget < 0", func(rt *outboundRT) { rt.minBudget = d })
+	return contract.CheckedOption(d >= 0, "resilience: minRemainingBudget < 0", func(rt *outboundRT) { rt.minBudget = d })
 }
 func WithOutboundRetry(opts ...RetryOption) OutboundOption {
 	return func(rt *outboundRT) error {
@@ -122,7 +124,7 @@ func OutboundRoundTripper(base http.RoundTripper, opts ...OutboundOption) (http.
 		base = http.DefaultTransport
 	}
 	rt := &outboundRT{base: base}
-	if err := configure(rt, opts, "resilience: nil option"); err != nil {
+	if err := contract.ApplyOptions(rt, opts, "resilience: nil option"); err != nil {
 		return nil, err
 	}
 	return rt, nil

@@ -23,16 +23,6 @@ const defaultShutdownTimeout = 30 * time.Second
 // Option configures a Host.
 type Option func(*Host) error
 
-func checkedOption[T any](ok bool, msg string, fn func(*T)) func(*T) error {
-	return func(h *T) error {
-		if !ok {
-			return errors.New(msg)
-		}
-		fn(h)
-		return nil
-	}
-}
-
 func WithComponents(cs ...Component) Option {
 	return func(h *Host) error {
 		for _, c := range cs {
@@ -61,28 +51,28 @@ func WithTransports(ts ...Transport) Option {
 }
 
 func WithConfigSource(src spi.ConfigSource) Option {
-	return checkedOption(!contract.IsNil(src), "host: config source must not be nil", func(h *Host) { h.configSource = src })
+	return contract.CheckedOption(!contract.IsNil(src), "host: config source must not be nil", func(h *Host) { h.configSource = src })
 }
 func WithConfigHandler(fn func(context.Context, spi.ConfigEvent) error) Option {
-	return checkedOption(fn != nil, "host: config handler must not be nil", func(h *Host) { h.onConfig = fn })
+	return contract.CheckedOption(fn != nil, "host: config handler must not be nil", func(h *Host) { h.onConfig = fn })
 }
 func WithRegistry(reg spi.Registry, inst spi.ServiceInstance) Option {
-	return checkedOption(!contract.IsNil(reg), "host: registry must not be nil", func(h *Host) { h.registry, h.instance = reg, inst })
+	return contract.CheckedOption(!contract.IsNil(reg), "host: registry must not be nil", func(h *Host) { h.registry, h.instance = reg, inst })
 }
 func WithShutdownTimeout(d time.Duration) Option {
-	return checkedOption(d > 0, "host: shutdown timeout must be positive", func(h *Host) { h.shutdownTimeout = d })
+	return contract.CheckedOption(d > 0, "host: shutdown timeout must be positive", func(h *Host) { h.shutdownTimeout = d })
 }
 func WithDrainDelay(d time.Duration) Option {
-	return checkedOption(d >= 0, "host: drain delay must not be negative", func(h *Host) { h.drainDelay = d })
+	return contract.CheckedOption(d >= 0, "host: drain delay must not be negative", func(h *Host) { h.drainDelay = d })
 }
 func WithLogger(l *slog.Logger) Option {
-	return checkedOption(l != nil, "host: logger must not be nil", func(h *Host) { h.logger = l })
+	return contract.CheckedOption(l != nil, "host: logger must not be nil", func(h *Host) { h.logger = l })
 }
 func WithHealthRunner(hr *HealthRunner) Option {
-	return checkedOption(hr != nil, "host: health runner must not be nil", func(h *Host) { h.health = hr })
+	return contract.CheckedOption(hr != nil, "host: health runner must not be nil", func(h *Host) { h.health = hr })
 }
 func WithSignalChannel(ch <-chan os.Signal) Option {
-	return checkedOption(ch != nil, "host: signal channel must not be nil", func(h *Host) { h.sigCh = ch })
+	return contract.CheckedOption(ch != nil, "host: signal channel must not be nil", func(h *Host) { h.sigCh = ch })
 }
 
 // Host orchestrates the 6-phase lifecycle with decoupled compCtx and a single shutdown deadline.

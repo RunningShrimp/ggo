@@ -43,16 +43,16 @@ type healthFlight struct {
 type HealthOption func(*HealthRunner) error
 
 func WithProbeTimeout(d time.Duration) HealthOption {
-	return checkedOption(d > 0, "host: probe timeout must be positive", func(r *HealthRunner) { r.probeTimeout = d })
+	return contract.CheckedOption(d > 0, "host: probe timeout must be positive", func(r *HealthRunner) { r.probeTimeout = d })
 }
 func WithMaxConcurrency(n int) HealthOption {
-	return checkedOption(n > 0, "host: max concurrency must be positive", func(r *HealthRunner) { r.maxConcurrency = n })
+	return contract.CheckedOption(n > 0, "host: max concurrency must be positive", func(r *HealthRunner) { r.maxConcurrency = n })
 }
 func WithCacheWindow(d time.Duration) HealthOption {
-	return checkedOption(d >= 0, "host: cache window must not be negative", func(r *HealthRunner) { r.cacheWindow = d })
+	return contract.CheckedOption(d >= 0, "host: cache window must not be negative", func(r *HealthRunner) { r.cacheWindow = d })
 }
 func WithHealthLogger(l *slog.Logger) HealthOption {
-	return checkedOption(l != nil, "host: health logger must not be nil", func(r *HealthRunner) { r.logger = l })
+	return contract.CheckedOption(l != nil, "host: health logger must not be nil", func(r *HealthRunner) { r.logger = l })
 }
 
 func WithHealthComponents(cs ...Component) HealthOption {
@@ -91,7 +91,7 @@ func NewHealthRunner(opts ...HealthOption) (*HealthRunner, error) {
 		cacheWindow:    defaultCacheWindow,
 		logger:         slog.Default(),
 	}
-	if err := apply(r, opts); err != nil {
+	if err := contract.ApplyOptions(r, opts, "host: nil option"); err != nil {
 		return nil, err
 	}
 	return r, nil

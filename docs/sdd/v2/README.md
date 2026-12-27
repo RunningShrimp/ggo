@@ -39,6 +39,7 @@ flowchart LR
 | `core/contract` | `TraceIDFromContext`, `ContextWithTraceID` | 下沉自 `core/httpx`，跨 HTTP/gRPC/Connect/MQ/Jobs 统一 |
 | `core/contract` | `TenantFromContext`, `ContextWithTenant` | 传输无关多租户上下文访问器 |
 | `core/spi` | `NewJSONErrorCodec() ErrorCodec` | HTTP 与 kit 共用的默认 JSON 错误编码器 |
+| `core/contract` | `ApplyOptions[T any, O ~func(*T) error](dst *T, opts []O, nilMessage string) error`、`CheckedOption[T any](ok bool, message string, set func(*T)) func(*T) error` | Stage 2 复用 host 与各 kit 的校验和短路逻辑 |
 | `core/spi` | `CallMeta` | Tower 风格统一调用元数据（`Transport`, `Operation`, `Metadata`, `Principal`, `IdempotencyKey`, `TraceParent`） |
 | `core/spi` | `Invoker` | `func(ctx context.Context, meta *CallMeta, req any) (any, error)` |
 | `core/spi` | `Middleware` | `func(next Invoker) Invoker` |
@@ -78,6 +79,7 @@ flowchart LR
 | `kit/outbox` | `Dialect`（`DialectPostgres`、`DialectSQLite`）、`SQLStore`、`SQLStoreOption`、`NewSQLStore`、`SQLiteSchema() string`、`WithDB`、`WithDialect`、`WithTableName`、`WithInboxTableName`、`WithTxExtractor`、`WithDefaultMaxAttempts` | Stage 2 SQL 实现遵循 `Store` 的 `Enqueue`、`Claim`、`MarkPublished`、`Reschedule` 和 `MarkDeadLetter` 签名 |
 | `kit/outbox` | `RelayOption`, `NewRelay`, `Flush`, `Run`, `AsTransport`，选项逐项见 Stage 2 §3.1.2。内存去重使用 `MemoryInbox`, `NewMemoryInbox`, `InboxOption`, `WithMaxEntries`，SQL 清理使用 `(*SQLStore).PurgeExpired(context.Context, time.Time) (int64, error)` | Stage 2 |
 | `kit/resilience` | `IdempotencyMiddleware`, `IdempotencyHTTPMiddleware`, `IdempotencyOption`、`WithIdempotencyResponseFactory(func(string) any)`，选项逐项见 Stage 2 §3.2.2。HTTP 调用从 `CallMeta.Metadata[":method"]` 和 `[":path"]` 读取服务端方法和路径 | Stage 2 |
+| `examples/recipes/contract` | `WorkflowEnvelope{Tenant string; Subject string; Roles []string; TraceParent, IdempotencyKey string}` | Stage 2 §3.5，业务示例 |
 | `testkit` | `RPCClient`, `MemoryBroker`, `RecordedSpan`, `ReplayController` 与 Stage 2 §3.8 列出的构造器和断言 | Stage 2 |
 
 ### 2.3 `contrib/*` 扩展模块
@@ -107,7 +109,8 @@ flowchart LR
 | `cmd/ggo` | `ggo add`, `ggo gen adapter` | Stage 1 |
 | `analyzer` | `GGO010`–`GGO014`（gRPC/Connect/MQ 鉴权、`WithinTx` 内 RPC、非 Outbox 双写、野生 goroutine / `httpx.Context` 泄漏、OTel 高基数属性） | Stage 2 |
 | `cmd/ggo/internal/contract` | `DiffAsyncAPI(oldPath, newPath, root string) ([]DeltaFinding, error)`、`DiffProto(oldPath, newPath, root string) ([]DeltaFinding, error)`、`Operation.Tags []string` | Stage 2，超大摘要只写入 `llms-full.txt`，`llms.txt` 始终小于 4096 字节 |
-| `analyzer` | `WorkspaceModule`, `DiscoverWorkspace`, `Violation.Module` | Stage 2 |
+| `cmd/ggo/internal/contract` | `Map(root, filter, snap, snapRoot string, workspace bool) (MapReport, error)`、`ServiceNode`、`TopologyEdge`、`MapReport.Services`、`MapReport.Edges`、`MapReport.Impact` | Stage 2 §3.6.4 |
+| `analyzer` | `WorkspaceModule`, `DiscoverWorkspace`, `Violation.Module`, `Options.Workspace bool` | Stage 2 |
 | `cmd/ggo/internal/contract` | `ServiceNode`, `TopologyEdge`, `MapReport.Services`, `MapReport.Edges`, `MapReport.Impact`, `Operation.Parameters[].Schema json.RawMessage` 和 Stage 2 §3.6.1 定义的六个 Delta 类型常量 | Stage 2 |
 | `cmd/ggo` | `ggo delta --kind openapi\|proto\|asyncapi`, `ggo docs`, `ggo check --workspace`, `ggo map --workspace` | Stage 2 |
 | `cmd/ggo` | `ggo dev`, `ggo docs --otel-weaver` | Stage 3 |

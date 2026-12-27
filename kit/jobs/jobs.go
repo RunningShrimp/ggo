@@ -30,35 +30,26 @@ type Job struct {
 type Handler func(context.Context, Job) error
 type PoolOption func(*Pool) error
 
-func popt(ok bool, msg string, fn func(*Pool)) PoolOption {
-	return func(p *Pool) error {
-		if !ok {
-			return errors.New(msg)
-		}
-		fn(p)
-		return nil
-	}
-}
 func WithName(v string) PoolOption {
-	return popt(v != "", "jobs: empty name", func(p *Pool) { p.name = v })
+	return contract.CheckedOption(v != "", "jobs: empty name", func(p *Pool) { p.name = v })
 }
 func WithConcurrency(n int) PoolOption {
-	return popt(n > 0, "jobs: concurrency <= 0", func(p *Pool) { p.concurrency = n })
+	return contract.CheckedOption(n > 0, "jobs: concurrency <= 0", func(p *Pool) { p.concurrency = n })
 }
 func WithQueueSize(n int) PoolOption {
-	return popt(n > 0, "jobs: queueSize <= 0", func(p *Pool) { p.queueSize = n })
+	return contract.CheckedOption(n > 0, "jobs: queueSize <= 0", func(p *Pool) { p.queueSize = n })
 }
 func WithDrainTimeout(d time.Duration) PoolOption {
-	return popt(d > 0, "jobs: drainTimeout <= 0", func(p *Pool) { p.drainTimeout = d })
+	return contract.CheckedOption(d > 0, "jobs: drainTimeout <= 0", func(p *Pool) { p.drainTimeout = d })
 }
 func WithRetryBaseDelay(d time.Duration) PoolOption {
-	return popt(d >= 0, "jobs: retryBaseDelay < 0", func(p *Pool) { p.retryBase = d })
+	return contract.CheckedOption(d >= 0, "jobs: retryBaseDelay < 0", func(p *Pool) { p.retryBase = d })
 }
 func WithOnError(fn func(Job, error, bool)) PoolOption {
-	return popt(true, "", func(p *Pool) { p.onError = fn })
+	return contract.CheckedOption(true, "", func(p *Pool) { p.onError = fn })
 }
 func WithTraceExtractor(fn spi.TraceExtractor) PoolOption {
-	return popt(true, "", func(p *Pool) { p.extractor = fn })
+	return contract.CheckedOption(true, "", func(p *Pool) { p.extractor = fn })
 }
 
 func WithInvokerMiddleware(mws ...spi.Middleware) PoolOption {
@@ -95,13 +86,8 @@ var _ host.Transport = (*Pool)(nil)
 
 func NewPool(opts ...PoolOption) (*Pool, error) {
 	p := &Pool{name: "jobs.pool", drainTimeout: 10 * time.Second, retryBase: 50 * time.Millisecond, handlers: map[string]Handler{}, done: make(chan struct{}), stopCh: make(chan struct{})}
-	for _, o := range opts {
-		if o == nil {
-			return nil, errors.New("jobs: nil option")
-		}
-		if err := o(p); err != nil {
-			return nil, err
-		}
+	if err := contract.ApplyOptions(p, opts, "jobs: nil option"); err != nil {
+		return nil, err
 	}
 	if p.concurrency <= 0 || p.queueSize <= 0 {
 		return nil, errors.New("jobs: concurrency and queueSize required")

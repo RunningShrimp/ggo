@@ -24,33 +24,26 @@ type loggerCfg struct {
 	extraKeys    []string
 }
 
-func lopt(ok bool, msg string, fn func(*loggerCfg)) LoggerOption {
-	return func(c *loggerCfg) error {
-		if !ok {
-			return errors.New(msg)
-		}
-		fn(c)
-		return nil
-	}
-}
 func WithServiceName(v string) LoggerOption {
-	return lopt(v != "", "obs: empty service", func(c *loggerCfg) { c.service = v })
+	return contract.CheckedOption(v != "", "obs: empty service", func(c *loggerCfg) { c.service = v })
 }
-func WithEnv(v string) LoggerOption { return lopt(true, "", func(c *loggerCfg) { c.env = v }) }
+func WithEnv(v string) LoggerOption {
+	return contract.CheckedOption(true, "", func(c *loggerCfg) { c.env = v })
+}
 func WithLevel(l slog.Level) LoggerOption {
-	return lopt(true, "", func(c *loggerCfg) { c.levelVar.Set(l) })
+	return contract.CheckedOption(true, "", func(c *loggerCfg) { c.levelVar.Set(l) })
 }
 func WithLevelVar(lv *slog.LevelVar) LoggerOption {
-	return lopt(lv != nil, "obs: nil LevelVar", func(c *loggerCfg) { c.levelVar = lv })
+	return contract.CheckedOption(lv != nil, "obs: nil LevelVar", func(c *loggerCfg) { c.levelVar = lv })
 }
 func WithWriter(w io.Writer) LoggerOption {
-	return lopt(w != nil, "obs: nil writer", func(c *loggerCfg) { c.writer = w })
+	return contract.CheckedOption(w != nil, "obs: nil writer", func(c *loggerCfg) { c.writer = w })
 }
 func WithTraceExtractor(fn spi.TraceExtractor) LoggerOption {
-	return lopt(true, "", func(c *loggerCfg) { c.extractor = fn })
+	return contract.CheckedOption(true, "", func(c *loggerCfg) { c.extractor = fn })
 }
 func WithSensitiveKeys(keys ...string) LoggerOption {
-	return lopt(true, "", func(c *loggerCfg) {
+	return contract.CheckedOption(true, "", func(c *loggerCfg) {
 		for _, k := range keys {
 			c.extraKeys = append(c.extraKeys, strings.ToLower(k))
 		}
@@ -59,13 +52,8 @@ func WithSensitiveKeys(keys ...string) LoggerOption {
 
 func NewLogger(opts ...LoggerOption) (*slog.Logger, error) {
 	c := loggerCfg{levelVar: new(slog.LevelVar), writer: os.Stdout, env: "prod"}
-	for _, o := range opts {
-		if o == nil {
-			return nil, errors.New("obs: nil option")
-		}
-		if err := o(&c); err != nil {
-			return nil, err
-		}
+	if err := contract.ApplyOptions(&c, opts, "obs: nil option"); err != nil {
+		return nil, err
 	}
 	if c.service == "" {
 		return nil, errors.New("obs: service required")

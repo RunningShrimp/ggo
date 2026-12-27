@@ -35,34 +35,34 @@ type outboundCfg struct {
 type OutboundOption func(*outboundCfg) error
 
 func WithSelector(s *Selector) OutboundOption {
-	return option(s != nil, func(c *outboundCfg) { c.sel = s })
+	return contract.CheckedOption(s != nil, "client: invalid option", func(c *outboundCfg) { c.sel = s })
 }
 func WithBaseTransport(rt http.RoundTripper) OutboundOption {
-	return option(!contract.IsNil(rt), func(c *outboundCfg) { c.rt = rt })
+	return contract.CheckedOption(!contract.IsNil(rt), "client: invalid option", func(c *outboundCfg) { c.rt = rt })
 }
 func WithBreakerFactory(f func(string) Breaker) OutboundOption {
-	return option(f != nil, func(c *outboundCfg) { c.factory = f })
+	return contract.CheckedOption(f != nil, "client: invalid option", func(c *outboundCfg) { c.factory = f })
 }
 func WithRetryBudget(r float64, n int) OutboundOption {
-	return option(r >= 0 && r <= 1 && n >= 0, func(c *outboundCfg) { c.ratio, c.minRetries = r, n })
+	return contract.CheckedOption(r >= 0 && r <= 1 && n >= 0, "client: invalid option", func(c *outboundCfg) { c.ratio, c.minRetries = r, n })
 }
 func WithMaxAttempts(n int) OutboundOption {
-	return option(n > 0, func(c *outboundCfg) { c.attempts = n })
+	return contract.CheckedOption(n > 0, "client: invalid option", func(c *outboundCfg) { c.attempts = n })
 }
 func WithAttemptTimeout(d time.Duration) OutboundOption {
-	return option(d > 0, func(c *outboundCfg) { c.timeout = d })
+	return contract.CheckedOption(d > 0, "client: invalid option", func(c *outboundCfg) { c.timeout = d })
 }
 func WithMinRemainingBudget(d time.Duration) OutboundOption {
-	return option(d >= 0, func(c *outboundCfg) { c.minBudget = d })
+	return contract.CheckedOption(d >= 0, "client: invalid option", func(c *outboundCfg) { c.minBudget = d })
 }
 func WithMaxRetryAfter(d time.Duration) OutboundOption {
-	return option(d >= 0, func(c *outboundCfg) { c.maxWait = d })
+	return contract.CheckedOption(d >= 0, "client: invalid option", func(c *outboundCfg) { c.maxWait = d })
 }
 func WithIdempotentMethods(m ...string) OutboundOption {
-	return option(true, func(c *outboundCfg) { c.methods = slices.Clone(m) })
+	return contract.CheckedOption(true, "client: invalid option", func(c *outboundCfg) { c.methods = slices.Clone(m) })
 }
 func WithPropagator(p Propagator) OutboundOption {
-	return option(!contract.IsNil(p), func(c *outboundCfg) { c.prop = p })
+	return contract.CheckedOption(!contract.IsNil(p), "client: invalid option", func(c *outboundCfg) { c.prop = p })
 }
 
 type OutboundClient struct {
@@ -72,7 +72,7 @@ type OutboundClient struct {
 
 func NewOutboundClient(opts ...OutboundOption) (*OutboundClient, error) {
 	c := &OutboundClient{outboundCfg: outboundCfg{rt: http.DefaultTransport, attempts: 1, minBudget: 5 * time.Millisecond, maxWait: 5 * time.Second, ratio: .2, minRetries: 10, methods: strings.Fields("GET HEAD OPTIONS PUT DELETE"), prop: W3CTraceBaggagePropagator{}}}
-	if e := configure(&c.outboundCfg, opts); e != nil {
+	if e := contract.ApplyOptions(&c.outboundCfg, opts, "client: nil option"); e != nil {
 		return nil, e
 	}
 	return c, nil

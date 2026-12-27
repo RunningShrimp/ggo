@@ -75,23 +75,11 @@ type Server struct {
 
 type Option func(*Server) error
 
-func withNonEmpty(label string, v string, set func(*Server)) Option {
-	return func(s *Server) error {
-		if v == "" {
-			return fmt.Errorf("httpx: %s requires non-empty value", label)
-		}
-		set(s)
-		return nil
-	}
+func withNonEmpty(label, v string, set func(*Server)) Option {
+	return contract.CheckedOption(v != "", "httpx: "+label+" requires non-empty value", set)
 }
 func withNonNil(label string, v any, set func(*Server)) Option {
-	return func(s *Server) error {
-		if contract.IsNil(v) {
-			return fmt.Errorf("httpx: %s requires non-nil value", label)
-		}
-		set(s)
-		return nil
-	}
+	return contract.CheckedOption(!contract.IsNil(v), "httpx: "+label+" requires non-nil value", set)
 }
 func WithName(v string) Option { return withNonEmpty("WithName", v, func(s *Server) { s.name = v }) }
 func WithAddr(v string) Option { return withNonEmpty("WithAddr", v, func(s *Server) { s.addr = v }) }
@@ -108,22 +96,10 @@ func WithDocsHandler(h http.Handler) Option {
 	return withNonNil("WithDocsHandler", h, func(s *Server) { s.docsHandler = h })
 }
 func WithMaxBodyBytes(n int64) Option {
-	return func(s *Server) error {
-		if n <= 0 {
-			return errors.New("httpx: WithMaxBodyBytes must be positive")
-		}
-		s.maxBodyBytes = n
-		return nil
-	}
+	return contract.CheckedOption(n > 0, "httpx: WithMaxBodyBytes must be positive", func(s *Server) { s.maxBodyBytes = n })
 }
 func WithTimeout(d time.Duration) Option {
-	return func(s *Server) error {
-		if d < time.Millisecond {
-			return errors.New("httpx: WithTimeout must be >= 1ms")
-		}
-		s.timeout = d
-		return nil
-	}
+	return contract.CheckedOption(d >= time.Millisecond, "httpx: WithTimeout must be >= 1ms", func(s *Server) { s.timeout = d })
 }
 func WithAuthVerifier(v contract.AuthVerifier) Option {
 	return func(s *Server) error {
@@ -368,6 +344,7 @@ func (ep *endpoint) callMeta(r *http.Request) *spi.CallMeta {
 			m.Metadata[strings.ToLower(k)] = vs[0]
 		}
 	}
+	m.Metadata[":method"], m.Metadata[":path"] = r.Method, r.URL.RequestURI()
 	return m
 }
 

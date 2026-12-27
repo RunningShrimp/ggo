@@ -101,13 +101,8 @@ func WithHTTP(register func(*httpx.Server), opts ...httpx.Option) Option {
 // EnterpriseSuite configures HTTP governance before invokers capture middleware.
 func EnterpriseSuite(opts ...Option) (host.Suite, error) {
 	c := &suiteCfg{name: "ggo", logger: slog.Default(), host: host.Suite{host.WithDrainDelay(3 * time.Second), host.WithShutdownTimeout(30 * time.Second)}}
-	for _, o := range opts {
-		if o == nil {
-			return nil, errors.New("defaults: nil option")
-		}
-		if err := o(c); err != nil {
-			return nil, err
-		}
+	if err := contract.ApplyOptions(c, opts, "defaults: nil option"); err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(c.name) == "" || c.logger == nil {
 		return nil, errors.New("defaults: invalid service name or logger")

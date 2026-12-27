@@ -6,6 +6,8 @@ import (
 	"maps"
 	"sync"
 	"time"
+
+	"github.com/RunningShrimp/ggo/core/contract"
 )
 
 type InboxStore interface {
@@ -42,7 +44,7 @@ type InboxOption func(*MemoryInbox) error
 func WithMaxEntries(n int) InboxOption { return func(m *MemoryInbox) error { m.max = n; return nil } }
 func NewMemoryInbox(opts ...InboxOption) (*MemoryInbox, error) {
 	m := &MemoryInbox{max: 10000, keys: make(map[[2]string]time.Time)}
-	if err := apply(m, opts); err != nil {
+	if err := contract.ApplyOptions(m, opts, "outbox: nil option"); err != nil {
 		return nil, err
 	}
 	if m.max < 1 {

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/RunningShrimp/ggo/core/contract"
 )
 
 // WorkerTransport runs one pull loop. Drain signals it before dependencies stop.
@@ -36,7 +38,7 @@ func WithWorkerHealth(fn func(context.Context) error) WorkerOption {
 }
 func NewWorkerTransport(opts ...WorkerOption) (*WorkerTransport, error) {
 	w := &WorkerTransport{health: noop, timeout: 10 * time.Second, stop: make(chan struct{}), done: make(chan struct{})}
-	if err := apply(w, opts); err != nil {
+	if err := contract.ApplyOptions(w, opts, "host: nil option"); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(w.name) == "" || w.run == nil || w.timeout <= 0 || w.health == nil {

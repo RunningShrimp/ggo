@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
 	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/RunningShrimp/ggo/kit/data/sqltx"
@@ -16,37 +17,15 @@ import (
 
 type TxManagerOption func(*sqlTxManager) error
 
-func configure[T any, O ~func(*T) error](target *T, opts []O, nilMessage string) error {
-	for _, opt := range opts {
-		if opt == nil {
-			return errors.New(nilMessage)
-		}
-		if err := opt(target); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func option[T any](ok bool, msg string, fn func(*T)) func(*T) error {
-	return func(c *T) error {
-		if !ok {
-			return errors.New(msg)
-		}
-		fn(c)
-		return nil
-	}
-}
-
 func WithDB(db *sql.DB) TxManagerOption {
-	return option(db != nil, "data: nil db", func(m *sqlTxManager) { m.db = db })
+	return contract.CheckedOption(db != nil, "data: nil db", func(m *sqlTxManager) { m.db = db })
 }
 func WithCommitTimeout(d time.Duration) TxManagerOption {
-	return option(d > 0, "data: timeout <= 0", func(m *sqlTxManager) { m.timeout = d })
+	return contract.CheckedOption(d > 0, "data: timeout <= 0", func(m *sqlTxManager) { m.timeout = d })
 }
 func NewTxManager(opts ...TxManagerOption) (spi.TxManager, error) {
 	m := &sqlTxManager{timeout: 5 * time.Second}
-	if err := configure(m, opts, "data: nil option"); err != nil {
+	if err := contract.ApplyOptions(m, opts, "data: nil option"); err != nil {
 		return nil, err
 	}
 	if m.db == nil {
@@ -65,7 +44,7 @@ var _ spi.TxManager = (*sqlTxManager)(nil)
 
 func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(context.Context) error, opts ...spi.TxOption) error {
 	var o spi.TxOptions
-	if err := configure(&o, opts, "data: nil TxOption"); err != nil {
+	if err := contract.ApplyOptions(&o, opts, "data: nil TxOption"); err != nil {
 		return err
 	}
 	if cur := sqltx.Current(ctx); cur != nil {
@@ -133,28 +112,28 @@ type dbCfg struct {
 }
 
 func WithDBName(v string) DBOption {
-	return option(v != "", "data: empty name", func(c *dbCfg) { c.name = v })
+	return contract.CheckedOption(v != "", "data: empty name", func(c *dbCfg) { c.name = v })
 }
 func WithDriver(v string) DBOption {
-	return option(v != "", "data: empty driver", func(c *dbCfg) { c.driver = v })
+	return contract.CheckedOption(v != "", "data: empty driver", func(c *dbCfg) { c.driver = v })
 }
 func WithDSN(v string) DBOption {
-	return option(v != "", "data: empty dsn", func(c *dbCfg) { c.dsn = v })
+	return contract.CheckedOption(v != "", "data: empty dsn", func(c *dbCfg) { c.dsn = v })
 }
 func WithMaxOpenConns(n int) DBOption {
-	return option(n > 0, "data: maxOpen <= 0", func(c *dbCfg) { c.maxOpen = n })
+	return contract.CheckedOption(n > 0, "data: maxOpen <= 0", func(c *dbCfg) { c.maxOpen = n })
 }
 func WithMaxIdleConns(n int) DBOption {
-	return option(n > 0, "data: maxIdle <= 0", func(c *dbCfg) { c.maxIdle = n })
+	return contract.CheckedOption(n > 0, "data: maxIdle <= 0", func(c *dbCfg) { c.maxIdle = n })
 }
 func WithConnMaxLifetime(d time.Duration) DBOption {
-	return option(d > 0, "data: lifetime <= 0", func(c *dbCfg) { c.maxLifetime = d })
+	return contract.CheckedOption(d > 0, "data: lifetime <= 0", func(c *dbCfg) { c.maxLifetime = d })
 }
 func WithConnMaxIdleTime(d time.Duration) DBOption {
-	return option(d > 0, "data: idleTime <= 0", func(c *dbCfg) { c.maxIdleTime = d })
+	return contract.CheckedOption(d > 0, "data: idleTime <= 0", func(c *dbCfg) { c.maxIdleTime = d })
 }
 func WithPingTimeout(d time.Duration) DBOption {
-	return option(d > 0, "data: pingTimeout <= 0", func(c *dbCfg) { c.ping = d })
+	return contract.CheckedOption(d > 0, "data: pingTimeout <= 0", func(c *dbCfg) { c.ping = d })
 }
 
 type DB struct {
@@ -172,7 +151,7 @@ var (
 
 func NewDB(ctx context.Context, opts ...DBOption) (*DB, error) {
 	c := dbCfg{name: "db", ping: 2 * time.Second}
-	if err := configure(&c, opts, "data: nil option"); err != nil {
+	if err := contract.ApplyOptions(&c, opts, "data: nil option"); err != nil {
 		return nil, err
 	}
 	if ctx == nil || c.driver == "" || c.dsn == "" || c.maxOpen <= 0 || c.maxIdle <= 0 || c.maxIdle > c.maxOpen || c.maxLifetime <= 0 || c.maxIdleTime <= 0 {

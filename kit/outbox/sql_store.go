@@ -99,7 +99,7 @@ func WithDefaultMaxAttempts(n int) SQLStoreOption {
 
 func NewSQLStore(opts ...SQLStoreOption) (*SQLStore, error) {
 	s := &SQLStore{dialect: DialectPostgres, table: "ggo_outbox", inbox: "ggo_inbox", attempts: 8, tx: func(context.Context) DBTX { return nil }}
-	if err := apply(s, opts); err != nil {
+	if err := contract.ApplyOptions(s, opts, "outbox: nil option"); err != nil {
 		return nil, err
 	}
 	valid := regexp.MustCompile("^[a-z_][a-z0-9_]*$").MatchString
@@ -213,16 +213,4 @@ func (s *SQLStore) fail(ctx context.Context, id, ownerID string, status Status, 
 		return errors.New("outbox: negative attempts")
 	}
 	return s.settle(ctx, "status=$3,attempts=$4,next_attempt_at=$5,last_error=$6", id, ownerID, status, attempts, at.UTC(), lastErr)
-}
-
-func apply[T any, O ~func(*T) error](s *T, opts []O) error {
-	for _, opt := range opts {
-		if opt == nil {
-			return errors.New("outbox: nil option")
-		}
-		if err := opt(s); err != nil {
-			return err
-		}
-	}
-	return nil
 }

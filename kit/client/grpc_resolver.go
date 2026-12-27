@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"errors"
+
+	"github.com/RunningShrimp/ggo/core/contract"
 )
 
 type GRPCResolverTarget struct {
@@ -17,14 +19,14 @@ type GRPCResolverBuilder struct {
 type ResolverOption func(*GRPCResolverBuilder) error
 
 func WithResolverTarget(t GRPCResolverTarget) ResolverOption {
-	return option(true, func(b *GRPCResolverBuilder) { b.target = t })
+	return contract.CheckedOption(true, "client: invalid option", func(b *GRPCResolverBuilder) { b.target = t })
 }
 func WithResolverSelector(s *Selector) ResolverOption {
-	return option(s != nil, func(b *GRPCResolverBuilder) { b.sel = s })
+	return contract.CheckedOption(s != nil, "client: invalid option", func(b *GRPCResolverBuilder) { b.sel = s })
 }
 func NewGRPCResolverBuilder(opts ...ResolverOption) (*GRPCResolverBuilder, error) {
 	b := new(GRPCResolverBuilder)
-	if e := configure(b, opts); e != nil {
+	if e := contract.ApplyOptions(b, opts, "client: nil option"); e != nil {
 		return nil, e
 	}
 	if b.sel == nil {

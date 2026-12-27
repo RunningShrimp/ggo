@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
 )
 
@@ -69,13 +70,8 @@ var _ host.Transport = (*AdminServer)(nil)
 
 func NewAdminServer(opts ...AdminOption) (*AdminServer, error) {
 	c := adminCfg{name: "obs.admin", addr: "127.0.0.1:9091", logger: slog.Default()}
-	for _, o := range opts {
-		if o == nil {
-			return nil, errors.New("obs: nil admin option")
-		}
-		if err := o(&c); err != nil {
-			return nil, err
-		}
+	if err := contract.ApplyOptions(&c, opts, "obs: nil admin option"); err != nil {
+		return nil, err
 	}
 	hp, _, err := net.SplitHostPort(c.addr)
 	if err != nil {

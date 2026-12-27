@@ -18,7 +18,7 @@ func TestSPIMiddlewareCrossTransportParity(t *testing.T) {
 	var order string
 	mw := func(next spi.Invoker) spi.Invoker {
 		return func(ctx context.Context, m *spi.CallMeta, in any) (any, error) {
-			if m.Transport != "http" || m.HasPrincipal || m.Metadata["x-test"] != "ok" || m.TraceParent != "parent" || m.IdempotencyKey != "id" {
+			if m.Transport != "http" || m.Metadata[":method"] != "GET" || m.Metadata[":path"] == "" || m.HasPrincipal || m.Metadata["x-test"] != "ok" || m.TraceParent != "parent" || m.IdempotencyKey != "id" {
 				t.Errorf("meta %+v", m)
 			}
 			order += "a"
@@ -58,6 +58,7 @@ func TestSPIMiddlewareCrossTransportParity(t *testing.T) {
 			r.Header.Set("Idempotency-Key", "id")
 			r.Header.Set("Traceparent", "parent")
 			r.Header.Set("X-Test", "ok")
+			r.Header.Set(":method", "PUT")
 			w := httptest.NewRecorder()
 			s.ServeHTTP(w, r)
 			if w.Code != tc.status || order != tc.want {

@@ -55,16 +55,16 @@ type limiterCfg struct {
 }
 
 func WithGlobal(rate float64, burst int) LimiterOption {
-	return option(validLimit(rate, burst), "resilience: invalid global limit", func(c *limiterCfg) { c.global = &spec{rate, burst} })
+	return contract.CheckedOption(validLimit(rate, burst), "resilience: invalid global limit", func(c *limiterCfg) { c.global = &spec{rate, burst} })
 }
 func WithKeyLimit(rate float64, burst int) LimiterOption {
-	return option(validLimit(rate, burst), "resilience: invalid key limit", func(c *limiterCfg) { c.key = &spec{rate, burst} })
+	return contract.CheckedOption(validLimit(rate, burst), "resilience: invalid key limit", func(c *limiterCfg) { c.key = &spec{rate, burst} })
 }
 func WithMaxKeys(n int) LimiterOption {
-	return option(n >= 1, "resilience: maxKeys < 1", func(c *limiterCfg) { c.maxKeys = n })
+	return contract.CheckedOption(n >= 1, "resilience: maxKeys < 1", func(c *limiterCfg) { c.maxKeys = n })
 }
 func WithShards(n int) LimiterOption {
-	return option(n >= 1, "resilience: shards < 1", func(c *limiterCfg) { c.shards = n })
+	return contract.CheckedOption(n >= 1, "resilience: shards < 1", func(c *limiterCfg) { c.shards = n })
 }
 
 type shard struct {
@@ -107,7 +107,7 @@ type localLimiter struct {
 
 func NewLocalLimiter(opts ...LimiterOption) (spi.Limiter, error) {
 	c := limiterCfg{maxKeys: 100_000, shards: 16}
-	if err := configure(&c, opts, "resilience: nil option"); err != nil {
+	if err := contract.ApplyOptions(&c, opts, "resilience: nil option"); err != nil {
 		return nil, err
 	}
 	if c.global == nil && c.key == nil {
@@ -208,7 +208,7 @@ type rateLimitConfig struct{ codec spi.ErrorCodec }
 type RateLimitOption func(*rateLimitConfig) error
 
 func WithErrorCodec(codec spi.ErrorCodec) RateLimitOption {
-	return option(!contract.IsNil(codec), "resilience: nil error codec", func(c *rateLimitConfig) { c.codec = codec })
+	return contract.CheckedOption(!contract.IsNil(codec), "resilience: nil error codec", func(c *rateLimitConfig) { c.codec = codec })
 }
 
 func writeFailure(w http.ResponseWriter, r *http.Request, codec spi.ErrorCodec, kind contract.ErrorKind, retry time.Duration, msg string) {
@@ -228,7 +228,7 @@ func RateLimit(lim spi.Limiter, keyFn func(*http.Request) (string, bool)) (func(
 }
 func RateLimitWithOptions(lim spi.Limiter, keyFn func(*http.Request) (string, bool), opts ...RateLimitOption) (func(http.Handler) http.Handler, error) {
 	c := rateLimitConfig{codec: spi.NewJSONErrorCodec()}
-	if err := configure(&c, opts, "resilience: nil rate limit option"); err != nil {
+	if err := contract.ApplyOptions(&c, opts, "resilience: nil rate limit option"); err != nil {
 		return nil, err
 	}
 	if contract.IsNil(lim) {

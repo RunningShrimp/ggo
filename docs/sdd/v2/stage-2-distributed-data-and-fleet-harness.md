@@ -465,6 +465,8 @@ type IdempotencyStore interface {
 
 #### 3.2.2 `kit/resilience.IdempotencyMiddleware`
 
+S2-T4 实测新增后 kit 达到 4,123 行。遵循 P9，将 host 和各 kit 反复实现的函数选项校验收敛至 `core/contract.CheckedOption[T any](ok bool, message string, set func(*T)) func(*T) error` 与 `core/contract.ApplyOptions[T any, O ~func(*T) error](dst *T, opts []O, nilMessage string) error`。维持调用顺序和原错误，首个失败时停止。HTTP 批量收集全部配置错误的入口保留原语义。
+
 > **依赖约束**：`kit/resilience` 仅导入 `core/spi`、`core/contract` 与 Go 标准库（含 `net/http`），零依赖 `core/httpx`。
 
 ```go
@@ -646,7 +648,7 @@ func New(opts ...Option) (*Evaluator, error)
       return err
   })
   ```
-- 生命周期托管：`host.NewWorkerTransport("river", riverClient.Start, host.WithDrainTimeout(15*time.Second))` 接入 `core/host`。
+- 生命周期托管：`host.NewWorkerTransport(host.WithWorkerName("river"), host.WithWorkerRun(run), host.WithDrainTimeout(15*time.Second))` 接入 `core/host`。
 - 静态分析配合：`GGO012` 显式白名单识别 `InsertTx`（同事务原子入队），不将其误报为非 Outbox 双写（见 §3.7.3）。
 
 #### 3.5.2 Temporal / Restate（上下文与 `contract.Error` 透传）
@@ -744,19 +746,19 @@ type WorkspaceModule struct {
 	Path   string // go.mod module path
 }
 
-// DiscoverWorkspace parses go.work (use directives) using os.Root / stdlib line scanner
+// DiscoverWorkspace parses go.work (use directives) using os.Root and golang.org/x/mod/modfile (already in the analyzer graph)
 // and resolves module paths without shelling out to arbitrary commands.
 func DiscoverWorkspace(startDir string) (workFile string, modules []WorkspaceModule, err error)
 ```
 
-- `ggo check --workspace`：从 `startDir` 向上查找 `go.work`，逐模块或合并 `packages.Load` 执行 `GGO001`–`GGO014`，在 `Violation` JSON 中补充可选字段 `Module string`（`omitempty` 保持兼容），并在 `--mode=diff` 下仅扫描包含变更文件及其直接依赖方的模块。
-- `ggo map --workspace`：在 `MapReport` 中增量扩展：
+- `ggo check --workspace` 设置 `analyzer.Options.Workspace bool`。从 `startDir` 向上查找 `go.work`，逐模块或合并 `packages.Load` 执行 `GGO001`–`GGO014`，在 `Violation` JSON 中补充可选字段 `Module string`（`omitempty` 保持兼容），并在 `--mode=diff` 下仅扫描包含变更文件及其直接依赖方的模块。
+- `ggo map --workspace`：调用 `internal/contract.Map(root, filter, snap, snapRoot string, workspace bool) (MapReport, error)`，现有 MCP 调用保持单模块。类型为 `ServiceNode{Module string; HTTP []Route; GRPC, Connect, Subscribes, Publishes, Clients []string}` 和 `TopologyEdge{From, To, Kind, Target, File string; Line int; Incomplete string}`，在 `MapReport` 中增量扩展：
   - `Services []ServiceNode`（模块名、HTTP 路由、gRPC/Connect 服务方法、MQ 订阅 Topic、MQ 发布 Topic、出站 HTTP/gRPC Client 目标）；
   - `Edges []TopologyEdge`（`From`, `To`, `Kind`: `"http"|"grpc"|"connect"|"mq"`, `Target`, `File`, `Line`）；
   - `Impact map[string][]string`（由变更包/契约反向追踪受影响的下游服务与 Topic）。
 - **跨服务匹配规则**：基于字面量/常量解析（`strConst`）：
   - MQ：`spi.Publisher.Publish` / `spi.Subscriber.Subscribe` 的 Topic 常量匹配 → 生成 `mq` 边；
-  - HTTP/gRPC/Connect：匹配 `kit/client` 构造器服务名、gRPC 生成客户端包导入关系、`proto` 服务全限定名 → 生成 `http`/`grpc`/`connect` 边；无法静态求值的动态目标标记 `Incomplete: "dynamic target"`（诚实降级，不猜测）。
+  - HTTP/gRPC/Connect：`kit/client.NewOutboundClient` 不接收服务名，匹配 URL 主机、Selector 的 Select/Snapshot 服务名、WithResolverTarget 的 Service、WithMethodPolicy/WithProcedurePolicy、gRPC 生成客户端包导入关系、`proto` 服务全限定名 → 生成 `http`/`grpc`/`connect` 边；无法静态求值的动态目标标记 `Incomplete: "dynamic target"`（诚实降级，不猜测）。
 
 ---
 

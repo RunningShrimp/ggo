@@ -4,24 +4,14 @@ import (
 	"context"
 	"errors"
 	"strings"
+
+	"github.com/RunningShrimp/ggo/core/contract"
 )
 
 type Suite []Option
 
 func WithSuite(s Suite) Option {
-	return func(h *Host) error { return apply(h, s) }
-}
-
-func apply[T any, O ~func(*T) error](dst *T, opts []O) error {
-	for _, opt := range opts {
-		if opt == nil {
-			return errors.New("host: nil option")
-		}
-		if err := opt(dst); err != nil {
-			return err
-		}
-	}
-	return nil
+	return func(h *Host) error { return contract.ApplyOptions(h, s, "host: nil option") }
 }
 
 // FuncComponent attaches optional lifecycle hooks to a named resource.
@@ -46,7 +36,7 @@ func WithHealth(fn func(context.Context) error) FuncComponentOption {
 func noop(context.Context) error { return nil }
 func NewFuncComponent(opts ...FuncComponentOption) (*FuncComponent, error) {
 	c := &FuncComponent{start: noop, stop: noop, health: noop}
-	if err := apply(c, opts); err != nil {
+	if err := contract.ApplyOptions(c, opts, "host: nil option"); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(c.name) == "" || c.start == nil || c.stop == nil || c.health == nil {
