@@ -70,6 +70,8 @@ func NewServer(opts ...Option) (*sdkmcp.Server, error) {
 	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ggo_delta", Description: "Bidirectional OpenAPI 3.1.0 diff under root."}, h.toolDelta)
 	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ggo_run_behavior_test", Description: "Run go test -race -count=1 <target>."}, h.toolTest)
 	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ggo_contract_snapshot", Description: "Read root-confined OpenAPI 3.1.0 snapshot."}, h.toolSnapshot)
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ggo_trace_inspect", Description: "Query redacted spans on a local development admin server."}, h.toolTrace)
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ggo_smoke_call", Description: "Call a loopback development service, check the response and retrieve correlated spans."}, h.toolSmoke)
 	return srv, nil
 }
 

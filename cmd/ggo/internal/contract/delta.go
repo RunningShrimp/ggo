@@ -92,6 +92,11 @@ func Diff(oldPath, newPath, root string) ([]DeltaFinding, error) {
 	return out, nil
 }
 
+type response struct {
+	Codes   []string `json:"x-error-codes"`
+	Content map[string]struct{ Schema json.RawMessage }
+}
+
 func compareOp(m, p string, o, n Operation, oldDoc, newDoc *Snapshot, add func(string, string, string, string)) {
 	os, op, ook := Security(o.Security)
 	ns, np, nok := Security(n.Security)
@@ -138,10 +143,7 @@ func compareOp(m, p string, o, n Operation, oldDoc, newDoc *Snapshot, add func(s
 			add(DeltaErrorCodeRemoved, m, p, "response "+code+" removed")
 			continue
 		}
-		var ob, nb struct {
-			Codes   []string `json:"x-error-codes"`
-			Content map[string]struct{ Schema json.RawMessage }
-		}
+		var ob, nb response
 		if json.Unmarshal(oRaw, &ob) != nil || json.Unmarshal(nRaw, &nb) != nil {
 			add(DeltaInputProblem, m, p, "invalid response "+code)
 			continue

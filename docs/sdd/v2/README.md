@@ -118,6 +118,7 @@ flowchart LR
 | `cmd/ggo` | `ggo delta --kind openapi\|proto\|asyncapi`, `ggo docs`, `ggo check --workspace`, `ggo map --workspace` | Stage 2 |
 | `cmd/ggo` | `ggo dev`, `ggo docs --otel-weaver` | Stage 3 |
 | `cmd/ggo/mcp` | `ggo_trace_inspect`, `ggo_smoke_call` | Stage 3 |
+| `cmd/ggo/internal/contract` | `(*Snapshot).CheckResponse(method, path string, status int, mediaType string, body []byte) error` | Stage 3，运行时调用复用快照的路径、响应与本地 Schema 引用解析 |
 
 ---
 
