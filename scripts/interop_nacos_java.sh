@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# REQ-ECO-011. Nacos, Spring Cloud Alibaba and the Go drill share a private loopback.
+# REQ-ECO-011 / REQ-V2-S1-014. Nacos, Spring Cloud Alibaba and Go share a private loopback.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fixture=examples/interop-nacos-java
@@ -31,7 +31,7 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
-echo "REQ-ECO-011 $(date -u +%FT%TZ) $(git rev-parse HEAD) linux/$arch"
+echo "REQ-ECO-011 REQ-V2-S1-014 $(date -u +%FT%TZ) $(git rev-parse HEAD) linux/$arch"
 cp -R "$fixture"/java-sidecar/{Containerfile,pom.xml,src} "$tmp/"
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -tags=interop_live -o "$tmp/live.test" "./$fixture"
 podman build --layers -t "$image" "$tmp"

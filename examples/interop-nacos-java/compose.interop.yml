@@ -1,0 +1,31 @@
+# From the repository root, using rootless Podman and its Compose provider:
+# podman compose -f examples/interop-nacos-java/compose.interop.yml up -d
+# go test -tags=interop_live -race -count=1 -v ./examples/interop-nacos-java/...
+# podman compose -f examples/interop-nacos-java/compose.interop.yml down -v
+services:
+  nacos:
+    image: docker.io/nacos/nacos-server:v2.4.3
+    environment:
+      MODE: standalone
+      JVM_XMS: 256m
+      JVM_XMX: 512m
+      JVM_XMN: 128m
+    ports:
+      - "127.0.0.1:8848:8848"
+      - "127.0.0.1:9848:9848"
+  java:
+    build:
+      context: ./java-sidecar
+      dockerfile: Containerfile
+      target: jvm
+    depends_on:
+      - nacos
+    # Spring's fail-fast registration can precede Nacos readiness.
+    restart: on-failure
+    environment:
+      GGO_COMPOSE: "1"
+      GGO_NACOS_ADDR: nacos:8848
+      SERVER_PORT: "28081"
+      SERVER_ADDRESS: "0.0.0.0"
+    ports:
+      - "127.0.0.1:28081:28081"

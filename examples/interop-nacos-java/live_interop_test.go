@@ -8,9 +8,18 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/RunningShrimp/ggo/kit/client"
+	"google.golang.org/grpc/codes"
 )
 
-// TestLiveNacosJavaInterop uses only the two real services inside the test pod.
+const (
+	liveLane    = "gray-a"
+	liveTenant  = "tenant-17"
+	liveBaggage = "ggo.swimlane=" + liveLane + ",ggo.tenant=" + liveTenant
+)
+
+// TestLiveNacosJavaInterop uses the two real services in the Pod or Compose fixture.
 func TestLiveNacosJavaInterop(t *testing.T) {
 	d := startLiveDrill(t)
 	var java, goAddr string
@@ -23,6 +32,8 @@ func TestLiveNacosJavaInterop(t *testing.T) {
 	t.Logf("Go discovered Java %s, Go primary %s, grpc.port %d", java, goAddr, grpcPort)
 	ctx, span := d.tp.TracerProvider().Tracer("interop").Start(t.Context(), "go-java-go")
 	defer span.End()
+	ctx = client.ContextWithBaggage(ctx, map[string]string{client.BaggageKeySwimlane: liveLane, client.BaggageKeyTenant: liveTenant})
+	d.checkLanes(t, ctx, goAddr, grpcPort)
 	wantTrace := span.SpanContext().TraceID().String()
 	waitLive(t, "Java discovers Go and relays the W3C trace", 30*time.Second, func() error {
 		var echo liveRelay
@@ -31,7 +42,21 @@ func TestLiveNacosJavaInterop(t *testing.T) {
 		}
 		return echo.check(wantTrace, goAddr, grpcPort, 100)
 	})
-	t.Logf("Go -> Spring Cloud Alibaba -> Go trace_id=%s", wantTrace)
+	t.Logf("Go -> Spring Cloud Alibaba -> Go trace_id=%s baggage=%s", wantTrace, liveBaggage)
+	d.checkLimits(t, goAddr, grpcPort, http.StatusOK, codes.OK)
+	d.publishRules(t, 0)
+	d.checkLimits(t, goAddr, grpcPort, http.StatusTooManyRequests, codes.ResourceExhausted)
+	d.publishRules(t, -1)
+	waitLive(t, "invalid Sentinel snapshot rejected", 20*time.Second, func() error {
+		if !d.ruleRejected.Load() {
+			return errors.New("no Sentinel rejection observed")
+		}
+		return nil
+	})
+	d.checkLimits(t, goAddr, grpcPort, http.StatusTooManyRequests, codes.ResourceExhausted)
+	d.publishRules(t, 1000)
+	d.checkLimits(t, goAddr, grpcPort, http.StatusOK, codes.OK)
+	t.Log("Sentinel via Nacos: allow -> HTTP 429 / gRPC RESOURCE_EXHAUSTED -> rejected -1 and retained block -> allow")
 	d.publish(t, 2, 200)
 	waitLive(t, "valid configuration", 20*time.Second, func() error { return d.checkConfig(t.Context(), goAddr, 2, 200) })
 	d.publish(t, 3, -1)
@@ -91,12 +116,16 @@ func TestLiveNacosJavaInterop(t *testing.T) {
 
 func TestLiveRelayContract(t *testing.T) {
 	valid := liveRelay{JavaTrace: "0123456789abcdef0123456789abcdef", GoTrace: "0123456789abcdef0123456789abcdef", Endpoint: "http://127.0.0.1:8080", GrpcPort: 9090, MaxItems: 100}
+	valid.JavaBaggage, valid.GoLane, valid.GoTenant = liveBaggage, liveLane, liveTenant
 	for _, tc := range []struct {
 		name   string
 		change func(*liveRelay)
 	}{
 		{"Java lost trace", func(r *liveRelay) { r.JavaTrace = "" }},
 		{"Go lost trace", func(r *liveRelay) { r.GoTrace = "" }},
+		{"Java lost baggage", func(r *liveRelay) { r.JavaBaggage = "" }},
+		{"Go crossed swimlanes", func(r *liveRelay) { r.GoLane = "base" }},
+		{"Go lost tenant", func(r *liveRelay) { r.GoTenant = "" }},
 		{"wrong endpoint", func(r *liveRelay) { r.Endpoint = "http://127.0.0.1:9090" }},
 		{"missing grpc.port", func(r *liveRelay) { r.GrpcPort = 0 }},
 		{"stale config", func(r *liveRelay) { r.MaxItems = -1 }},

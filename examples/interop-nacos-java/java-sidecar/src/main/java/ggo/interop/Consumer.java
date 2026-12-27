@@ -8,6 +8,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.Map;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.cloud.client.discovery.DiscoveryClient;
@@ -24,6 +25,7 @@ import org.springframework.web.server.ResponseStatusException;
 public class Consumer {
     private final DiscoveryClient discovery;
     private final ObjectMapper json;
+    private final boolean compose = "1".equals(System.getenv("GGO_COMPOSE"));
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
 
     public Consumer(DiscoveryClient discovery, ObjectMapper json) {
@@ -40,10 +42,20 @@ public class Consumer {
         return discovery.getInstances("order-svc").size();
     }
 
-    record Relay(String javaTrace, String goTrace, String endpoint, int grpcPort, int maxItems) {}
+    @GetMapping("/fixture")
+    public Map<String, String> fixture() {
+        if (!compose || discovery.getInstances("java-consumer").isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        return Map.of("fixture", "ggo-interop-compose");
+    }
+
+    record Relay(String javaTrace, String goTrace, String javaBaggage, String goLane,
+                 String goTenant, String endpoint, int grpcPort, int maxItems) {}
 
     @GetMapping("/relay")
-    public Relay relay(@RequestHeader("traceparent") String parent) throws IOException, InterruptedException {
+    public Relay relay(@RequestHeader("traceparent") String parent,
+                       @RequestHeader("baggage") String baggage) throws IOException, InterruptedException {
         var instances = discovery.getInstances("order-svc");
         if (instances.size() != 1) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "expected one Go instance");
@@ -54,17 +66,22 @@ public class Consumer {
         var endpoints = Arrays.asList(metadata.getOrDefault("ggo.endpoints", "").split(","));
         var base = service.getUri().toString();
         if (!"127.0.0.1".equals(service.getHost()) || !"http".equals(metadata.get("protocol"))
+                || !"gray-a".equals(metadata.get("swimlane"))
                 || !endpoints.contains(base) || !endpoints.contains("grpc://127.0.0.1:" + grpcPort)) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "invalid dual-protocol metadata");
         }
-        var request = HttpRequest.newBuilder(URI.create(base + "/probe")).timeout(Duration.ofSeconds(3))
-                .header("traceparent", parent).GET().build();
+        // In Compose the Go test runs on the host. Only translate loopback
+        // after verifying both registered endpoints and the intended lane.
+        var target = compose ? "http://host.containers.internal:" + service.getPort() : base;
+        var request = HttpRequest.newBuilder(URI.create(target + "/probe")).timeout(Duration.ofSeconds(3))
+                .header("traceparent", parent).header("baggage", baggage).GET().build();
         var response = http.send(request, HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() != 200) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Go probe failed");
         }
         var probe = json.readTree(response.body());
-        return new Relay(parent.split("-")[1], probe.path("trace").asText(), base, grpcPort,
+        return new Relay(parent.split("-")[1], probe.path("trace").asText(), baggage,
+                probe.path("lane").asText(), probe.path("tenant").asText(), base, grpcPort,
                 probe.path("maxItems").asInt());
     }
 }
