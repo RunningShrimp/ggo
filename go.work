@@ -15,6 +15,7 @@ use (
 	./contrib/obs/otel
 	./contrib/obs/prom
 	./contrib/openapi
+	./contrib/registry/etcd
 	./contrib/registry/nacos
 	./contrib/resilience/redis
 	./contrib/transport/connect
