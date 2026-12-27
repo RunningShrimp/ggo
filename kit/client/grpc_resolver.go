@@ -1,0 +1,73 @@
+package client
+
+import (
+	"cmp"
+	"context"
+	"errors"
+)
+
+type GRPCResolverTarget struct {
+	Scheme, Service, Protocol string
+	Filters                   []Filter
+}
+type GRPCResolverBuilder struct {
+	sel    *Selector
+	target GRPCResolverTarget
+}
+type ResolverOption func(*GRPCResolverBuilder) error
+
+func WithResolverTarget(t GRPCResolverTarget) ResolverOption {
+	return option(true, func(b *GRPCResolverBuilder) { b.target = t })
+}
+func WithResolverSelector(s *Selector) ResolverOption {
+	return option(s != nil, func(b *GRPCResolverBuilder) { b.sel = s })
+}
+func NewGRPCResolverBuilder(opts ...ResolverOption) (*GRPCResolverBuilder, error) {
+	b := new(GRPCResolverBuilder)
+	if e := configure(b, opts); e != nil {
+		return nil, e
+	}
+	if b.sel == nil {
+		return nil, errors.New("client: selector required")
+	}
+	t := &b.target
+	t.Scheme = cmp.Or(t.Scheme, "ggo")
+	t.Filters = append([]Filter{FilterProtocol(cmp.Or(t.Protocol, "grpc"))}, t.Filters...)
+	return b, nil
+}
+func (b *GRPCResolverBuilder) Scheme() string { return b.target.Scheme }
+func (b *GRPCResolverBuilder) resolve(ctx context.Context, key string) ([]Node, <-chan struct{}, error) {
+	return b.sel.resolve(ctx, cmp.Or(key, b.target.Service), b.target.Filters...)
+}
+func (b *GRPCResolverBuilder) Resolve(ctx context.Context, key string) ([]Node, error) {
+	ns, _, e := b.resolve(ctx, key)
+	return ns, e
+}
+func (b *GRPCResolverBuilder) Subscribe(ctx context.Context, key string, update func([]Node), fail func(error)) error {
+	if update == nil || fail == nil {
+		return errors.New("client: resolver callbacks required")
+	}
+	return b.sel.start(func() {
+		for {
+			ns, next, e := b.resolve(ctx, key)
+			if ctx.Err() != nil || b.sel.ctx.Err() != nil {
+				return
+			}
+			if e != nil {
+				fail(e)
+				if next == nil {
+					return
+				}
+			} else {
+				update(ns)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-b.sel.ctx.Done():
+				return
+			case <-next:
+			}
+		}
+	})
+}

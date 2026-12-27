@@ -16,33 +16,38 @@ import (
 
 type TxManagerOption func(*sqlTxManager) error
 
-func WithDB(db *sql.DB) TxManagerOption {
-	return func(m *sqlTxManager) error {
-		if db == nil {
-			return errors.New("data: nil db")
+func configure[T any, O ~func(*T) error](target *T, opts []O, nilMessage string) error {
+	for _, opt := range opts {
+		if opt == nil {
+			return errors.New(nilMessage)
 		}
-		m.db = db
+		if err := opt(target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func option[T any](ok bool, msg string, fn func(*T)) func(*T) error {
+	return func(c *T) error {
+		if !ok {
+			return errors.New(msg)
+		}
+		fn(c)
 		return nil
 	}
 }
+
+func WithDB(db *sql.DB) TxManagerOption {
+	return option(db != nil, "data: nil db", func(m *sqlTxManager) { m.db = db })
+}
 func WithCommitTimeout(d time.Duration) TxManagerOption {
-	return func(m *sqlTxManager) error {
-		if d <= 0 {
-			return errors.New("data: timeout <= 0")
-		}
-		m.timeout = d
-		return nil
-	}
+	return option(d > 0, "data: timeout <= 0", func(m *sqlTxManager) { m.timeout = d })
 }
 func NewTxManager(opts ...TxManagerOption) (spi.TxManager, error) {
 	m := &sqlTxManager{timeout: 5 * time.Second}
-	for _, o := range opts {
-		if o == nil {
-			return nil, errors.New("data: nil option")
-		}
-		if err := o(m); err != nil {
-			return nil, err
-		}
+	if err := configure(m, opts, "data: nil option"); err != nil {
+		return nil, err
 	}
 	if m.db == nil {
 		return nil, errors.New("data: DB required")
@@ -60,13 +65,8 @@ var _ spi.TxManager = (*sqlTxManager)(nil)
 
 func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(context.Context) error, opts ...spi.TxOption) error {
 	var o spi.TxOptions
-	for _, opt := range opts {
-		if opt == nil {
-			return errors.New("data: nil TxOption")
-		}
-		if err := opt(&o); err != nil {
-			return err
-		}
+	if err := configure(&o, opts, "data: nil TxOption"); err != nil {
+		return err
 	}
 	if cur := sqltx.Current(ctx); cur != nil {
 		if sqltx.Executor(ctx, m.db) != cur {
@@ -132,38 +132,29 @@ type dbCfg struct {
 	maxLifetime, maxIdleTime, ping time.Duration
 }
 
-func dopt(ok bool, msg string, fn func(*dbCfg)) DBOption {
-	return func(c *dbCfg) error {
-		if !ok {
-			return errors.New(msg)
-		}
-		fn(c)
-		return nil
-	}
-}
 func WithDBName(v string) DBOption {
-	return dopt(v != "", "data: empty name", func(c *dbCfg) { c.name = v })
+	return option(v != "", "data: empty name", func(c *dbCfg) { c.name = v })
 }
 func WithDriver(v string) DBOption {
-	return dopt(v != "", "data: empty driver", func(c *dbCfg) { c.driver = v })
+	return option(v != "", "data: empty driver", func(c *dbCfg) { c.driver = v })
 }
 func WithDSN(v string) DBOption {
-	return dopt(v != "", "data: empty dsn", func(c *dbCfg) { c.dsn = v })
+	return option(v != "", "data: empty dsn", func(c *dbCfg) { c.dsn = v })
 }
 func WithMaxOpenConns(n int) DBOption {
-	return dopt(n > 0, "data: maxOpen <= 0", func(c *dbCfg) { c.maxOpen = n })
+	return option(n > 0, "data: maxOpen <= 0", func(c *dbCfg) { c.maxOpen = n })
 }
 func WithMaxIdleConns(n int) DBOption {
-	return dopt(n > 0, "data: maxIdle <= 0", func(c *dbCfg) { c.maxIdle = n })
+	return option(n > 0, "data: maxIdle <= 0", func(c *dbCfg) { c.maxIdle = n })
 }
 func WithConnMaxLifetime(d time.Duration) DBOption {
-	return dopt(d > 0, "data: lifetime <= 0", func(c *dbCfg) { c.maxLifetime = d })
+	return option(d > 0, "data: lifetime <= 0", func(c *dbCfg) { c.maxLifetime = d })
 }
 func WithConnMaxIdleTime(d time.Duration) DBOption {
-	return dopt(d > 0, "data: idleTime <= 0", func(c *dbCfg) { c.maxIdleTime = d })
+	return option(d > 0, "data: idleTime <= 0", func(c *dbCfg) { c.maxIdleTime = d })
 }
 func WithPingTimeout(d time.Duration) DBOption {
-	return dopt(d > 0, "data: pingTimeout <= 0", func(c *dbCfg) { c.ping = d })
+	return option(d > 0, "data: pingTimeout <= 0", func(c *dbCfg) { c.ping = d })
 }
 
 type DB struct {
@@ -181,13 +172,8 @@ var (
 
 func NewDB(ctx context.Context, opts ...DBOption) (*DB, error) {
 	c := dbCfg{name: "db", ping: 2 * time.Second}
-	for _, o := range opts {
-		if o == nil {
-			return nil, errors.New("data: nil option")
-		}
-		if err := o(&c); err != nil {
-			return nil, err
-		}
+	if err := configure(&c, opts, "data: nil option"); err != nil {
+		return nil, err
 	}
 	if ctx == nil || c.driver == "" || c.dsn == "" || c.maxOpen <= 0 || c.maxIdle <= 0 || c.maxIdle > c.maxOpen || c.maxLifetime <= 0 || c.maxIdleTime <= 0 {
 		return nil, errors.New("data: invalid DB config")

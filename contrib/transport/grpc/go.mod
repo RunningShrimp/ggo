@@ -11,6 +11,7 @@ require (
 )
 
 require (
+	github.com/RunningShrimp/ggo/kit v1.0.0
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect

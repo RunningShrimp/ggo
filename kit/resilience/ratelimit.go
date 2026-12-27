@@ -5,12 +5,12 @@ import (
 	"container/list"
 	"context"
 	"errors"
-	"fmt"
 	"hash/fnv"
 	"log/slog"
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,11 +25,8 @@ type spec struct {
 	burst int
 }
 
-func (s spec) valid(lbl string) error {
-	if s.burst < 1 || math.IsNaN(s.rate) || math.IsInf(s.rate, 0) || s.rate <= 0 {
-		return fmt.Errorf("resilience: invalid %s limit", lbl)
-	}
-	return nil
+func validLimit(rate float64, burst int) bool {
+	return burst > 0 && rate > 0 && !math.IsInf(rate, 0)
 }
 
 type bucket struct {
@@ -58,36 +55,16 @@ type limiterCfg struct {
 }
 
 func WithGlobal(rate float64, burst int) LimiterOption {
-	return func(c *limiterCfg) error {
-		s := spec{rate, burst}
-		c.global = &s
-		return s.valid("global")
-	}
+	return option(validLimit(rate, burst), "resilience: invalid global limit", func(c *limiterCfg) { c.global = &spec{rate, burst} })
 }
 func WithKeyLimit(rate float64, burst int) LimiterOption {
-	return func(c *limiterCfg) error {
-		s := spec{rate, burst}
-		c.key = &s
-		return s.valid("key")
-	}
+	return option(validLimit(rate, burst), "resilience: invalid key limit", func(c *limiterCfg) { c.key = &spec{rate, burst} })
 }
 func WithMaxKeys(n int) LimiterOption {
-	return func(c *limiterCfg) error {
-		if n < 1 {
-			return errors.New("resilience: maxKeys < 1")
-		}
-		c.maxKeys = n
-		return nil
-	}
+	return option(n >= 1, "resilience: maxKeys < 1", func(c *limiterCfg) { c.maxKeys = n })
 }
 func WithShards(n int) LimiterOption {
-	return func(c *limiterCfg) error {
-		if n < 1 {
-			return errors.New("resilience: shards < 1")
-		}
-		c.shards = n
-		return nil
-	}
+	return option(n >= 1, "resilience: shards < 1", func(c *limiterCfg) { c.shards = n })
 }
 
 type shard struct {
@@ -98,36 +75,24 @@ type shard struct {
 	keys    map[string]*list.Element
 }
 
-func (s *shard) lookup(key string, now time.Time) (*list.Element, bool) {
-	if el, ok := s.keys[key]; ok {
-		b := el.Value.(*bucket)
-		b.refill(now)
-		s.lru.MoveToFront(el)
-		return el, true
-	}
-	return nil, false
-}
-
 func (s *shard) evictOrAlloc(key string, now time.Time) (*bucket, time.Duration) {
 	if len(s.keys) >= s.maxKeys {
-		var victim *list.Element
 		var minWait time.Duration
 		for el := s.lru.Back(); el != nil; el = el.Prev() {
 			tb := el.Value.(*bucket)
 			tb.refill(now)
 			if tb.tokens >= 1 {
-				victim = el
+				s.lru.Remove(el)
+				delete(s.keys, tb.key)
 				break
 			}
 			if w := tb.wait(); minWait == 0 || w < minWait {
 				minWait = w
 			}
 		}
-		if victim == nil {
+		if len(s.keys) >= s.maxKeys {
 			return nil, minWait
 		}
-		s.lru.Remove(victim)
-		delete(s.keys, victim.Value.(*bucket).key)
 	}
 	b := &bucket{key: key, tokens: float64(s.spec.burst), rate: s.spec.rate, burst: float64(s.spec.burst), last: now}
 	s.keys[key] = s.lru.PushFront(b)
@@ -142,13 +107,8 @@ type localLimiter struct {
 
 func NewLocalLimiter(opts ...LimiterOption) (spi.Limiter, error) {
 	c := limiterCfg{maxKeys: 100_000, shards: 16}
-	for _, o := range opts {
-		if o == nil {
-			return nil, errors.New("resilience: nil option")
-		}
-		if err := o(&c); err != nil {
-			return nil, err
-		}
+	if err := configure(&c, opts, "resilience: nil option"); err != nil {
+		return nil, err
 	}
 	if c.global == nil && c.key == nil {
 		return nil, errors.New("resilience: limiter requires global or key limit")
@@ -175,15 +135,17 @@ func (l *localLimiter) shardFor(key string) *shard {
 
 // Allow enforces strict lock order (shard.mu -> gmu) with zero speculative burn.
 func (l *localLimiter) Allow(_ context.Context, key string) (bool, time.Duration, error) {
-	now, useKey := time.Now(), len(l.shards) > 0 && key != ""
+	now := time.Now()
 	var s *shard
 	var kb *bucket
-	if useKey {
+	if len(l.shards) > 0 && key != "" {
 		s = l.shardFor(key)
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if el, ok := s.lookup(key, now); ok {
+		if el := s.keys[key]; el != nil {
+			s.lru.MoveToFront(el)
 			kb = el.Value.(*bucket)
+			kb.refill(now)
 			if kb.tokens < 1 {
 				return false, kb.wait(), nil
 			}
@@ -197,7 +159,7 @@ func (l *localLimiter) Allow(_ context.Context, key string) (bool, time.Duration
 			return false, l.global.wait(), nil
 		}
 	}
-	if useKey && kb == nil {
+	if s != nil && kb == nil {
 		var w time.Duration
 		if kb, w = s.evictOrAlloc(key, now); kb == nil {
 			return false, w, nil
@@ -224,12 +186,9 @@ func ClientIP(r *http.Request, trusted []*net.IPNet) string {
 	if !inCIDRs(peer, trusted) {
 		return peer.String()
 	}
-	vals := r.Header.Values("X-Forwarded-For")
-	for vi := len(vals) - 1; vi >= 0; vi-- {
-		parts := strings.Split(vals[vi], ",")
-		for i := len(parts) - 1; i >= 0; i-- {
-			s := strings.TrimSpace(parts[i])
-			ip := net.ParseIP(s)
+	for _, value := range slices.Backward(r.Header.Values("X-Forwarded-For")) {
+		for _, part := range slices.Backward(strings.Split(value, ",")) {
+			ip := net.ParseIP(strings.TrimSpace(part))
 			if ip == nil {
 				return peer.String() // Fail closed on malformed hop.
 			}
@@ -242,25 +201,14 @@ func ClientIP(r *http.Request, trusted []*net.IPNet) string {
 }
 
 func inCIDRs(ip net.IP, nets []*net.IPNet) bool {
-	for _, n := range nets {
-		if n != nil && n.Contains(ip) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(nets, func(n *net.IPNet) bool { return n != nil && n.Contains(ip) })
 }
 
 type rateLimitConfig struct{ codec spi.ErrorCodec }
 type RateLimitOption func(*rateLimitConfig) error
 
 func WithErrorCodec(codec spi.ErrorCodec) RateLimitOption {
-	return func(c *rateLimitConfig) error {
-		if contract.IsNil(codec) {
-			return errors.New("resilience: nil error codec")
-		}
-		c.codec = codec
-		return nil
-	}
+	return option(!contract.IsNil(codec), "resilience: nil error codec", func(c *rateLimitConfig) { c.codec = codec })
 }
 
 func writeFailure(w http.ResponseWriter, r *http.Request, codec spi.ErrorCodec, kind contract.ErrorKind, retry time.Duration, msg string) {
@@ -280,13 +228,8 @@ func RateLimit(lim spi.Limiter, keyFn func(*http.Request) (string, bool)) (func(
 }
 func RateLimitWithOptions(lim spi.Limiter, keyFn func(*http.Request) (string, bool), opts ...RateLimitOption) (func(http.Handler) http.Handler, error) {
 	c := rateLimitConfig{codec: spi.NewJSONErrorCodec()}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, errors.New("resilience: nil rate limit option")
-		}
-		if err := opt(&c); err != nil {
-			return nil, err
-		}
+	if err := configure(&c, opts, "resilience: nil rate limit option"); err != nil {
+		return nil, err
 	}
 	if contract.IsNil(lim) {
 		return nil, errors.New("resilience: nil limiter")
@@ -319,9 +262,6 @@ func MaxInFlight(limit int, retryAfter time.Duration) (func(http.Handler) http.H
 func MaxInFlightWithCodec(limit int, retryAfter time.Duration, codec spi.ErrorCodec) (func(http.Handler) http.Handler, error) {
 	if limit < 1 || retryAfter < 0 || contract.IsNil(codec) {
 		return nil, errors.New("resilience: invalid MaxInFlight")
-	}
-	if retryAfter == 0 {
-		retryAfter = time.Second
 	}
 	sem := make(chan struct{}, limit)
 	return func(next http.Handler) http.Handler {

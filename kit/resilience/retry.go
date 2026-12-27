@@ -18,43 +18,29 @@ type retryCfg struct {
 	onRetry             func(int, error, time.Duration)
 }
 
-func ropt(ok bool, msg string, fn func(*retryCfg)) RetryOption {
-	return func(c *retryCfg) error {
-		if !ok {
-			return errors.New(msg)
-		}
-		fn(c)
-		return nil
-	}
-}
 func WithMaxAttempts(n int) RetryOption {
-	return ropt(n >= 1, "resilience: maxAttempts < 1", func(c *retryCfg) { c.maxAttempts = n })
+	return option(n >= 1, "resilience: maxAttempts < 1", func(c *retryCfg) { c.maxAttempts = n })
 }
 func WithBaseDelay(d time.Duration) RetryOption {
-	return ropt(d >= 0, "resilience: baseDelay < 0", func(c *retryCfg) { c.baseDelay = d })
+	return option(d >= 0, "resilience: baseDelay < 0", func(c *retryCfg) { c.baseDelay = d })
 }
 func WithMaxDelay(d time.Duration) RetryOption {
-	return ropt(d >= 0, "resilience: maxDelay < 0", func(c *retryCfg) { c.maxDelay = d })
+	return option(d >= 0, "resilience: maxDelay < 0", func(c *retryCfg) { c.maxDelay = d })
 }
 func WithIdempotent(v bool) RetryOption {
-	return ropt(true, "", func(c *retryCfg) { c.idempotent = v })
+	return option(true, "", func(c *retryCfg) { c.idempotent = v })
 }
 func WithIsRetryable(fn func(error) bool) RetryOption {
-	return ropt(true, "", func(c *retryCfg) { c.isRetryable = fn })
+	return option(true, "", func(c *retryCfg) { c.isRetryable = fn })
 }
 func WithOnRetry(fn func(int, error, time.Duration)) RetryOption {
-	return ropt(true, "", func(c *retryCfg) { c.onRetry = fn })
+	return option(true, "", func(c *retryCfg) { c.onRetry = fn })
 }
 
 func parseRetry(opts []RetryOption) (retryCfg, error) {
 	c := retryCfg{maxAttempts: 1, baseDelay: 50 * time.Millisecond, maxDelay: 2 * time.Second}
-	for _, o := range opts {
-		if o == nil {
-			return c, errors.New("resilience: nil option")
-		}
-		if err := o(&c); err != nil {
-			return c, err
-		}
+	if err := configure(&c, opts, "resilience: nil option"); err != nil {
+		return c, err
 	}
 	if !c.idempotent {
 		return c, errors.New("resilience: retry requires Idempotent=true")
@@ -109,27 +95,15 @@ func WithOutboundBreaker(b *CircuitBreaker) OutboundOption {
 	return func(rt *outboundRT) error { rt.breaker = b; return nil }
 }
 func WithAttemptTimeout(d time.Duration) OutboundOption {
-	return func(rt *outboundRT) error {
-		if d <= 0 {
-			return errors.New("resilience: attemptTimeout <= 0")
-		}
-		rt.attemptTimeout = d
-		return nil
-	}
+	return option(d > 0, "resilience: attemptTimeout <= 0", func(rt *outboundRT) { rt.attemptTimeout = d })
 }
 func WithMinRemainingBudget(d time.Duration) OutboundOption {
-	return func(rt *outboundRT) error {
-		if d < 0 {
-			return errors.New("resilience: minRemainingBudget < 0")
-		}
-		rt.minBudget = d
-		return nil
-	}
+	return option(d >= 0, "resilience: minRemainingBudget < 0", func(rt *outboundRT) { rt.minBudget = d })
 }
 func WithOutboundRetry(opts ...RetryOption) OutboundOption {
 	return func(rt *outboundRT) error {
 		c, err := parseRetry(opts)
-		rt.retryOpts, rt.isRetryable, rt.maxAttempts, rt.hasRetry = opts, c.isRetryable, c.maxAttempts, c.maxAttempts > 1
+		rt.retryOpts, rt.isRetryable, rt.maxAttempts = opts, c.isRetryable, c.maxAttempts
 		return err
 	}
 }
@@ -141,7 +115,6 @@ type outboundRT struct {
 	retryOpts                 []RetryOption
 	isRetryable               func(error) bool
 	maxAttempts               int
-	hasRetry                  bool
 }
 
 func OutboundRoundTripper(base http.RoundTripper, opts ...OutboundOption) (http.RoundTripper, error) {
@@ -149,13 +122,8 @@ func OutboundRoundTripper(base http.RoundTripper, opts ...OutboundOption) (http.
 		base = http.DefaultTransport
 	}
 	rt := &outboundRT{base: base}
-	for _, o := range opts {
-		if o == nil {
-			return nil, errors.New("resilience: nil option")
-		}
-		if err := o(rt); err != nil {
-			return nil, err
-		}
+	if err := configure(rt, opts, "resilience: nil option"); err != nil {
+		return nil, err
 	}
 	return rt, nil
 }
@@ -168,7 +136,7 @@ func (rt *outboundRT) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, context.DeadlineExceeded
 		}
 	}
-	canRetry := rt.hasRetry && (req.Method == "GET" || req.Method == "HEAD" || req.Method == "OPTIONS" || req.Method == "PUT" || req.Method == "DELETE") && (req.Body == nil || req.GetBody != nil)
+	canRetry := rt.maxAttempts > 1 && (req.Method == "GET" || req.Method == "HEAD" || req.Method == "OPTIONS" || req.Method == "PUT" || req.Method == "DELETE") && (req.Body == nil || req.GetBody != nil)
 	var resp *http.Response
 	exec := func(ctx context.Context, attempt int) error {
 		aCtx := ctx

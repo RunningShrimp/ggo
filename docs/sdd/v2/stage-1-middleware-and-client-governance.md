@@ -308,6 +308,11 @@ func WithLogger(l *slog.Logger) Option
 type Broker struct{ /* unexported fields */ }
 
 func New(opts ...Option) (*Broker, error)
+func (b *Broker) Name() string
+func (b *Broker) Role() host.TransportRole
+func (b *Broker) Bind(ctx context.Context) (host.EndpointAddr, error)
+func (b *Broker) Serve(ctx context.Context) error
+func (b *Broker) Drain(ctx context.Context) error
 func (b *Broker) Client() *kgo.Client // 原生逃生舱
 func (b *Broker) Publish(ctx context.Context, msg spi.Message) error
 func (b *Broker) Subscribe(ctx context.Context, topic string, fn func(context.Context, spi.Message) error) error
@@ -627,6 +632,8 @@ type Propagator interface {
 	Extract(ctx context.Context, carrier map[string]string) context.Context
 }
 
+type W3CTraceBaggagePropagator struct{}
+
 // 预定义 baggage 键名（跨 HTTP/gRPC/Connect/MQ 一致）。
 const (
 	BaggageKeySwimlane = "ggo.swimlane"
@@ -664,6 +671,7 @@ type GRPCResolverTarget struct {
 // 供 contrib/transport/grpc 适配为 google.golang.org/grpc/resolver.Builder。
 type GRPCResolverBuilder struct{ /* unexported fields */ }
 
+func WithResolverTarget(target GRPCResolverTarget) ResolverOption
 func WithResolverSelector(sel *Selector) ResolverOption
 func NewGRPCResolverBuilder(opts ...ResolverOption) (*GRPCResolverBuilder, error)
 func (b *GRPCResolverBuilder) Scheme() string
@@ -699,6 +707,8 @@ func WithLimiter(l spi.Limiter) Option
 func WithTraceExtractor(fn spi.TraceExtractor) Option
 func WithMiddleware(mws ...spi.Middleware) Option
 func WithAdminTransport(t host.Transport) Option
+func WithReadinessGate() Option
+func WithHTTP(register func(*httpx.Server), opts ...httpx.Option) Option
 func WithDrainDelay(d time.Duration) Option
 func WithShutdownTimeout(d time.Duration) Option
 func WithComponents(cs ...host.Component) Option
@@ -708,11 +718,30 @@ func WithTransports(ts ...host.Transport) Option
 func EnterpriseSuite(opts ...Option) (host.Suite, error)
 ```
 
+`WithHTTP` 在注册路由前装配鉴权及中间件，保证注册时捕获的 Invoker 有效。`WithReadinessGate` 对接实际的 `Host.Ready`。可选模块采用以下 API。
+
+```go
+// contrib/defaults
+package defaults
+
+type Option func(*config) error
+func WithServiceName(name string) Option
+func WithOIDC(opts ...oidc.Option) Option
+func WithHTTP(register func(*httpx.Server), opts ...httpx.Option) Option
+func WithAdminAddr(addr string) Option
+func WithLimiter(opts ...resilience.LimiterOption) Option
+func WithTracing(opts ...otelobs.Option) Option
+func NewEnterpriseHostSuite(opts ...Option) (host.Suite, error)
+```
+
 #### 3.4.2 `kit/config`：`LoadLayered[T]` 与 `(*Dynamic[T]).OnChange`
 
 基于现有 [kit/config/config.go](../../../kit/config/config.go) 增量扩展，保持 `Load[T]`、`Watch[T]`、`Redact[T]` 完全向后兼容：
 
 ```go
+func WithRoot(dir string) Option
+func WithSources(srcs ...spi.ConfigSource) Option
+
 // LoadLayered 按严格低→高优先级合并配置：
 // 1. struct tag `default`
 // 2. base 配置文件 (WithFile)
