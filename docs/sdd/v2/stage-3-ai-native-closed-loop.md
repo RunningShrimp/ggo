@@ -170,7 +170,7 @@ flowchart LR
    - `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:<otlp_http_port>`（及 gRPC 选项说明）
    - `OTEL_SERVICE_NAME=<service.name>`
    - `GGO_DEV_TRACE_INSPECT=1`
-   - `GGO_DEV_ADMIN_ADDR=127.0.0.1:<admin_port>`
+   - `GGO_DEV_ADMIN_ADDR=127.0.0.1:<admin_port>` 与 `GGO_DEV_HTTP_ADDR=127.0.0.1:<http_port>`
    - 依赖 DSN 与地址：`DATABASE_URL` / `REDIS_ADDR` / `NATS_URL` / `NACOS_ADDR`（与 `deps` 映射；密码仅从 `.env` 或临时随机值生成，不硬编码生产凭证且在日志输出中脱敏）。
 
 #### 3.1.2 `ggo.dev.yaml` 声明式 Schema
@@ -275,6 +275,15 @@ func WithPodmanBin(bin string) Option
 func WithShutdownTimeout(d time.Duration) Option
 func WithOutput(stdout, stderr io.Writer) Option
 
+type PortConflict struct {
+    Port int
+    Network, Reason string
+}
+type StatusReport struct {
+    Project string `json:"project"`
+    Containers map[string]string `json:"containers"`
+    Services map[string]int `json:"services"`
+}
 type Runner struct{ /* unexported */ }
 
 // NewRunner 符合 GGO008：校验配置、project/service 名正则、loopback 绑定约束与 podman 可用性。
@@ -402,7 +411,7 @@ type traceInspectOut struct {
 5. **契约校验与 Trace 关联**：
    - 每次请求自动生成合法 16B `traceID` 与 8B `spanID`，注入 W3C `traceparent: 00-<traceID>-<spanID>-01`；
    - 若提供 `snapshot`（经 `contract.Load` + `os.Root` 限域），通过 `cmd/ggo/internal/contract` 的 `(*Snapshot).CheckResponse(method, path string, status int, mediaType string, body []byte) error` 复用现有本地 Schema 解析器，核验响应 HTTP 状态码及顶层 JSON 结构字段是否与 OpenAPI 3.1.0 契约一致；
-   - 紧接向 `admin_url/debug/traces?trace_id=<traceID>` 拉取关联 Span（支持短暂重试最多 3 次 × 50ms 以等待异步 `BatchSpanProcessor`/缓冲落盘），经 `trimSlice` 控制在 `MaxChars` 内一次性返回。
+   - 紧接向 `admin_url/debug/traces?trace_id=<traceID>` 拉取关联 Span（支持短暂重试最多 3 次 × 50ms 以等待异步 `BatchSpanProcessor`/缓冲落盘），经 `trimSlice` 控制在 `MaxChars` 内一次性返回。多进程示例可在启动 `ggo mcp` 时显式设置 `GGO_DEV_TRACE_PEERS`，以逗号分隔最多 7 个附加管理端 URL。调用前一并校验 loopback，按同一 trace_id 查询，共享总超时，不转发业务请求头。
 
 ```go
 type smokeCallIn struct {
@@ -487,10 +496,18 @@ func (s *Server) EndpointInvoker(method, pattern string) (spi.Invoker, bool)
 
 #### 3.3.2 `contrib/mcp` 运行时 MCP Server 与 A2A Agent Card
 
+包名采用 `runtimemcp` 以符合 lint 的 ST1003 包名约束，导入路径保持不变。
+
 `contrib/mcp` 为独立 Go 模块（依赖 `core` 与 `github.com/modelcontextprotocol/go-sdk`），支持挂载至 `(*httpx.Server).Mount`（Streamable HTTP/SSE）或经 `RunStdio` 运行：
 
 ```go
-package runtime_mcp // import path: github.com/RunningShrimp/ggo/contrib/mcp
+package runtimemcp // import path: github.com/RunningShrimp/ggo/contrib/mcp
+
+type AgentCardSpec struct { URL, Description string }
+// 由已经通过授权的业务处理器持有，异步任务不得绕开 EndpointInvoker。
+type TaskBridge interface {
+    Submit(ctx context.Context, tool string, input json.RawMessage) (string, error)
+}
 
 type Option func(*config) error
 
@@ -551,6 +568,7 @@ type Usage struct {
 	Duration     time.Duration
 	Retries429   int
 	FinishReason string
+    Prompt, Completion string `json:"-"` // 仅显式提供且启用 WithCapturePrompts 时可限长写入 Span，禁止进入指标与错误
 }
 
 type Option func(*config) error

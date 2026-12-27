@@ -102,8 +102,8 @@ flowchart LR
 | `contrib/defaults` | Stage 1 | `NewEnterpriseHostSuite(opts ...Option)`（方案 A，`Option`, `WithServiceName`, `WithOIDC`, `WithHTTP`, `WithAdminAddr`, `WithLimiter`, `WithTracing`） |
 | `contrib/resilience/redis` | Stage 2 | `NewLocker`, `LockerOption`, `LeaseHandle`, `ErrLockNotAcquired`, `ErrLeaseLost` 和 Stage 2 §3.3.1 的锁选项 |
 | `contrib/flags/openfeature` | Stage 2 | `openfeatureflags.New`, `Option`, `Evaluator`, `WithDomain`, `WithProvider`, `WithEvalTimeout`, `WithLogger` |
-| `contrib/mcp` | Stage 3 | 基于 `EndpointMeta` 与 `spi.Invoker` 的运行时 MCP Server |
-| `contrib/ai` | Stage 3 | 可选 LLM 客户端观测（OTel GenAI 语义 + SSE 取消级联） |
+| `contrib/mcp` | Stage 3 | `runtimemcp` 包的 `Option`, `WithServer`, `WithName`, `WithVersion`, `WithMiddlewares`, `WithAuthExtractor`, `WithAgentCard`, `WithMaxInputBytes`, `WithCallTimeout`, `AgentCardSpec`, `TaskBridge`, `Server`, `NewServer`, `Handler`, `AgentCardHandler`, `RunStdio`（§3.3.2） |
+| `contrib/ai` | Stage 3 | `aiobs` 包的 `CostEstimator`, `Usage`（含可选 `Prompt`、`Completion`，JSON 忽略）, `Option`, `WithMeterProvider`, `WithTracerProvider`, `WithCostEstimator`, `WithCapturePrompts`, `WithMaxRetries`, `Instrumentor`, `NewInstrumentor`, `RecordUsage`, `StreamToSSE`（§3.3.4） |
 
 ### 2.4 `analyzer/` 与 `cmd/ggo/` 工具链
 
@@ -116,7 +116,8 @@ flowchart LR
 | `analyzer` | `WorkspaceModule`, `DiscoverWorkspace`, `Violation.Module`, `Options.Workspace bool` | Stage 2 |
 | `cmd/ggo/internal/contract` | `ServiceNode`, `TopologyEdge`, `MapReport.Services`, `MapReport.Edges`, `MapReport.Impact`, `Operation.Parameters[].Schema json.RawMessage` 和 Stage 2 §3.6.1 定义的六个 Delta 类型常量 | Stage 2 |
 | `cmd/ggo` | `ggo delta --kind openapi\|proto\|asyncapi`, `ggo docs`, `ggo check --workspace`, `ggo map --workspace` | Stage 2 |
-| `cmd/ggo` | `ggo dev`, `ggo docs --otel-weaver` | Stage 3 |
+| `cmd/ggo` | `ggo dev`, `ggo dev status --format=json`, `ggo dev down`, `ggo docs --otel-weaver`, `--weaver-check` | Stage 3 |
+| `cmd/ggo/internal/dev` | `Config`, `DashboardSpec`, `DepSpec`, `ServiceSpec`, `Option`, `WithConfigPath`, `WithPodmanBin`, `WithShutdownTimeout`, `WithOutput`, `Runner`, `NewRunner`, `CheckPorts`, `Run`, `Down`, `Status`, `PortConflict{Port, Network, Reason}`, `StatusReport{Project, Containers, Services}` | Stage 3 §3.1.3 |
 | `cmd/ggo/mcp` | `ggo_trace_inspect`, `ggo_smoke_call` | Stage 3 |
 | `cmd/ggo/internal/contract` | `(*Snapshot).CheckResponse(method, path string, status int, mediaType string, body []byte) error` | Stage 3，运行时调用复用快照的路径、响应与本地 Schema 引用解析 |
 
