@@ -7,7 +7,7 @@
       "raw_first_fail_cmd": "cd examples && go test -race -count=1 ./order -run ^TestEvalT01Stats$",
       "reference_pass": true,
       "reference_first_fail_cmd": "",
-      "raw_fail_summary": "--- FAIL: TestEvalT01Stats (0.00s)\n    time=2026-12-27T07:24:32.068+08:00 level=INFO msg=request request_id=c531c6133e3bcb7ab611fc029142f442 trace_id=\"\" method=POST path=/v1/orders route=/v1/orders principal=alice status=201 bytes=87 duration_ms=0\n    time=2026-12-27T07:24:32.069+08:00 level=INFO msg=request request_id=d692be89937695ac804d346fbe107e0b trace_id=\"\" method=GET path=/v1/stats route=\"\""
+      "raw_fail_summary": "--- FAIL: TestEvalT01Stats (0.00s)\n    time=2026-12-27T12:26:59.255+08:00 level=INFO msg=request request_id=64823beb4883fa854eaecd94c4ed521e trace_id=\"\" method=POST path=/v1/orders route=/v1/orders principal=alice status=201 bytes=87 duration_ms=0\n    time=2026-12-27T12:26:59.255+08:00 level=INFO msg=request request_id=4e87f6c02c82ac613dcc162777b1da7e trace_id=\"\" method=GET path=/v1/stats route=\"\""
     },
     {
       "id": "T02",
@@ -16,7 +16,7 @@
       "raw_first_fail_cmd": "cd examples && go test -race -count=1 ./order -run ^TestEvalT02Pagination$",
       "reference_pass": true,
       "reference_first_fail_cmd": "",
-      "raw_fail_summary": "--- FAIL: TestEvalT02Pagination (0.00s)\n    time=2026-12-27T07:24:40.274+08:00 level=INFO msg=request request_id=d1f93d5798db49c745046c7c992e0634 trace_id=\"\" method=POST path=/v1/orders route=/v1/orders principal=alice status=201 bytes=87 duration_ms=0\n    time=2026-12-27T07:24:40.274+08:00 level=INFO msg=request request_id=57ecb09695042620f32952bf7ce0ada3 trace_id=\"\" method=GET path=/v1/orders ro"
+      "raw_fail_summary": "--- FAIL: TestEvalT02Pagination (0.01s)\n    time=2026-12-27T12:27:10.579+08:00 level=INFO msg=request request_id=00701b98dabb55f834b6a9d20ac39608 trace_id=\"\" method=POST path=/v1/orders route=/v1/orders principal=alice status=201 bytes=87 duration_ms=0\n    time=2026-12-27T12:27:10.584+08:00 level=INFO msg=request request_id=83e1490418c9a58b44adf367ac68ec6b trace_id=\"\" method=GET path=/v1/orders ro"
     },
     {
       "id": "T03",
@@ -34,7 +34,7 @@
       "raw_first_fail_cmd": "cd examples && go test -race -count=1 ./order -run ^TestEvalT04Ownership$",
       "reference_pass": true,
       "reference_first_fail_cmd": "",
-      "raw_fail_summary": "--- FAIL: TestEvalT04Ownership (0.00s)\n    time=2026-12-27T07:24:53.954+08:00 level=INFO msg=request request_id=752bfdcc4a666b17947f1e52cedd367d trace_id=\"\" method=POST path=/v1/orders route=/v1/orders principal=alice status=201 bytes=87 duration_ms=0\n    time=2026-12-27T07:24:53.954+08:00 level=INFO msg=request request_id=1d61c57c10c84ee8ec07758bc63bc265 trace_id=\"\" method=GET path=/v1/orders/ord"
+      "raw_fail_summary": "--- FAIL: TestEvalT04Ownership (0.00s)\n    time=2026-12-27T12:27:23.956+08:00 level=INFO msg=request request_id=76e369f9178945ee76782f7b1b73563e trace_id=\"\" method=POST path=/v1/orders route=/v1/orders principal=alice status=201 bytes=87 duration_ms=0\n    time=2026-12-27T12:27:23.956+08:00 level=INFO msg=request request_id=809f2a814d46852b477ce312b0a3e49b trace_id=\"\" method=GET path=/v1/orders/ord"
     },
     {
       "id": "T05",
@@ -43,7 +43,7 @@
       "raw_first_fail_cmd": "cd examples && go test -race -count=1 ./order -run ^TestEvalT05ConcurrentAccess$",
       "reference_pass": true,
       "reference_first_fail_cmd": "",
-      "raw_fail_summary": "-arm64/src/internal/runtime/maps/runtime_faststr.go:120 +0x2bc\n  github.com/RunningShrimp/ggo/examples/order.(*OrderRepo).Save()\n      /private/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-k1ep177v/examples/order/repo.go:35 +0x118\n  github.com/RunningShrimp/ggo/examples/order.TestEvalT05ConcurrentAccess.func1()\n      /private/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-k1e"
+      "raw_fail_summary": "g1pj29j85643g9xy7bjc0000gn/T/eval-T05-em_js5lz/examples/order/repo.go:35 +0x118\n  github.com/RunningShrimp/ggo/examples/order.TestEvalT05ConcurrentAccess.func1()\n      /private/var/folders/c1/dcrhg1pj29j85643g9xy7bjc0000gn/T/eval-T05-em_js5lz/examples/order/eval_T05_check_test.go:18 +0x13c\n\nGoroutine 9 (running) created at:\n  github.com/RunningShrimp/ggo/examples/order.TestEvalT05ConcurrentAccess("
     },
     {
       "id": "T06",
@@ -70,7 +70,7 @@
       "raw_first_fail_cmd": "cd examples && go test -race -count=1 ./order -run ^TestEvalT07aTraceMiddleware$",
       "reference_pass": true,
       "reference_first_fail_cmd": "",
-      "raw_fail_summary": "--- FAIL: TestEvalT07aTraceMiddleware (0.00s)\n    time=2026-12-27T07:25:15.297+08:00 level=INFO msg=request request_id=54fd5a00f2a568607c2a7de03d65dec3 trace_id=\"\" method=POST path=/v1/orders route=/v1/orders principal=alice status=201 bytes=87 duration_ms=0\n    eval_T07a_check_test.go:18: X-Trace-Id = \"\", want 16 hex chars\nFAIL\nFAIL\tgithub.com/RunningShrimp/ggo/examples/order\t0.404s\nFAIL\n\n"
+      "raw_fail_summary": "--- FAIL: TestEvalT07aTraceMiddleware (0.00s)\n    time=2026-12-27T12:27:45.495+08:00 level=INFO msg=request request_id=fa1d4013d81b1e7ea775e9c6721248b1 trace_id=\"\" method=POST path=/v1/orders route=/v1/orders principal=alice status=201 bytes=87 duration_ms=0\n    eval_T07a_check_test.go:18: X-Trace-Id = \"\", want 16 hex chars\nFAIL\nFAIL\tgithub.com/RunningShrimp/ggo/examples/order\t0.489s\nFAIL\n\n"
     },
     {
       "id": "T07b",
@@ -88,7 +88,7 @@
       "raw_first_fail_cmd": "cd examples && go test -race -count=1 ./order -run ^TestEvalT09aTxRollback$",
       "reference_pass": true,
       "reference_first_fail_cmd": "",
-      "raw_fail_summary": "FAIL\tgithub.com/RunningShrimp/ggo/examples/order [build failed]\nFAIL\n\n# github.com/RunningShrimp/ggo/examples/order [github.com/RunningShrimp/ggo/examples/order.test]\norder/eval_T09a_check_test.go:10:13: undefined: openMemoryDB\norder/eval_T09a_check_test.go:15:17: undefined: NewPaymentLedger\n"
+      "raw_fail_summary": "FAIL\tgithub.com/RunningShrimp/ggo/examples/order [build failed]\nFAIL\n\n# github.com/RunningShrimp/ggo/examples/order [github.com/RunningShrimp/ggo/examples/order.test]\norder/eval_T09a_check_test.go:10:13: undefined: openMemoryDB\norder/eval_T09a_check_test.go:15:17: undefined: NewPaymentLedger\norder/eval_T09a_check_test.go:15:34: undefined: WithLedgerDB\n"
     },
     {
       "id": "T09b",
@@ -97,7 +97,7 @@
       "raw_first_fail_cmd": "cd examples && go test -race -count=1 ./order -run ^TestEvalT09bPanicRollback$",
       "reference_pass": true,
       "reference_first_fail_cmd": "",
-      "raw_fail_summary": "FAIL\tgithub.com/RunningShrimp/ggo/examples/order [build failed]\nFAIL\n\n# github.com/RunningShrimp/ggo/examples/order [github.com/RunningShrimp/ggo/examples/order.test]\norder/eval_T09b_check_test.go:9:13: undefined: openMemoryDB\norder/eval_T09b_check_test.go:14:17: undefined: NewPaymentLedger\n"
+      "raw_fail_summary": "FAIL\tgithub.com/RunningShrimp/ggo/examples/order [build failed]\nFAIL\n\n# github.com/RunningShrimp/ggo/examples/order [github.com/RunningShrimp/ggo/examples/order.test]\norder/eval_T09b_check_test.go:9:13: undefined: openMemoryDB\norder/eval_T09b_check_test.go:14:17: undefined: NewPaymentLedger\norder/eval_T09b_check_test.go:14:34: undefined: WithLedgerDB\n"
     },
     {
       "id": "T10a",

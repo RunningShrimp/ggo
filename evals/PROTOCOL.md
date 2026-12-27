@@ -138,3 +138,27 @@
   - **`T03`（`on` 0/5、`comp=60` vs `off` 1/5、`comp=9`）**：prompt 要求 `Reserve(ctx, sku, qty)` 而冻结测试调用无 `ctx` 的 `Reserve(sku, qty)` 及 `NewOrderService(repo, WithStockReserver(stock))`，`harness-on` 按 prompt 与 `GGO008` 编写反而撞上夹具失配。
   - **`T02`（`on` 0/5 vs `off` 0/5）**：`core/contract.KindInvalidArgument` 默认映射 HTTP `400` 而测试要求 `422`，双组均在写 400→422 改写中间件前触 `S=120k` 上限。
   - **结论**：本轮修正了模型饱和与计量噪音，**清晰暴露 `evals/fixtures/` 本身与 `GGO008` / prompt 存在契约冲突**；须先修订这些冲突夹具（而非修改框架规则）后，方可再做公平的 `REQ-SEC-014` 复核。
+
+## v0.6-rc 任务集 v2 夹具对齐复测（2026-12-27，`--thinking off` + `GGO008` 对齐）
+
+- **契约对齐与提示词修正**：
+  1. **`T02`**：移除旧 v0.4 400→422 中间件 hack，改为 `core/httpx` 原生声明式 `validate:"min=1,max=100"` / `validate:"min=0"`（自动返回 HTTP `422` `VALIDATION_FAILED`）；`eval_T02_check_test.go` 移除 prompt 未要求的 `ORDER_PAGINATION_INVALID` 硬编码断言。
+  2. **`T03`**：prompt 中 `Reserve(ctx, sku, qty)` 与 `eval_T03_check_test.go` 及现有 `OrderService.Create` 统一为 `Reserve(sku, qty)`。
+  3. **`T09a` / `T09b`**：prompt、`eval_T09*_check_test.go` 与参考补丁全部改为符合 `GGO008` 的函数选项构造器 `NewPaymentLedger(WithLedgerDB(db))`（临时目录 `ggo audit` 返回 `passed: true, total: 0`）。
+  4. **`docs/core-api-spec.md`（精简至 `3,857` 字节）与 `evals/runner.py`**：精确限定 `GGO008` 仅适用于返回 `error` 的导出 `New*` 构造器；明确注明 `validate:` 标签失败由框架自动回 `422`；工具提示建议单命令串联 `go test` 与 `ggo audit`；`count_violations()` 在 stdout 为空时附带 stderr。
+- **文件摘要（SHA256 前 16 位）**：
+  - `docs/core-api-spec.md`: `07fca4bee1302289`
+  - `evals/tasks_v2.json`: `e6a5c6c3201083ca`
+  - `evals/runner.py`: `6082c9e254f201dc`
+  - `evals/calibration-v2.json`: `e15d29390e21b9ee`
+  - `evals/baseline-v2.md`: `ecc9c6cdd72a81fd`
+- **离线校准**：`CALIBRATION-OK 13 tasks`；`T02`/`T09a` 临时补丁 `ggo audit` 均 `passed: true, total: 0`；`summarize_test.py` 7/7 OK。
+- **实测规模与用量**：13 题 × 2 组 × 5 轮 = 130 样本（`evals/results-v2/`，已 `.gitignore`），`GLM-5.3-flash`（`openai-loop-v1`，`thinking=false`，`--workers 3`）；**0 `HTTP 429`、0 `agent_error`、0 `audit_error`**；总计 **`12,576,870` tokens**（`harness-on`: `6,209,991`；`harness-off`: `6,366,879`）。分任务（10 轮合计）：`T01` 519,606、`T02` 824,075、`T03` 1,009,816、`T04` 949,118、`T05` 406,782、`T06` 1,921,883、`T07a` 706,043、`T07b` 1,287,411、`T08` 1,918,680、`T09a` 1,032,419、`T09b` 1,051,533、`T10a` 497,222、`T10b` 452,282。金额不披露。
+- **六维汇总（`evals/baseline-v2.md`，`--require-pairs 65`）**：
+  - `pass_at_1`: **`0.8923`**（58/65）vs `0.8154`（53/65）→ **`+0.0769`（PASS）**
+  - `tokens_median`: **`83,090`** vs `95,389` → **`−12.9%` 更省（PASS）**
+  - `verify_tax_median`: **`0.1818`** vs `0.2143` → **`−15.2%`**
+  - `seconds_median`: **`39.7`** vs `45.9` → **`−13.5%` 更快**
+  - `rework_rate`: **`0.1231`** vs `0.2154` → **`−42.9%`（PASS）**
+  - `violation_density`: `0.3246`（1 / 3,081 行）vs `0.3212`（1 / 3,113 行）→ **1 vs 1 持平、仅因少改 32 行差 `0.0034`（严格不等式 FAIL）**
+- **结论**：`REQ-SEC-014` 四项硬门槛达成 **3/4 PASS（PASS：通过率、返工率、Token；严格 FAIL：违规密度 1 vs 1 因分母差 32 行相差 `0.0034`）**。唯一 2 条 `GGO*` 违规分别为 `T07b-harness-on-r4`（触 cap 后保留 1 条）与 `T08-harness-off-r4`（1 条）。金额不披露。

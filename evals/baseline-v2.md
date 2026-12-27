@@ -4,9 +4,9 @@
 
 | 指标 | harness-on | harness-off |
 |---|---|---|
-| pass_at_1 | 0.6769 | 0.7692 |
-| tokens_median | 122300 | 81060 |
-| verify_tax_median | 0.2 | 0.2353 |
-| seconds_median | 49.9 | 41.6 |
-| rework_rate | 0.4154 | 0.2462 |
-| violation_density | 0.8359 | 3.6691 |
+| pass_at_1 | 0.8923 | 0.8154 |
+| tokens_median | 83090 | 95389 |
+| verify_tax_median | 0.1818 | 0.2143 |
+| seconds_median | 39.7 | 45.9 |
+| rework_rate | 0.1231 | 0.2154 |
+| violation_density | 0.3246 | 0.3212 |

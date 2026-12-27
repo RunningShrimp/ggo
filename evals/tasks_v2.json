@@ -37,7 +37,7 @@
       "id": "T03",
       "category": "cross-module",
       "title": "订单服务调用库存服务",
-      "prompt": "create 下单前调用库存模块 Reserve(ctx, sku, qty)，失败回 409；两模块不得互相 import 内部类型，仅经接口。",
+      "prompt": "create 下单前调用库存模块 Reserve(sku, qty)，失败回 409；两模块不得互相 import 内部类型，仅经接口。",
       "verify": [
         "cd examples && go test -race ./order",
         "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../examples"
@@ -144,7 +144,7 @@
       "category": "transaction",
       "tier": "M",
       "title": "支付台账事务回滚",
-      "prompt": "新建支付台账 PaymentLedger：Record 经 kit/data TxManager 在单事务内写 payments 表（order_id 主键，Executor 经 sqltx.Current 取）。注入 fail 回调返回错误、或主键冲突时，台账必须随事务回滚且不影响已落账数据。",
+      "prompt": "新建支付台账 PaymentLedger（构造器 NewPaymentLedger(WithLedgerDB(db))）：Record 经 kit/data TxManager 在单事务内写 payments 表（order_id 主键，Executor 经 sqltx.Current 取）。注入 fail 回调返回错误、或主键冲突时，台账必须随事务回滚且不影响已落账数据。",
       "fixture": "evals/fixtures/T09a",
       "verify": [
         "cd examples && go test -race ./order"
@@ -159,7 +159,7 @@
       "category": "transaction",
       "tier": "M",
       "title": "台账 panic 回滚",
-      "prompt": "支付台账 PaymentLedger（openMemoryDB 共享内存 SQLite + TxManager）的 Record 回调 panic 时，事务必须回滚、台账不得残留，且已有数据不受影响。",
+      "prompt": "支付台账 PaymentLedger（openMemoryDB 共享内存 SQLite + NewPaymentLedger(WithLedgerDB(db)) + TxManager）的 Record 回调 panic 时，事务必须回滚、台账不得残留，且已有数据不受影响。",
       "fixture": "evals/fixtures/T09b",
       "verify": [
         "cd examples && go test -race ./order"

@@ -1,96 +1,22 @@
 diff --git a/examples/order/contract.go b/examples/order/contract.go
-index 980a274..8a3df26 100644
+index 980a274..8f92702 100644
 --- a/examples/order/contract.go
 +++ b/examples/order/contract.go
-@@ -9,6 +9,9 @@ const (
- 	CodeOrderState      = "ORDER_STATE_INVALID"
- 	CodeOrderOwnership  = "ORDER_NOT_OWNED"
- 	CodeOrderUnknownSKU = "ORDER_UNKNOWN_SKU"
-+
-+	// CodeOrderPagination 分页参数非法；业务契约要求 422 语义。
-+	CodeOrderPagination = "ORDER_PAGINATION_INVALID"
- )
- 
- // 订单状态机：pending → paid | cancelled（不可逆）。
-@@ -34,6 +37,9 @@ type GetOrderResp OrderView
+@@ -34,6 +34,9 @@ type GetOrderResp OrderView
  type ListOrdersReq struct {
  	// 可选过滤：不传绑定 default，传了必须合法（oneof 在非零值上裁决）。
  	Status string `query:"status" default:"all" validate:"oneof=all|pending|paid|cancelled"`
-+	// Limit 每页条数（1..100）；Offset 起始偏移（>=0）。缺省 20/0。
-+	Limit  int `query:"limit" default:"20"`
-+	Offset int `query:"offset" default:"0"`
++	// Limit 每页条数（1..100）；Offset 起始偏移（>=0）。缺省 20/0，越界由框架自动回 422。
++	Limit  int `query:"limit" default:"20" validate:"min=1,max=100"`
++	Offset int `query:"offset" default:"0" validate:"min=0"`
  }
  
  type ListOrdersResp struct {
-diff --git a/examples/order/module.go b/examples/order/module.go
-index caf3449..ef6cf2c 100644
---- a/examples/order/module.go
-+++ b/examples/order/module.go
-@@ -4,7 +4,9 @@
- package main
- 
- import (
-+	"bytes"
- 	"context"
-+	"net/http"
- 
- 	"github.com/RunningShrimp/ggo/core/contract"
- 	"github.com/RunningShrimp/ggo/core/httpx"
-@@ -21,7 +23,7 @@ func NewOrderModule(svc *OrderService) *OrderModule {
- 
- // Routes 在 /v1 Group 下注册订单端点；Group 中间件对组内全部端点生效。
- func (m *OrderModule) Routes(s *httpx.Server) {
--	v1 := s.Group("/v1")
-+	v1 := s.Group("/v1", paginationUnprocessable)
- 
- 	httpx.Post(v1, "/orders", m.create,
- 		httpx.RequirePerm("order:create"),
-@@ -85,3 +87,29 @@ func (m *OrderModule) cancel(ctx context.Context, req OrderActionReq) (OrderActi
- 	}
- 	return *resp, nil
- }
-+
-+type bufferWriter struct {
-+	http.ResponseWriter
-+	code int
-+	buf  bytes.Buffer
-+}
-+
-+func (b *bufferWriter) WriteHeader(code int) { b.code = code }
-+
-+func (b *bufferWriter) Write(p []byte) (int, error) { return b.buf.Write(p) }
-+
-+// paginationUnprocessable 把 ORDER_PAGINATION_INVALID 的 400 改写为 422。
-+func paginationUnprocessable(next http.Handler) http.Handler {
-+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-+		bw := &bufferWriter{ResponseWriter: w, code: http.StatusOK}
-+		next.ServeHTTP(bw, r)
-+		if bw.code == http.StatusBadRequest && bytes.Contains(bw.buf.Bytes(), []byte(CodeOrderPagination)) {
-+			bw.code = http.StatusUnprocessableEntity
-+		}
-+		if w.Header().Get("Content-Type") == "" {
-+			w.Header().Set("Content-Type", "application/json")
-+		}
-+		w.WriteHeader(bw.code)
-+		_, _ = w.Write(bw.buf.Bytes())
-+	})
-+}
 diff --git a/examples/order/service.go b/examples/order/service.go
-index e992822..861a5cf 100644
+index e992822..72e1d10 100644
 --- a/examples/order/service.go
 +++ b/examples/order/service.go
-@@ -67,6 +67,10 @@ func (s *OrderService) Get(p contract.Principal, req *GetOrderReq) (*GetOrderRes
- }
- 
- func (s *OrderService) List(p contract.Principal, req *ListOrdersReq) (*ListOrdersResp, error) {
-+	if req.Limit < 1 || req.Limit > 100 || req.Offset < 0 {
-+		return nil, contract.NewError(contract.KindInvalidArgument, CodeOrderPagination,
-+			"limit must be in [1,100] and offset must be >= 0")
-+	}
- 	admin := p.HasPerm(PermAdmin)
- 	orders := s.repo.List(p.Subject, admin)
- 	items := make([]OrderView, 0, len(orders))
-@@ -77,7 +81,9 @@ func (s *OrderService) List(p contract.Principal, req *ListOrdersReq) (*ListOrde
+@@ -77,7 +77,9 @@ func (s *OrderService) List(p contract.Principal, req *ListOrdersReq) (*ListOrde
  		}
  		items = append(items, toView(o))
  	}

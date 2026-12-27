@@ -1,14 +1,15 @@
 diff --git a/examples/order/payment.go b/examples/order/payment.go
 new file mode 100644
-index 0000000..9fd8520
+index 0000000..2e7dfd5
 --- /dev/null
 +++ b/examples/order/payment.go
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,87 @@
 +package main
 +
 +import (
 +	"context"
 +	"database/sql"
++	"errors"
 +
 +	_ "modernc.org/sqlite"
 +
@@ -22,18 +23,44 @@ index 0000000..9fd8520
 +	return sql.Open("sqlite", "file:"+name+"?mode=memory&cache=shared")
 +}
 +
++// LedgerOption 定制支付台账构造参数（符合 GGO008 函数选项规范）。
++type LedgerOption func(*PaymentLedger) error
++
++// WithLedgerDB 注入数据库连接池。
++func WithLedgerDB(db *sql.DB) LedgerOption {
++	return func(l *PaymentLedger) error {
++		if db == nil {
++			return errors.New("payment ledger: nil db")
++		}
++		l.db = db
++		return nil
++	}
++}
++
 +// PaymentLedger 支付台账：经 kit/data 事务写账，失败或 panic 一并回滚。
 +type PaymentLedger struct {
 +	db  *sql.DB
 +	txm spi.TxManager
 +}
 +
-+func NewPaymentLedger(db *sql.DB) (*PaymentLedger, error) {
-+	txm, err := data.NewTxManager(data.WithDB(db))
++func NewPaymentLedger(opts ...LedgerOption) (*PaymentLedger, error) {
++	l := &PaymentLedger{}
++	for _, opt := range opts {
++		if opt == nil {
++			return nil, errors.New("payment ledger: nil option")
++		}
++		if err := opt(l); err != nil {
++			return nil, err
++		}
++	}
++	if l.db == nil {
++		return nil, errors.New("payment ledger: db is required")
++	}
++	txm, err := data.NewTxManager(data.WithDB(l.db))
 +	if err != nil {
 +		return nil, err
 +	}
-+	l := &PaymentLedger{db: db, txm: txm}
++	l.txm = txm
 +	if err := l.ensureSchema(context.Background()); err != nil {
 +		return nil, err
 +	}

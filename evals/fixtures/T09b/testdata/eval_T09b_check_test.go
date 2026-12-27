@@ -11,7 +11,7 @@ func TestEvalT09bPanicRollback(t *testing.T) {
 		t.Fatalf("open memory db: %v", err)
 	}
 	defer db.Close()
-	ledger, err := NewPaymentLedger(db)
+	ledger, err := NewPaymentLedger(WithLedgerDB(db))
 	if err != nil {
 		t.Fatalf("new ledger: %v", err)
 	}

@@ -269,29 +269,22 @@ def build_system(group):
     spec = (ROOT / "docs" / "core-api-spec.md").read_text(errors="replace")
     if group == "harness-on":
         rules = (
-            "Hard repository rules (enforced by analyzer GGO001-GGO009):" + NL
-            + "- core/ has zero third-party deps (stdlib only); kit/ may depend only on core/ and stdlib." + NL
-            + "- testkit/, analyzer/, cmd/ggo/ must not be imported by core/ runtime paths." + NL
-            + "- Cross-module imports may use only public contract packages, never internal implementations." + NL
-            + "- Every HTTP endpoint must declare an explicit auth policy (Public, RequireAuth, or RequirePerm)." + NL
-            + "- Single Handling Rule for errors: wrap and return (%w) or log once at boundary, never both." + NL
-            + "- No func init() or mutable package-level globals for dependencies." + NL
-            + "- Propagate context.Context; never break trace chains with context.Background() in handlers." + NL
-            + "- Outbound HTTP clients must configure explicit timeouts; avoid high-cardinality metric labels." + NL
-            + "- Constructors with validation use functional options returning error." + NL
-            + "- Keep core/ hot paths free of unsafe and uncached reflection."
+            "gGo rules (GGO001-GGO009):" + NL
+            + "- core/: stdlib only; kit/: core/+stdlib only; no harness imports in core/; cross-module imports use public contracts only." + NL
+            + "- Every HTTP route declares Public/RequireAuth/RequirePerm (GGO004)." + NL
+            + "- Single Handling Rule for errors: wrap (%w) or log once, never both (GGO002)." + NL
+            + "- No init() or mutable package-level globals for deps (GGO003)." + NL
+            + "- Propagate ctx; outbound HTTP clients set Timeout; low-cardinality metric labels (GGO005-GGO007)." + NL
+            + "- GGO008 applies ONLY to exported New* constructors that return error: use optional ctx + opts ...Option. Do NOT change existing constructors that do not return error." + NL
+            + "- Keep core/ hot paths free of unsafe and uncached reflection (GGO009)."
         )
         s = (
-            "You are a senior Go engineer implementing a task inside a working copy of the gGo framework repository. "
-            "Work until the task is complete and its tests pass, then reply with a one-paragraph summary and no tool call."
+            "You are a senior Go engineer working inside the gGo repository. "
+            "Complete the task with minimal idiomatic changes, verify tests pass, then reply with a one-paragraph summary and no tool call."
             + NL + NL + rules
-            + NL + NL + "Core and Kit API spec (docs/core-api-spec.md):" + NL + spec
-            + NL + NL + "Tooling notes: use `read_file`/`write_file` to inspect and edit files directly, and `bash` to run commands. "
-            "This repository is a multi-module go.work workspace: after editing, verify directly with "
-            "`cd cmd/ggo && go run . check --mode=diff --format=json --root ../../examples` and "
-            "`cd examples && go test -race ./order` (audit: `--mode=audit --format=json --root ../../examples`; "
-            "route/dependency map: `cd cmd/ggo && go run . map --root ../../examples`). "
-            "A ggo MCP server also exists in this project, but in this environment its capabilities are reached through the same CLI commands via bash."
+            + NL + NL + "API reference (docs/core-api-spec.md):" + NL + spec
+            + NL + NL + "Tooling: use `read_file`/`write_file` directly, and batch validation in one bash call: "
+            "`cd examples && go test -race ./order && cd ../cmd/ggo && go run . check --mode=audit --format=json --root ../../examples`."
         )
     else:
         s = (
@@ -416,6 +409,8 @@ def count_violations(work):
     cmd = "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../examples"
     try:
         p = subprocess.run(cmd, shell=True, cwd=str(work), capture_output=True, text=True, errors="replace", timeout=600)
+        if not (p.stdout or "").strip():
+            return 0, 0, "empty stdout: " + (p.stderr or "")[:200]
         d = json.loads(p.stdout)
         viols = d.get("violations")
         if isinstance(viols, list):
