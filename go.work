@@ -20,6 +20,7 @@ use (
 	./contrib/registry/etcd
 	./contrib/registry/nacos
 	./contrib/resilience/redis
+	./contrib/resilience/sentinel
 	./contrib/transport/connect
 	./contrib/transport/grpc
 	./core
@@ -48,3 +49,5 @@ replace (
 	github.com/RunningShrimp/ggo/kit v1.0.0 => ./kit
 	github.com/RunningShrimp/ggo/testkit v1.0.0 => ./testkit
 )
+
+replace github.com/RunningShrimp/ggo/contrib/resilience/sentinel v1.0.0 => ./contrib/resilience/sentinel

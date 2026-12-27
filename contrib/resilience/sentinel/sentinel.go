@@ -1,0 +1,249 @@
+// Package sentinelresilience adapts Sentinel flow rules to the gGo limiter SPI.
+package sentinelresilience
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/RunningShrimp/ggo/core/contract"
+	"github.com/RunningShrimp/ggo/core/spi"
+	sentinel "github.com/alibaba/sentinel-golang/api"
+	"github.com/alibaba/sentinel-golang/core/flow"
+)
+
+type config struct {
+	name    string
+	retry   time.Duration
+	rules   []*flow.Rule
+	source  spi.ConfigSource
+	onError func(error)
+}
+
+type Option func(*config) error
+
+func WithName(name string) Option {
+	return func(c *config) error {
+		if strings.TrimSpace(name) == "" {
+			return errors.New("sentinel: empty name")
+		}
+		c.name = name
+		return nil
+	}
+}
+
+func WithRules(rules []*flow.Rule) Option {
+	return func(c *config) error {
+		if rules == nil {
+			return errors.New("sentinel: nil rules")
+		}
+		c.rules = rules
+		return nil
+	}
+}
+
+func WithRuleSource(src spi.ConfigSource) Option {
+	return func(c *config) error {
+		if contract.IsNil(src) {
+			return errors.New("sentinel: nil source")
+		}
+		c.source = src
+		return nil
+	}
+}
+
+func WithDefaultRetryAfter(d time.Duration) Option {
+	return func(c *config) error {
+		if d <= 0 {
+			return errors.New("sentinel: retry delay must be positive")
+		}
+		c.retry = d
+		return nil
+	}
+}
+
+func WithOnError(fn func(error)) Option {
+	return func(c *config) error {
+		if fn == nil {
+			return errors.New("sentinel: nil error handler")
+		}
+		c.onError = fn
+		return nil
+	}
+}
+
+// Sentinel keeps statistics process-wide, including for resources whose
+// rules have been cleared. Bound lifetime cardinality and never create an
+// SDK resource from an unmatched request key.
+const maxResources = 1024
+
+type resource struct {
+	mu    sync.Mutex
+	rules []*flow.Rule
+}
+
+type Limiter struct {
+	cfg     config
+	prefix  string
+	mu      sync.RWMutex
+	active  map[string]*resource
+	known   map[string]bool
+	stopped bool
+	cancel  context.CancelFunc
+	done    chan struct{}
+}
+
+func New(opts ...Option) (*Limiter, error) {
+	c := config{name: "sentinel", retry: time.Second, onError: func(err error) { slog.Error("sentinel rule watch", "error", err) }}
+	for _, opt := range opts {
+		if opt == nil {
+			return nil, errors.New("sentinel: nil option")
+		}
+		if err := opt(&c); err != nil {
+			return nil, err
+		}
+	}
+	if c.rules == nil && c.source == nil {
+		return nil, errors.New("sentinel: missing rules or rule source")
+	}
+	rules := c.rules
+	c.rules = nil
+	l := &Limiter{cfg: c, prefix: "ggo/" + rand.Text() + "/", known: make(map[string]bool)}
+	if rules != nil {
+		if err := l.ReloadRules(rules); err != nil {
+			return nil, err
+		}
+	}
+	return l, nil
+}
+
+func (l *Limiter) Name() string { return l.cfg.name }
+
+// ReloadRules replaces the complete snapshot. An explicit [] clears rules.
+// Queued throttling sleeps inside Sentinel without context cancellation, so
+// only non-waiting decisions are supported by the limiter SPI.
+func (l *Limiter) ReloadRules(rules []*flow.Rule) error {
+	if rules == nil || len(rules) > maxResources {
+		return errors.New("sentinel: missing or oversized snapshot")
+	}
+	next := make(map[string]*resource)
+	include := func(k string) {
+		if next[k] == nil {
+			next[k] = &resource{}
+		}
+	}
+	for i, r := range rules {
+		if err := flow.IsValidRule(r); err != nil {
+			return fmt.Errorf("sentinel: rule %d: %w", i, err)
+		}
+		if strings.TrimSpace(r.Resource) == "" || math.IsNaN(r.Threshold) || math.IsInf(r.Threshold, 0) || r.TokenCalculateStrategy > flow.MemoryAdaptive || r.ControlBehavior > flow.Throttling || (r.ControlBehavior == flow.Throttling && r.MaxQueueingTimeMs > 0) {
+			return fmt.Errorf("sentinel: invalid or unsupported rule %d", i)
+		}
+		cp := *r
+		cp.Resource = l.prefix + r.Resource
+		if r.RelationStrategy == flow.AssociatedResource {
+			include(r.RefResource)
+			cp.RefResource = l.prefix + r.RefResource
+		}
+		include(r.Resource)
+		next[r.Resource].rules = append(next[r.Resource].rules, &cp)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.stopped {
+		return errors.New("sentinel: stopped")
+	}
+	total := len(l.known)
+	for k := range next {
+		if !l.known[k] {
+			total++
+		}
+	}
+	if total > maxResources {
+		return errors.New("sentinel: resource limit reached")
+	}
+
+	// The SDK silently skips unsupported rules. Confirm each installation;
+	// restore all affected keys on a partial failure before admitting traffic.
+	for k, v := range next {
+		l.known[k] = true
+		name := l.prefix + k
+		_, err := flow.LoadRulesOfResource(name, v.rules)
+		if err == nil && len(flow.GetRulesOfResource(name)) == len(v.rules) {
+			continue
+		}
+		if err == nil {
+			err = errors.New("sentinel: incomplete rule installation")
+		}
+		for key := range next {
+			var old []*flow.Rule
+			if prev := l.active[key]; prev != nil {
+				old = prev.rules
+			}
+			_, rollback := flow.LoadRulesOfResource(l.prefix+key, old)
+			err = errors.Join(err, rollback)
+		}
+		return err
+	}
+	for k := range l.active {
+		if next[k] == nil {
+			if err := flow.ClearRulesOfResource(l.prefix + k); err != nil {
+				return err
+			}
+		}
+	}
+	l.active = next
+	return nil
+}
+
+func (l *Limiter) Allow(ctx context.Context, key string) (bool, time.Duration, error) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return false, 0, err
+	}
+	if l.stopped || l.active == nil {
+		return false, 0, errors.New("sentinel: not ready")
+	}
+	res := l.active[key]
+	if res == nil {
+		return true, 0, nil
+	}
+	// Sentinel checks and records a pass in separate slots. Serialize those
+	// steps per resource so concurrent callers cannot exceed a burst.
+	res.mu.Lock()
+	defer res.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, 0, err
+	}
+	entry, blocked := sentinel.Entry(l.prefix + key)
+	if blocked != nil {
+		return false, l.cfg.retry, nil
+	}
+	entry.Exit()
+	return true, 0, nil
+}
+
+func (l *Limiter) Middleware() spi.Middleware {
+	return func(next spi.Invoker) spi.Invoker {
+		return func(ctx context.Context, meta *spi.CallMeta, req any) (any, error) {
+			if meta == nil || meta.Operation == "" {
+				return nil, contract.NewError(contract.KindInvalidArgument, "", "missing operation")
+			}
+			ok, _, err := l.Allow(ctx, meta.Operation)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, contract.NewError(contract.KindRateLimited, "", "rate limit exceeded")
+			}
+			return next(ctx, meta, req)
+		}
+	}
+}
