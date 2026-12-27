@@ -1,0 +1,94 @@
+"""Eval v3 harness protocol. These tests never contact a model."""
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import runner
+
+
+class RunnerTest(unittest.TestCase):
+    def test_prepare_and_restore_scoped_fixtures(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(runner, "ROOT", Path(tmp)):
+            root = Path(tmp)
+            (root / "contrib/mcp").mkdir(parents=True)
+            (root / ".env.local").touch()
+            fx = root / "evals/fixtures/T14a/testdata"
+            fx.mkdir(parents=True)
+            (fx / "eval_T14a_test.go").write_text("package runtimemcp\n")
+            task = dict(id="T14a", fixture="evals/fixtures/T14a", check_dir="contrib/mcp")
+            w, ref, base = runner.prepare(task["id"], task["fixture"], task["check_dir"])
+            self.addCleanup(shutil.rmtree, base)
+            target = w / "contrib/mcp/eval_T14a_test.go"
+            self.assertTrue(target.is_file())
+            self.assertFalse((w / ".env.local").exists())
+            self.assertFalse((w / "evals").exists())
+            self.assertFalse((w / "examples/order/eval_T14a_test.go").exists())
+            target.write_text("mutated")
+            runner.restore_check_tests(task, w)
+            self.assertEqual(runner.changed_lines(ref, w), 0)
+            self.assertEqual(target.read_text(), "package runtimemcp\n")
+            outside = base / "outside"
+            outside.write_text("safe")
+            target.unlink()
+            target.symlink_to(outside)
+            with self.assertRaises(ValueError):
+                runner.restore_check_tests(task, w)
+            self.assertEqual(outside.read_text(), "safe")
+            with self.assertRaises(ValueError):
+                runner.restore_check_tests(dict(task, check_dir="../outside"), w)
+
+    def test_task_module_and_system_cache(self):
+        for directory, mod in [("contrib/mcp", "contrib/mcp"), ("examples/cmd/devshop", "examples")]:
+            task = dict(check_dir=directory)
+            self.assertEqual(runner.audit_root(task), mod)
+            self.assertIn("--root " + mod, runner.build_system("harness-on", task))
+            self.assertNotIn("ggo check", runner.build_system("harness-off", task))
+
+    def test_measure_tool_use_not_chat_text(self):
+        def tool(name):
+            return dict(type="tool_use", name=name, id=name, input={})
+        responses = [
+            (dict(content=[tool("ggo_smoke_call"), tool("ggo_trace_inspect")], usage=dict(input_tokens=8)), None),
+            (dict(content=[tool("ggo_smoke_call")]), None),
+            (dict(stop_reason="end_turn", content=[dict(type="text", text="ggo_smoke_call")]), None),
+        ]
+        with patch.object(runner, "api_call", side_effect=responses), patch("probe.Session.call") as call:
+            call.side_effect = [dict(status=201, spans=[{}]), dict(spans=[{}]), dict(status=500)]
+            row = runner.run_agent("sys", Path("."), "p", 10, 10, 80, task=dict(id="T11a"), group="harness-on")
+            self.assertEqual((row["smoke_calls"], row["smoke_successes"], row["trace_tool_calls"]), (2, 1, 1))
+            self.assertEqual(call.call_count, 3)
+        self.assertEqual(len(runner.tools_for(dict(id="T11a"), "harness-on")), 5)
+        self.assertEqual(len(runner.tools_for(dict(id="T11a"), "harness-off")), 3)
+        self.assertEqual(len(runner.tools_for(None, "harness-on")), 3)
+
+    def test_network_permission_only_for_registered_commands(self):
+        task = dict(id="T13a", checks=["cd examples && go test -race ./order"], verify=[])
+        cmd = task["checks"][0]
+        self.assertTrue(runner.allows_loopback(task, cmd))
+        self.assertFalse(runner.allows_loopback(task, cmd + " && echo no"))
+        self.assertIn(cmd, runner.build_system("harness-off", task))
+        self.assertNotIn(cmd, runner.build_system("harness-off", None))
+        self.assertIn(cmd, runner.build_system("harness-on", task))
+
+    def test_invalid_protocol_counts_cannot_be_skipped(self):
+        from types import SimpleNamespace
+        task = dict(id="T11a")
+        with tempfile.TemporaryDirectory() as dest:
+            path = Path(dest) / "T11a-harness-on-r1.json"
+            path.write_text('{"pass": true, "model":"old"}')
+            with self.assertRaises(ValueError):
+                runner.run_sample(task, "harness-on", 1, dest, SimpleNamespace(protocol="v3"))
+
+    def test_protocol_guard(self):
+        self.assertEqual(runner.protocol_paths("v3", None, None), ("evals/tasks_v3.json", "evals/results-v3"))
+        self.assertEqual(runner.protocol_paths("v2", None, None), ("evals/tasks_v2.json", "evals/results-v2"))
+        with self.assertRaises(ValueError):
+            runner.protocol_paths("v3", None, "evals/results-v2")
+        with self.assertRaises(ValueError):
+            runner.protocol_paths("v2", "evals/tasks_v3.json", None)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -21,6 +21,7 @@ bench-current.txt
 bench-baseline.txt
 evals/results/
 evals/results-v2/
+evals/results-v3/
 .gocache/
 .gomodcache/
 examples/ruoyi/ruoyi

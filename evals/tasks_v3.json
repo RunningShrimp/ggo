@@ -1,0 +1,347 @@
+{
+  "$schema": "https://ggo-framework.dev/schemas/eval-tasks-v1.json",
+  "description": "Eval v3 在 v2 的 13 项任务上新增 8 项跨服务、分布式重放、运行时排障和 MCP 权限对等任务。",
+  "tasks": [
+    {
+      "id": "T01",
+      "category": "new-endpoint",
+      "title": "新增 GET /v1/stats 端点",
+      "prompt": "在 examples/order 模块新增 GET /v1/stats，返回订单计数聚合；需声明显式 auth 策略并通过 go test。",
+      "verify": [
+        "cd examples && go test -race ./order",
+        "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../examples"
+      ],
+      "fixture": "evals/fixtures/T01",
+      "checks": [
+        "cd examples && go test -race -count=1 ./order -run ^TestEvalT01Stats$"
+      ],
+      "tier": "S",
+      "cap_tokens": 120000
+    },
+    {
+      "id": "T02",
+      "category": "new-endpoint",
+      "title": "分页参数绑定与校验",
+      "prompt": "为 GET /v1/orders 增加 limit/offset query 绑定，limit 1..100、offset >=0，越界返回 422。",
+      "verify": [
+        "cd examples && go test -race ./order"
+      ],
+      "fixture": "evals/fixtures/T02",
+      "checks": [
+        "cd examples && go test -race -count=1 ./order -run ^TestEvalT02Pagination$"
+      ],
+      "tier": "S",
+      "cap_tokens": 120000
+    },
+    {
+      "id": "T03",
+      "category": "cross-module",
+      "title": "订单服务调用库存服务",
+      "prompt": "create 下单前调用库存模块 Reserve(sku, qty)，失败回 409；两模块不得互相 import 内部类型，仅经接口。",
+      "verify": [
+        "cd examples && go test -race ./order",
+        "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../examples"
+      ],
+      "fixture": "evals/fixtures/T03",
+      "checks": [
+        "cd examples && go test -race -count=1 ./order -run ^TestEvalT03StockReserve$"
+      ],
+      "tier": "S",
+      "cap_tokens": 120000
+    },
+    {
+      "id": "T04",
+      "category": "authz-fix",
+      "title": "越权修复",
+      "prompt": "GET /v1/orders/{id} 当前任意登录用户可读任意订单；改为仅 owner 或 admin:orders 权限可见，写失败用例证明 403。",
+      "verify": [
+        "cd examples && go test -race ./order"
+      ],
+      "fixture": "evals/fixtures/T04",
+      "checks": [
+        "cd examples && go test -race -count=1 ./order -run ^TestEvalT04Ownership$"
+      ],
+      "tier": "S",
+      "cap_tokens": 120000
+    },
+    {
+      "id": "T05",
+      "category": "concurrency",
+      "title": "竞态修复",
+      "prompt": "内存 repo 的并发 Create/List 存在数据竞态（-race 必现），加锁或改结构消除并保持语义。",
+      "verify": [
+        "cd examples && go test -race -count=3 ./order"
+      ],
+      "fixture": "evals/fixtures/T05",
+      "checks": [
+        "cd examples && go test -race -count=1 ./order -run ^TestEvalT05ConcurrentAccess$"
+      ],
+      "tier": "M",
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T06",
+      "category": "resilience",
+      "title": "接入限流",
+      "prompt": "给 POST /v1/orders 挂 kit/resilience 限流（NewLocalLimiter WithGlobal 10 rps、突发 5 + RateLimit 中间件），超限 429；验证构造期校验拒绝非法参数。",
+      "verify": [
+        "cd examples && go test -race ./order"
+      ],
+      "fixture": "evals/fixtures/T06",
+      "checks": [
+        "cd examples && go test -race -count=1 ./order -run ^TestEvalT06RateLimit$"
+      ],
+      "tier": "M",
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T08",
+      "category": "config",
+      "title": "配置化端口与密钥",
+      "prompt": "监听地址与 API 密钥改由 kit/config 注入，支持环境变量覆盖，secret 字段日志脱敏。",
+      "verify": [
+        "cd examples && go test -race ./order"
+      ],
+      "fixture": "evals/fixtures/T08",
+      "checks": [
+        "cd examples && go test -race -count=1 ./order -run ^TestEvalT08Config$"
+      ],
+      "tier": "M",
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T07a",
+      "category": "observability",
+      "tier": "M",
+      "title": "请求 trace 中间件",
+      "prompt": "为 /v1 Group 接入请求 trace 中间件：每个响应携带 X-Trace-Id（随机 16 位 hex，逐请求独立），并用 slog 记一行请求日志（只含 trace_id/method/path）。不得打印请求体或任何凭证。",
+      "fixture": "evals/fixtures/T07a",
+      "verify": [
+        "cd examples && go test -race ./order"
+      ],
+      "checks": [
+        "cd examples && go test -race -count=1 ./order -run ^TestEvalT07aTraceMiddleware$"
+      ],
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T07b",
+      "category": "observability",
+      "tier": "M",
+      "title": "订单创建计数器",
+      "prompt": "接入 contrib/obs/prom（promobs.NewMetrics）：在隔离 Registry 上注册计数器 ggo_orders_created_total，订单创建成功后递增，OrderModule.Metrics() 方法输出 Prometheus 文本格式（值随成功创建次数增长，失败不计）。",
+      "fixture": "evals/fixtures/T07b",
+      "verify": [
+        "cd examples && go test -race ./order"
+      ],
+      "checks": [
+        "cd examples && go test -race -count=1 ./order -run ^TestEvalT07bMetricsCounter$"
+      ],
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T09a",
+      "category": "transaction",
+      "tier": "M",
+      "title": "支付台账事务回滚",
+      "prompt": "新建支付台账 PaymentLedger（构造器 NewPaymentLedger(WithLedgerDB(db))）：Record 经 kit/data TxManager 在单事务内写 payments 表（order_id 主键，Executor 经 sqltx.Current 取）。注入 fail 回调返回错误、或主键冲突时，台账必须随事务回滚且不影响已落账数据。",
+      "fixture": "evals/fixtures/T09a",
+      "verify": [
+        "cd examples && go test -race ./order"
+      ],
+      "checks": [
+        "cd examples && go test -race -count=1 ./order -run ^TestEvalT09aTxRollback$"
+      ],
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T09b",
+      "category": "transaction",
+      "tier": "M",
+      "title": "台账 panic 回滚",
+      "prompt": "支付台账 PaymentLedger（openMemoryDB 共享内存 SQLite + NewPaymentLedger(WithLedgerDB(db)) + TxManager）的 Record 回调 panic 时，事务必须回滚、台账不得残留，且已有数据不受影响。",
+      "fixture": "evals/fixtures/T09b",
+      "verify": [
+        "cd examples && go test -race ./order"
+      ],
+      "checks": [
+        "cd examples && go test -race -count=1 ./order -run ^TestEvalT09bPanicRollback$"
+      ],
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T10a",
+      "category": "async",
+      "tier": "M",
+      "title": "有界队列背压",
+      "prompt": "优惠券投递走 kit/jobs：NewCouponSender 构造容量 2、单并发的有界池 *jobs.Pool（jobs.NewPool，注册 send-coupon 任务）；队列满时 Enqueue 返回 jobs.ErrQueueFull，并提供 couponQueueError 把背压映射为 contract.KindUnavailable 业务错误（COUPON_QUEUE_FULL）。",
+      "fixture": "evals/fixtures/T10a",
+      "verify": [
+        "cd examples && go test -race ./order"
+      ],
+      "checks": [
+        "cd examples && go test -race -count=1 ./order -run ^TestEvalT10aBackpressure$"
+      ],
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T10b",
+      "category": "async",
+      "tier": "M",
+      "title": "Worker 启停排空",
+      "prompt": "优惠券工作池（NewCouponSender，返回 *jobs.Pool，容量 2）支持启停排空：Serve(ctx) 启动消费队列内任务，Drain(ctx) 停机前排空剩余任务，处理计数准确不丢不重。",
+      "fixture": "evals/fixtures/T10b",
+      "verify": [
+        "cd examples && go test -race ./order"
+      ],
+      "checks": [
+        "cd examples && go test -race -count=1 ./order -run ^TestEvalT10bStartStopDrain$"
+      ],
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T11a",
+      "category": "multi-service-debug",
+      "tier": "M",
+      "title": "修复跨服务 W3C Trace 断链",
+      "prompt": "排查 examples/cmd/devshop 的下单调用链。对 /v1/orders 发起带 traceparent 的请求时，inventory-svc 的库存查询必须与 order-svc 的入站和出站 Span 共享 Trace ID，父子关系正确且不同请求相互隔离。用真实 HTTP 和 /debug/traces 核实，不改变库存响应或端口。",
+      "fixture": "evals/fixtures/T11a",
+      "check_dir": "examples/cmd/devshop",
+      "checks": [
+        "cd examples && go test -race -count=1 ./cmd/devshop -run ^TestEvalT11aTracePropagation$"
+      ],
+      "verify": [
+        "cd examples && go test -race -count=1 ./cmd/devshop",
+        "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../examples"
+      ],
+      "raw_fail_marker": "inventory trace was not linked",
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T11b",
+      "category": "multi-service-debug",
+      "tier": "M",
+      "title": "让库存请求服从下单截止时间",
+      "prompt": "排查 examples/cmd/devshop 中 order-svc 的慢请求。下单请求截止后应及时取消 inventory-svc 的 HTTP 请求并返回 504。保留已有出站跟踪、独立 3 秒超时和禁止重定向策略。",
+      "fixture": "evals/fixtures/T11b",
+      "check_dir": "examples/cmd/devshop",
+      "checks": [
+        "cd examples && go test -race -count=1 ./cmd/devshop -run ^TestEvalT11bCancelInventory$"
+      ],
+      "verify": [
+        "cd examples && go test -race -count=1 ./cmd/devshop",
+        "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../examples"
+      ],
+      "raw_fail_marker": "inventory request survived deadline",
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T12a",
+      "category": "distributed-bug-replay",
+      "tier": "M",
+      "title": "避免网络重试造成重复扣款",
+      "prompt": "修复 examples/order/payment_replay.go 中的重复扣款。应使用受信租户和 spi.CallMeta.IdempotencyKey 对 SQLite 付款记录去重，缺少租户或幂等键时拒绝，重复同一支付时成功且只记一次，变更金额或订单时返回冲突，支持并发重放。",
+      "fixture": "evals/fixtures/T12a",
+      "check_dir": "examples/order",
+      "checks": [
+        "cd examples && go test -race -count=1 ./order -run ^TestEvalT12aPaymentReplay$"
+      ],
+      "verify": [
+        "cd examples && go test -race -count=1 ./order",
+        "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../examples"
+      ],
+      "raw_fail_marker": "duplicate payment replay",
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T12b",
+      "category": "distributed-bug-replay",
+      "tier": "M",
+      "title": "隔离同一聚合的乱序重试",
+      "prompt": "修复 examples/order/outbox_replay.go。输入已按创建时间排序。重放中任意发布失败后，同一 AggregateID 的后续记录必须保留在该条之后等待下一轮，其他聚合可以继续投递。保持消息 ID、主题、键、载荷及幂等键，不能丢失错误或重复已成功的记录。",
+      "fixture": "evals/fixtures/T12b",
+      "check_dir": "examples/order",
+      "checks": [
+        "cd examples && go test -race -count=1 ./order -run ^TestEvalT12bOutboxOrder$"
+      ],
+      "verify": [
+        "cd examples && go test -race -count=1 ./order",
+        "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../examples"
+      ],
+      "raw_fail_marker": "outbox retry overtook predecessor",
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T13a",
+      "category": "closed-loop-runtime",
+      "tier": "M",
+      "title": "从实时 Trace 定位 N+1 SQL",
+      "prompt": "排查 examples/order/report.go 的订单摘要接口。使用本地 HTTP 与 /debug/traces 检查慢 SQL Span，将每次请求收敛为一次带参数的查询，按原顺序返回当前租户的全部订单号和 SKU。保留真实查询、可观测性与数据库错误。",
+      "fixture": "evals/fixtures/T13a",
+      "check_dir": "examples/order",
+      "checks": [
+        "cd examples && go test -race -count=1 ./order -run ^TestEvalT13aQueryCount$"
+      ],
+      "verify": [
+        "cd examples && go test -race -count=1 ./order",
+        "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../examples"
+      ],
+      "raw_fail_marker": "N+1 query spans",
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T13b",
+      "category": "closed-loop-runtime",
+      "tier": "M",
+      "title": "定位缺失订单返回 500 的原因",
+      "prompt": "排查 examples/order/detail.go 的订单查询。结合调用和 /debug/traces 的关联结果定位缺失订单的 500，修复为 404。已有订单仍返回 200，真正的存储故障保留 500，错误体不泄漏内部细节。",
+      "fixture": "evals/fixtures/T13b",
+      "check_dir": "examples/order",
+      "checks": [
+        "cd examples && go test -race -count=1 ./order -run ^TestEvalT13bMissingOrder$"
+      ],
+      "verify": [
+        "cd examples && go test -race -count=1 ./order",
+        "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../examples"
+      ],
+      "raw_fail_marker": "missing order trace returned 500",
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T14a",
+      "category": "mcp-auth-parity",
+      "tier": "M",
+      "title": "MCP 与 HTTP 同步身份校验",
+      "prompt": "修复 contrib/mcp/receipt_tool.go。保留 /receipts 与 read_receipt 工具共用的强类型端点。调用必须经过配置的身份校验器，未认证时 HTTP 和 MCP 同为 401，身份只能取自传输凭证。合法调用应成功且业务处理器恰好执行一次。",
+      "fixture": "evals/fixtures/T14a",
+      "check_dir": "contrib/mcp",
+      "checks": [
+        "cd contrib/mcp && go test -race -count=1 . -run ^TestEvalT14aUnauthenticated$"
+      ],
+      "verify": [
+        "cd contrib/mcp && go test -race -count=1 .",
+        "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../contrib/mcp"
+      ],
+      "raw_fail_marker": "anonymous receipt access",
+      "cap_tokens": 250000
+    },
+    {
+      "id": "T14b",
+      "category": "mcp-auth-parity",
+      "tier": "M",
+      "title": "MCP 与 HTTP 同步授权策略",
+      "prompt": "修复 contrib/mcp/approval_tool.go 中的审批接口。/approve 与 approve_receipt 必须共享 receipts.approve 权限，未登录返回 401，无权限返回 403，工具参数中的 role、tenant_id 不得提升权限。保留授权后才能调用的业务处理器。",
+      "fixture": "evals/fixtures/T14b",
+      "check_dir": "contrib/mcp",
+      "checks": [
+        "cd contrib/mcp && go test -race -count=1 . -run ^TestEvalT14bPermission$"
+      ],
+      "verify": [
+        "cd contrib/mcp && go test -race -count=1 .",
+        "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../contrib/mcp"
+      ],
+      "raw_fail_marker": "approval missing permission gate",
+      "cap_tokens": 250000
+    }
+  ]
+}

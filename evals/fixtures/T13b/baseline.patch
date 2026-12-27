@@ -1,0 +1,21 @@
+diff --git a/examples/order/detail.go b/examples/order/detail.go
+new file mode 100644
+--- /dev/null
++++ b/examples/order/detail.go
+@@ -0,0 +1,16 @@
++package main
++
++import (
++	"context"
++	"database/sql"
++	"fmt"
++)
++
++func detail(ctx context.Context, db *sql.DB, id string) (Order, error) {
++	var o Order
++	err := db.QueryRowContext(ctx, "SELECT id,sku FROM order_details WHERE id=?", id).Scan(&o.ID, &o.SKU)
++	if err != nil {
++		return Order{}, fmt.Errorf("read order: %w", err)
++	}
++	return o, nil
++}

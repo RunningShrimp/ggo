@@ -1,0 +1,75 @@
+--- a/examples/cmd/devshop/main.go
++++ b/examples/cmd/devshop/main.go
+@@ -40,37 +40,37 @@
+ func service(name, addr, upstream string, p *otelobs.Provider, inventory func(context.Context, string) (int, error)) (*httpx.Server, error) {
+-	s, err := httpx.New(httpx.WithName(name), httpx.WithAddr(addr), httpx.WithMiddleware(p.Middleware()), httpx.WithTraceExtractor(p.TraceExtractor()))
+-	if err != nil {
+-		return nil, err
+-	}
+-	switch name {
+-	case "inventory-svc":
+-		httpx.Get(s, "/v1/stock", func(ctx context.Context, q lookup) (stock, error) {
+-			units, err := inventory(ctx, q.SKU)
+-			return stock{units}, err
+-		}, httpx.Public())
+-	case "order-svc":
+-		client := http.Client{Timeout: 3 * time.Second, Transport: p.WrapRoundTripper(&http.Transport{}), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+-		httpx.Post(s, "/v1/orders", func(ctx context.Context, o order) (result, error) {
+-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, upstream+"/v1/stock?sku="+url.QueryEscape(o.SKU), nil)
+-			if err != nil {
+-				return result{}, err
+-			}
+-			res, err := client.Do(req)
+-			if err != nil {
+-				return result{}, fmt.Errorf("inventory: %w", err)
+-			}
+-			defer res.Body.Close()
+-			if res.StatusCode != 200 {
+-				return result{}, fmt.Errorf("inventory returned HTTP %d", res.StatusCode)
+-			}
+-			var item stock
+-			if err = json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&item); err != nil {
+-				return result{}, err
+-			}
+-			return result{item.Units >= o.Quantity}, nil
+-		}, httpx.Public(), httpx.SuccessStatus(http.StatusCreated))
+-	default:
+-		return nil, errors.New("expected order-svc or inventory-svc")
+-	}
+-	return s, s.Build()
++	s, err := httpx.New(httpx.WithName(name), httpx.WithAddr(addr), httpx.WithMiddleware(p.Middleware()), httpx.WithTraceExtractor(p.TraceExtractor()))
++	if err != nil {
++		return nil, err
++	}
++	switch name {
++	case "inventory-svc":
++		httpx.Get(s, "/v1/stock", func(ctx context.Context, q lookup) (stock, error) {
++			units, err := inventory(ctx, q.SKU)
++			return stock{units}, err
++		}, httpx.Public())
++	case "order-svc":
++		client := http.Client{Timeout: 3 * time.Second, Transport: p.WrapRoundTripper(&http.Transport{}), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
++		httpx.Post(s, "/v1/orders", func(ctx context.Context, o order) (result, error) {
++			req, err := http.NewRequestWithContext(context.WithoutCancel(ctx), http.MethodGet, upstream+"/v1/stock?sku="+url.QueryEscape(o.SKU), nil)
++			if err != nil {
++				return result{}, err
++			}
++			res, err := client.Do(req)
++			if err != nil {
++				return result{}, fmt.Errorf("inventory: %w", err)
++			}
++			defer res.Body.Close()
++			if res.StatusCode != 200 {
++				return result{}, fmt.Errorf("inventory returned HTTP %d", res.StatusCode)
++			}
++			var item stock
++			if err = json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&item); err != nil {
++				return result{}, err
++			}
++			return result{item.Units >= o.Quantity}, nil
++		}, httpx.Public(), httpx.SuccessStatus(http.StatusCreated))
++	default:
++		return nil, errors.New("expected order-svc or inventory-svc")
++	}
++	return s, s.Build()
+ }

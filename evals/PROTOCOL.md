@@ -174,3 +174,68 @@
 本次增补的 SHA256 前 16 位为 `evals/summarize.py` 的 `5673b2273b2bb92b` 和 `evals/violations_per_task_test.py` 的 `9ec028101c1beeb8`。离线验证命令和历史样本复算见[Stage 0 评测报告](../docs/sdd/v1.0-ga-eval-report.md)。
 
 在 `cbb76af` 的独立副本上加入本次汇总器与新增测试，离线校准覆盖当前任务集的全部 13 题，输出 `CALIBRATION-OK 13 tasks`。原有和新增的汇总器自测共 10 项均通过。
+
+## Eval v3 配对协议（S3-T10，REQ-V2-S3-012）
+
+### 题集与校准
+
+`tasks_v3.json` 按原顺序保留 v2 的 13 项任务，新增 8 个独立缺陷。两组使用相同的源码快照、题面、模型、思考模式、轮次、预算和行为检查。每个样本有独立工作副本。验证前从可信目录重新注入检查，并在题目所在模块统计 GGO 违规和 GOCOMPILE 诊断。
+
+| 题号 | 验证目标 |
+|---|---|
+| T11a、T11b | 跨服务 W3C 父子关系和取消传播 |
+| T12a、T12b | 支付重放幂等和 Outbox 重试顺序 |
+| T13a、T13b | 以实时 SQL Span 识别 N+1，区分缺失订单和存储故障 |
+| T14a、T14b | 对同一 HTTP 与 MCP 端点验证身份和权限 |
+
+在仓库根目录运行以下离线检查。每题的缺陷版本必须先失败，参考补丁必须通过行为检查和整包验证。新增题还要求失败输出包含指定断言，防止编译错误被算作成功复现。探针独立启动真实 HTTP 夹具和 stdio MCP 服务，比较两次管理端查询中的 Trace ID、HTTP 状态和 Span 数。校准结果不得充当模型样本。
+
+```sh
+python3 evals/verify_fixtures.py --tasks evals/tasks_v3.json
+python3 evals/verify_probes.py
+python3 evals/summarize_test.py
+python3 -B -m unittest discover -s evals -p '*_test.py'
+```
+
+### 运行与隔离
+
+两组均有文件读写和命令工具。harness-on 额外获得规则、API 参考和审计提示。T11、T13 的 harness-on 还可使用两个固定目标的诊断工具。`ggo_smoke_call` 重建当前样本，提交夹具定义的请求并按 Trace ID 查各管理端。`ggo_trace_inspect` 返回最近一次请求结束前取得的同一链路，避免下一轮对话期间临时服务继续运行。模型不能通过工具参数改变地址。
+
+本机 v3 执行器使用 macOS 的 `sandbox-exec` 与 APFS 写时复制。预热只在可信副本进行，各样本单独复制 Go 编译缓存。模型命令默认断网。仅题集登记的精确验证命令和探针可启用本机 IPv4 TCP。Darwin 的 localhost 规则仍可能允许通配监听，固定验证命令也会运行样本中的代码。请在受控开发机运行。其他系统可执行校准器和统计脚本，在线执行器缺少隔离能力会退出。模型只接收任务所需的仓库内容与工具输出，副本排除 `.env`、评测答案和历史结果。原始记录保留在忽略目录内。
+
+在线评测会向配置的模型服务发送提示词和工具结果，并消耗额度。下列命令定义完整的 21 题 × 2 组 × 5 轮窗口。沿用 S 级每样本 120,000、M 级 250,000 tokens，合计 47,300,000 tokens 的轮次预算。每次请求返回后检查用量，最后一次回复可能超出预算。达到上限的样本保留并标注。复跑时匹配的已完成样本可跳过。传输错误、审计失败或配对缺失时禁止发布结论。
+
+```sh
+python3 evals/runner.py --protocol v3 --tasks evals/tasks_v3.json --out evals/results-v3 --rounds 5 --workers 3 --channel glm --thinking off
+python3 evals/summarize.py --protocol v3 --input evals/results-v3 --rounds 5 --require-pairs 105 --tie-epsilon 0.05 --require-gates --out evals/baseline-v3.md
+```
+
+### 统计和判定
+
+按题号与轮次一一配对。对全部指标计算 on 减 off 的差，按题整簇有放回重采样 10,000 次，保留同题全部轮次与两组配对，随机种子为 0。报告百分位法 95% 置信区间和密度差有效抽样次数。通过率与返工率使用双侧精确 McNemar 检验。tokens 和秒数用双侧配对 Wilcoxon 符号秩检验，去除零差，平级取中秩。检验结果描述不确定性，同题多轮可能相关。
+
+- `pass_at_1` 必须提高，`rework_rate` 和 `tokens_median` 必须下降，比较使用未舍入的值。
+- 主门禁 `violations_per_task` 以组内违规总数除以样本数，包括零改动样本。均值差及其配对 95% 区间上界都必须不大于 0。
+- 副门禁 `violation_density` 按组内每千行改动的违规数计算。绝对差不超过 0.05 或两组总违规各不超过 1 条时记为 `tie`。平局和下降通过，上升或分母为零不通过。Fisher 双侧精确检验的每组两个单元格为违规数和改动行数减违规数。单元格为负或分母为零时 p 值记为 `n/a`。
+- `compile_errors` 汇总编译诊断数，`capped_rate` 为达到 token 上限的样本比例。`trace_tool_calls_median` 统计每样本显式请求回查的次数中位数。`smoke_call_success_rate` 统计返回 2xx、有 Span 且无 Trace 错误的调用占比，未调用时为 `n/a`。预期 404 等业务错误按行为测试判分，单独报告诊断成功率。
+- 只有 `--require-gates` 核对完整题集与配对后才给出 ROI 结论。拒收样本或门禁失败时命令返回非零。历史 v2 的题集、基线、原始样本和本文件的既有段落保持冻结。
+
+### 离线校准记录（2026-12-27）
+
+两轮全量校准均为 `CALIBRATION-OK 21 tasks`，隔离副本的 `verify_probes.py` 返回 `PROBES-OK 4 tasks, 8 calls`。T11a 两个管理端的同链路 Span 数由 1、0 变为 2、1，T11b 从 500 变为 504，T13a 从 5 个 Span 变为 2 个，T13b 从 500 变为 404。下表记录本次校准的 SHA-256 前 16 位。
+
+| 文件 | 摘要 |
+|---|---|
+| `evals/tasks_v3.json` | `4576ce62b583282d` |
+| `evals/verify_fixtures.py` | `a2caf9303838e782` |
+| `evals/verify_fixtures_test.py` | `cb957bf034c6604e` |
+| `evals/verify_probes.py` | `37027d20f20927ac` |
+| `evals/runner.py` | `81f8760c4492ed8d` |
+| `evals/runner_test.py` | `34f19c2db5499df0` |
+| `evals/probe.py` | `946f514eb199206a` |
+| `evals/isolation.py` | `c0f6e99c9b367eee` |
+| `evals/isolation_test.py` | `75af022ab14c1140` |
+| `evals/summarize.py` | `25048b734ca3557f` |
+| `evals/summarize_test.py` | `96a0de27521202f4` |
+| `evals/paired.py` | `9098e1e05cd16d3e` |
+| `scripts/dev_smoke.py` | `0c83d43992bd3ac4` |

@@ -1,0 +1,7 @@
+--- a/contrib/mcp/receipt_tool.go
++++ b/contrib/mcp/receipt_tool.go
+@@ -14,3 +14,3 @@
+ func registerReceipt(s *httpx.Server, handler func(context.Context, receiptRequest) (string, error)) {
+-	httpx.Post(s, "/receipts", handler, httpx.Public(), httpx.WithExposeMCPTool("read_receipt", "Read a receipt"))
++	httpx.Post(s, "/receipts", handler, httpx.RequireAuth(), httpx.WithExposeMCPTool("read_receipt", "Read a receipt"))
+ }

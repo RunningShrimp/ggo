@@ -1,0 +1,35 @@
+--- a/examples/order/detail.go
++++ b/examples/order/detail.go
+@@ -3,14 +3,20 @@
+ import (
+-	"context"
+-	"database/sql"
+-	"fmt"
+-)
+-
+-func detail(ctx context.Context, db *sql.DB, id string) (Order, error) {
+-	var o Order
+-	err := db.QueryRowContext(ctx, "SELECT id,sku FROM order_details WHERE id=?", id).Scan(&o.ID, &o.SKU)
+-	if err != nil {
+-		return Order{}, fmt.Errorf("read order: %w", err)
+-	}
+-	return o, nil
++	"context"
++	"database/sql"
++	"errors"
++	"fmt"
++
++	"github.com/RunningShrimp/ggo/core/contract"
++)
++
++func detail(ctx context.Context, db *sql.DB, id string) (Order, error) {
++	var o Order
++	err := db.QueryRowContext(ctx, "SELECT id,sku FROM order_details WHERE id=?", id).Scan(&o.ID, &o.SKU)
++	if errors.Is(err, sql.ErrNoRows) {
++		return Order{}, contract.NewError(contract.KindNotFound, "ORDER_NOT_FOUND", "order not found")
++	}
++	if err != nil {
++		return Order{}, fmt.Errorf("read order: %w", err)
++	}
++	return o, nil
+ }

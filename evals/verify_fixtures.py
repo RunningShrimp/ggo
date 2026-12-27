@@ -18,17 +18,12 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RSYNC_EXCLUDES = [
-    "--exclude", ".git",
-    "--exclude", ".gocache",
-    "--exclude", ".gomodcache",
-    "--exclude", "evals/results",
-    "--exclude", "evals/results-v2",
-    "--exclude", "evals/baseline.md",
-    "--exclude", "evals/calibration.json",
-    "--exclude", "evals/calibration-v2.json",
-    "--exclude", "node_modules",
-]
+# The checks and reference patches are injected from the trusted checkout.
+RSYNC_EXCLUDES = ["--exclude=" + pattern for pattern in (
+    ".git", ".gocache", ".gomodcache", ".env", ".env.*", "*.log", "*.pid", "*.db*",
+    ".mimosa", ".v2c", "__pycache__", ".screenshots", ".worktrees", ".ptc-repl-*.js",
+    "/evals", "/ggo", "/core.test", "node_modules",
+)]
 
 
 def as_cmd_list(value):
@@ -51,7 +46,9 @@ def run_batch(work, cmds):
     return True, "", ""
 
 
-def prepare(task_id, fx_dir, keep):
+def prepare(task_id, fx_dir, keep, check_dir="examples/order"):
+    if Path(check_dir).is_absolute() or ".." in Path(check_dir).parts:
+        raise ValueError("check_dir must be relative to the workspace")
     work = Path(tempfile.mkdtemp(prefix="eval-" + task_id + "-"))
     subprocess.run(
         ["rsync", "-a"] + RSYNC_EXCLUDES + [str(ROOT) + "/", str(work) + "/"],
@@ -63,9 +60,14 @@ def prepare(task_id, fx_dir, keep):
             cwd=str(work), capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(task_id + ": baseline patch failed: " + r.stderr)
-    check_dir = fx_dir / "testdata"  # testdata 目录不被 go 工具编译，仓门禁不受夹具影响
-    for src in sorted(check_dir.glob("*.go")):
-        shutil.copy(str(src), str(work / "examples" / "order" / src.name))
+    dst = (work / check_dir).resolve()
+    if not dst.is_relative_to(work.resolve()):
+        raise ValueError("check_dir resolves outside the workspace")
+    dst.mkdir(parents=True, exist_ok=True)
+    for src in sorted((fx_dir / "testdata").glob("*.go")):
+        if (dst / src.name).is_symlink():
+            raise ValueError("check file must not be a symlink")
+        shutil.copy(src, dst / src.name)
     return work
 
 
@@ -99,9 +101,15 @@ def main():
             failed.append(tid)
             continue
 
-        work = prepare(tid, fx, args.keep)
+        work = prepare(tid, fx, args.keep, t.get("check_dir", "examples/order"))
 
         raw_ok, raw_cmd, raw_out = run_batch(work, checks)
+        # v3 defects must fail a specific assertion. A build failure, unrelated
+        # panic, or unavailable dependency is not a valid reproduction.
+        marker = t.get("raw_fail_marker", "")
+        reproduced = not raw_ok and marker in raw_out
+        if not reproduced and marker:
+            print(f"{tid}: expected {marker!r}, got {raw_out[:500]!r}", file=sys.stderr)
 
         r = subprocess.run(
             ["git", "apply", "--whitespace=nowarn", str(ref.resolve())],
@@ -141,7 +149,9 @@ def main():
         if not ref_ok:
             entry["reference_fail_tail"] = ref_fail_out[:1500]
         report.append(entry)
-        ok = (not raw_ok) and ref_ok
+        if marker:
+            entry["raw_reproduced"] = reproduced
+        ok = reproduced and ref_ok
         print("CAL " + tid + " raw_fail=" + str(not raw_ok) + " ref_pass=" + str(ref_ok) + (" OK" if ok else " MISMATCH"))
         if not ok:
             failed.append(tid)

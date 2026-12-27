@@ -9,10 +9,12 @@ verify-only 占位（runner=verify-only 或缺 pass 字段）、缺字段、类�
 一律拒收：逐条写 stderr、整体退出码 1，绝不静默跳过——占位不得混入统计。
 配对语义：pair = (task, round) 在 harness-on 与 harness-off 两组均有完整样本；
 --require-pairs N 不足即拒收（缺一对即退出 1）。
-退出码：0=成表；1=存在拒收样本或配对不足；2=用法或输入目录错误。
+--protocol v3 启用严格配对与统计检验，--require-gates 强制完整任务集和 ROI 门禁。
+退出码：0=成表；1=存在拒收样本、配对不足或强制门禁失败；2=用法或输入目录错误。
 """
 import argparse
 import json
+import math
 import random
 import statistics
 import sys
@@ -71,7 +73,7 @@ def validate(sample):
     return None
 
 
-def load(results_dir):
+def load(results_dir, extra_check=None):
     """返回 (合法样本列表, 拒收列表[{file, reason}])。"""
     rows, rejected = [], []
     files = sorted(results_dir.glob("*.json"))
@@ -84,6 +86,8 @@ def load(results_dir):
             rejected.append({"file": f.name, "reason": "invalid JSON: " + str(e)})
             continue
         reason = validate(sample)
+        if reason is None and extra_check:
+            reason = extra_check(sample)
         if reason is not None:
             rejected.append({"file": f.name, "reason": reason})
             continue
@@ -166,8 +170,26 @@ def main():
     ap.add_argument("--input", default="evals/results", help="结果 JSON 目录")
     ap.add_argument("--require-pairs", type=int, default=0, help="最少完整配对数，不足即退出 1")
     ap.add_argument("--metrics", type=int, default=6, help="协议维度数，仅支持 6")
-    ap.add_argument("--out", default="evals/baseline.md", help="基线表输出路径")
+    ap.add_argument("--out", help="基线表输出路径")
+    ap.add_argument("--protocol", choices=("v2", "v3"), default="v2")
+    ap.add_argument("--tie-epsilon", type=float, help="v3 密度差容差，默认 0.05")
+    ap.add_argument("--rounds", type=int, help="v3 每题要求的完整配对轮数")
+    ap.add_argument("--require-gates", action="store_true", help="要求完整 v3 任务集，ROI 门禁失败时退出 1")
     args = ap.parse_args()
+    v3 = args.protocol == "v3"
+    out = Path(args.out or ("evals/baseline-v3.md" if v3 else "evals/baseline.md"))
+    if v3:
+        import paired
+        if args.tie_epsilon is None:
+            args.tie_epsilon = 0.05
+        if args.tie_epsilon < 0 or not math.isfinite(args.tie_epsilon):
+            ap.error("--tie-epsilon must be finite and nonnegative")
+        if args.rounds is not None and args.rounds < 1:
+            ap.error("--rounds must be positive")
+        if out.resolve() == Path(__file__).resolve().with_name("baseline-v2.md"):
+            ap.error("baseline-v2.md is frozen")
+    elif args.tie_epsilon is not None or args.rounds is not None or args.require_gates:
+        ap.error("--tie-epsilon, --rounds and --require-gates require --protocol v3")
 
     if args.metrics != 6:
         print("unsupported --metrics " + str(args.metrics) + ": only the 6-dim protocol is defined", file=sys.stderr)
@@ -177,7 +199,7 @@ def main():
         print("results dir missing: " + str(results_dir), file=sys.stderr)
         sys.exit(2)
 
-    rows, rejected = load(results_dir)
+    rows, rejected = load(results_dir, paired.validate if v3 else None)
     for r in rejected:
         print("REJECTED " + r["file"] + ": " + r["reason"], file=sys.stderr)
     if rejected:
@@ -187,7 +209,17 @@ def main():
         print("no samples in " + str(results_dir), file=sys.stderr)
         sys.exit(1)
 
-    pairs = count_pairs(rows)
+    passed = True
+    if v3:
+        try:
+            aligned = paired.align(rows, REQUIRED_GROUPS, args.rounds, args.require_gates)
+        except (ValueError, OSError) as exc:
+            sys.exit("refused: " + str(exc))
+        pairs = len(aligned)
+    else:
+        if any(row.get("protocol") == "v3" for row in rows):
+            sys.exit("refused: use --protocol v3 for v3 samples")
+        pairs = count_pairs(rows)
     if pairs < args.require_pairs:
         print("refused: pairs=" + str(pairs) + " < require-pairs=" + str(args.require_pairs), file=sys.stderr)
         sys.exit(1)
@@ -201,10 +233,13 @@ def main():
         if group_rows:
             table[g] = summarize_group(group_rows)
 
-    out = Path(args.out)
-    out.write_text(render(table, pairs, counts, results_dir))
-    print(out.read_text(), end="")
-    sys.exit(0)
+    report = render(table, pairs, counts, results_dir)
+    if v3:
+        supplement, passed = paired.report(aligned, args.tie_epsilon, args.require_gates)
+        report += supplement
+    out.write_text(report)
+    print(report, end="")
+    sys.exit(1 if args.require_gates and not passed else 0)
 
 
 if __name__ == "__main__":

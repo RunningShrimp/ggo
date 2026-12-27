@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-# gGo eval agent runner for the X-02 first measurement.
-# Protocol: evals/PROTOCOL.md cost caps + evals/README.md. New file; the six frozen scripts stay untouched.
-# Usage: python3 evals/runner.py --rounds 5 [--only T01] [--groups harness-on] [--workers 4]
+"""Run paired evaluations. See PROTOCOL.md for caps, isolation, and v3 commands."""
 import argparse
+import contextlib
 import json
 import os
 import shlex
@@ -16,11 +15,13 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+import probe
+
 ROOT = Path(__file__).resolve().parent.parent
 NL = chr(10)
 GATE_MARKS = ("go test", "go build", "go vet", "gofmt", "ggo check")
 EXCLUDES = [
-    ".git", ".gocache", ".gomodcache", "node_modules", ".env",
+    ".git", ".gocache", ".gomodcache", "node_modules", ".env", ".env.*", "*.log", "*.db*", "*.pid",
     ".v2c", ".mimosa", ".screenshots", ".worktrees",
     "evals", "ruoyi.db",
     "examples/ruoyi/ruoyi.db", "examples/ruoyi/ruoyi.db-shm", "examples/ruoyi/ruoyi.db-wal",
@@ -69,16 +70,16 @@ def load_env(path):
     return env
 
 
-def api_call(system, messages, retries=(5, 15, 30, 60, 120, 240)):
+def api_call(system, messages, tools=TOOLS, retries=(5, 15, 30, 60, 120, 240)):
     if API["provider"] == "openai":
-        return api_call_openai(system, messages, retries)
+        return api_call_openai(system, messages, tools, retries)
     url = API["base"].rstrip("/") + "/v1/messages"
     body = {
         "model": API["model"],
         "max_tokens": 16000,
         "system": system,
         "messages": messages,
-        "tools": TOOLS,
+        "tools": tools,
     }
     if API["thinking"]:
         body["thinking"] = {"type": "enabled", "budget_tokens": 10000}
@@ -147,16 +148,16 @@ def oai_messages(system, messages):
     return out
 
 
-def oai_tools():
+def oai_tools(tools=TOOLS):
     return [
         {"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}
-        for t in TOOLS
+        for t in tools
     ]
 
 
-def api_call_openai(system, messages, retries=(5, 15, 30, 60, 120, 240)):
+def api_call_openai(system, messages, tools=TOOLS, retries=(5, 15, 30, 60, 120, 240)):
     url = API["base"].rstrip("/") + "/chat/completions"
-    body = {"model": API["model"], "max_tokens": 16000, "messages": oai_messages(system, messages), "tools": oai_tools()}
+    body = {"model": API["model"], "max_tokens": 16000, "messages": oai_messages(system, messages), "tools": oai_tools(tools)}
     body["thinking"] = {"type": "enabled" if API["thinking"] else "disabled"}
     data = json.dumps(body).encode()
     last = None
@@ -221,12 +222,21 @@ def under(root, rel):
     return None
 
 
-def run_bash(command, cwd, timeout=180):
+def allows_loopback(task, cmd):
+    return bool(task and cmd in task.get("checks", []) + task.get("verify", []))
+
+
+def execute(work, command, *, isolated, timeout, loopback=False):
+    opts = dict(capture_output=True, text=True, errors="replace", timeout=timeout)
+    if isolated:
+        import isolation
+        return isolation.run(work, command, loopback=loopback, **opts)
+    return subprocess.run(command, shell=True, cwd=str(work), **opts)
+
+
+def run_bash(command, cwd, timeout=180, task=None):
     try:
-        p = subprocess.run(
-            command, shell=True, cwd=str(cwd), capture_output=True,
-            text=True, errors="replace", timeout=timeout,
-        )
+        p = execute(cwd, command, isolated=task is not None, timeout=timeout, loopback=allows_loopback(task, command))
         out = "exit=" + str(p.returncode) + NL + (p.stdout or "") + (p.stderr or "")
     except subprocess.TimeoutExpired:
         out = "exit=timeout after " + str(timeout) + "s"
@@ -235,7 +245,7 @@ def run_bash(command, cwd, timeout=180):
     return trunc(out, 3000)
 
 
-def prepare(task_id, fixture):
+def prepare(task_id, fixture, check_dir="examples/order"):
     base = Path(tempfile.mkdtemp(prefix="eval-" + task_id + "-"))
     work = base / "work"
     ref = base / "ref"
@@ -253,19 +263,25 @@ def prepare(task_id, fixture):
         )
         if r.returncode != 0:
             raise RuntimeError("baseline patch failed: " + r.stderr[:300])
-    td = ROOT / fixture / "testdata"
-    if td.is_dir():
-        dst = work / "examples" / "order"
-        dst.mkdir(parents=True, exist_ok=True)
-        for f in sorted(td.glob("*.go")):
-            shutil.copy2(f, dst / f.name)
+    restore_check_tests(dict(fixture=fixture, check_dir=check_dir), work)
     subprocess.run(["rsync", "-a", str(work) + "/", str(ref) + "/"], check=True, capture_output=True)
     return work, ref, base
 
 
-def build_system(group):
-    if group in SYSTEM_CACHE:
-        return SYSTEM_CACHE[group]
+def audit_root(task):
+    return "contrib/mcp" if task.get("check_dir") == "contrib/mcp" else "examples"
+
+
+def tools_for(task, group):
+    if task and group == "harness-on" and task["id"] in ("T11a", "T11b", "T13a", "T13b"):
+        return TOOLS + probe.TOOLS
+    return TOOLS
+
+
+def build_system(group, task=None):
+    key = (group, task.get("id"), task.get("check_dir")) if task else (group,)
+    if key in SYSTEM_CACHE:
+        return SYSTEM_CACHE[key]
     spec = (ROOT / "docs" / "core-api-spec.md").read_text(errors="replace")
     if group == "harness-on":
         rules = (
@@ -292,11 +308,25 @@ def build_system(group):
             "Use go build, go test and go vet to check your work. "
             "Work until the task is complete and its tests pass, then reply with a one-paragraph summary and no tool call."
         )
-    SYSTEM_CACHE[group] = s
+    if task and group == "harness-on":
+        module = audit_root(task)
+        s = s.split("Tooling:")[0] + (
+            "GGO010–014: require explicit RPC and MQ auth, keep network calls out of transactions, "
+            "use transactional outbox, supervised goroutines and bounded metric labels. "
+            "Use read_file/write_file directly. Audit changes with "
+            f"`go run ./cmd/ggo check --mode=audit --format=json --root {module}`."
+        )
+    if task:
+        checks = [c for c in task.get("checks", []) + task.get("verify", []) if "go test" in c]
+        s += NL + "Network is disabled except for the exact local test commands below and task probes." + NL + NL.join(checks)
+    SYSTEM_CACHE[key] = s
     return s
 
 
-def run_agent(system, work, prompt, cap_steps, cap_seconds, cap_tokens):
+def run_agent(system, work, prompt, cap_steps, cap_seconds, cap_tokens, task=None, group=""):
+    tools = tools_for(task, group)
+    session = probe.Session(work, task) if tools is not TOOLS else None
+    metrics = dict(smoke_calls=0, smoke_successes=0, trace_tool_calls=0)
     messages = [{"role": "user", "content": prompt}]
     turns = 0
     gate_turns = 0
@@ -307,7 +337,7 @@ def run_agent(system, work, prompt, cap_steps, cap_seconds, cap_tokens):
     transcript = []
     t0 = time.time()
     while turns < cap_steps and time.time() - t0 < cap_seconds and tokens < cap_tokens:
-        out, e = api_call(system, messages)
+        out, e = api_call(system, messages, tools)
         if e:
             error = e
             break
@@ -332,9 +362,19 @@ def run_agent(system, work, prompt, cap_steps, cap_seconds, cap_tokens):
                 gate_hit = any(g in cmd for g in GATE_MARKS)
                 if gate_hit:
                     is_gate = True
-                res = run_bash(cmd, work)
+                res = run_bash(cmd, work, task=task)
                 if gate_hit:
                     gate_results.append({"command": cmd, "passed": res.startswith("exit=0" + NL)})
+            elif session and name in ("ggo_smoke_call", "ggo_trace_inspect"):
+                smoke = name == "ggo_smoke_call"
+                metrics["smoke_calls" if smoke else "trace_tool_calls"] += 1
+                try:
+                    result = session.call(name)
+                    if smoke and 200 <= result["status"] < 300 and result.get("spans") and not result.get("trace_error"):
+                        metrics["smoke_successes"] += 1
+                    res = json.dumps(result, ensure_ascii=False)
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                    res = "probe error: " + trunc(exc, 800)
             elif name == "read_file":
                 p = under(work, str(inp.get("path") or ""))
                 if p is None:
@@ -366,7 +406,7 @@ def run_agent(system, work, prompt, cap_steps, cap_seconds, cap_tokens):
         messages.append({"role": "assistant", "content": blocks})
         messages.append({"role": "user", "content": results})
     return {
-        "turns": turns, "gate_turns": gate_turns, "tokens": tokens,
+        **metrics, "turns": turns, "gate_turns": gate_turns, "tokens": tokens,
         "gate_results": gate_results,
         "finished": finished, "error": error,
         "seconds": round(time.time() - t0, 1), "transcript": transcript,
@@ -379,19 +419,25 @@ def restore_check_tests(task, work):
         return
     td = ROOT / fixture / "testdata"
     if td.is_dir():
-        dst = work / "examples" / "order"
+        dst = work / task.get("check_dir", "examples/order")
+        if not under(work, dst) or dst.is_symlink():
+            raise ValueError("invalid fixture check_dir")
         dst.mkdir(parents=True, exist_ok=True)
         for f in sorted(td.glob("*.go")):
-            shutil.copy2(f, dst / f.name)
+            target = dst / f.name
+            if target.is_symlink() or not under(work, target):
+                raise ValueError("invalid behavior test path")
+            target.unlink(missing_ok=True)
+            shutil.copy2(f, target)
 
 
-def run_verify(task, work):
+def run_verify(task, work, isolated=False):
     restore_check_tests(task, work)
     results = []
     allpass = True
     for cmd in task.get("verify") or []:
         try:
-            p = subprocess.run(cmd, shell=True, cwd=str(work), capture_output=True, text=True, errors="replace", timeout=600)
+            p = execute(work, cmd, isolated=isolated, timeout=600, loopback=allows_loopback(task, cmd))
             ok = p.returncode == 0
             tail = "" if ok else trunc((p.stdout or "") + (p.stderr or ""), 1500)
         except subprocess.TimeoutExpired:
@@ -405,10 +451,11 @@ def run_verify(task, work):
     return allpass, results
 
 
-def count_violations(work):
-    cmd = "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../examples"
+def count_violations(work, task=None):
+    isolated = task is not None
+    cmd = "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../" + audit_root(task or {})
     try:
-        p = subprocess.run(cmd, shell=True, cwd=str(work), capture_output=True, text=True, errors="replace", timeout=600)
+        p = execute(work, cmd, isolated=isolated, timeout=600)
         if not (p.stdout or "").strip():
             return 0, 0, "empty stdout: " + (p.stderr or "")[:200]
         d = json.loads(p.stdout)
@@ -428,6 +475,8 @@ SOURCE_EXTS = (".go", ".mod", ".sum", ".json", ".yaml", ".yml")
 def changed_lines(ref, work):
     cmd = "diff -ruN " + shlex.quote(str(ref)) + " " + shlex.quote(str(work))
     p = subprocess.run(cmd, shell=True, capture_output=True, text=True, errors="replace")
+    if p.returncode not in (0, 1):
+        raise RuntimeError("diff failed: " + p.stderr[:200])
     n = 0
     skip_file = False
     for line in p.stdout.splitlines():
@@ -454,12 +503,16 @@ def run_sample(task, group, rnd, out_dir, opts):
     name = task["id"] + "-" + group + "-r" + str(rnd)
     dst = Path(out_dir) / (name + ".json")
     if dst.exists():
-        try:
-            if "pass" in json.loads(dst.read_text()):
-                print("skip existing " + name, flush=True)
-                return None
-        except Exception:
-            pass
+        prev = json.loads(dst.read_text())
+        if opts.protocol == "v3":
+            import paired
+            invalid = (paired.validate(prev) or (prev["task"], prev["group"], prev["round"]) != (task["id"], group, rnd)
+                       or prev["model"] != API["model"] or prev.get("thinking") != API["thinking"])
+            if invalid:
+                raise ValueError(f"incompatible or incomplete sample: {name}")
+        if "pass" in prev:
+            print("skip existing " + name, flush=True)
+            return None
     t0 = time.time()
     sample = {
         "task": task["id"], "group": group, "round": rnd,
@@ -470,20 +523,28 @@ def run_sample(task, group, rnd, out_dir, opts):
     }
     base = None
     try:
-        work, ref, base = prepare(task["id"], task.get("fixture") or "")
-        system = build_system(group)
+        v3 = opts.protocol == "v3"
+        work, ref, base = prepare(task["id"], task.get("fixture") or "", task.get("check_dir", "examples/order"))
+        if v3:
+            import isolation
+            sample.update(protocol="v3", trace_tool_calls=0, smoke_calls=0, smoke_successes=0)
+            isolation.seed_cache(work, opts.warmed)
+        system = build_system(group, task if v3 else None)
         prompt = (
             task["prompt"] + NL + NL
             + "Repository working copy root: " + str(work)
             + " (bash runs with this directory as cwd; read_file and write_file resolve paths under it)."
         )
         cap_tokens = int(task.get("cap_tokens") or opts.tokens)
-        agent = run_agent(system, work, prompt, opts.steps, opts.minutes * 60, cap_tokens)
+        agent = run_agent(system, work, prompt, opts.steps, opts.minutes * 60, cap_tokens, task if v3 else None, group)
+        if v3:
+            for field in ("smoke_calls", "smoke_successes", "trace_tool_calls"):
+                sample[field] = agent[field]
         tax = 0.0
         if agent["turns"] > 0:
             tax = round(agent["gate_turns"] / agent["turns"], 4)
-        passed, verify_results = run_verify(task, work)
-        violations, compile_errors, audit_error = count_violations(work)
+        passed, verify_results = run_verify(task, work, isolated=v3)
+        violations, compile_errors, audit_error = count_violations(work, task if v3 else None)
         nlines = changed_lines(ref, work)
         sample.update({
             "pass": bool(passed),
@@ -521,11 +582,21 @@ def run_sample(task, group, rnd, out_dir, opts):
     return sample
 
 
+def protocol_paths(protocol, tasks, out):
+    tasks = tasks or f"evals/tasks_{protocol}.json"
+    out = out or f"evals/results-{protocol}"
+    other = "v2" if protocol == "v3" else "v3"
+    if Path(tasks).name == f"tasks_{other}.json" or (ROOT / out).resolve().is_relative_to((ROOT / f"evals/results-{other}").resolve()):
+        raise ValueError("cannot mix v2 and v3 inputs or outputs")
+    return tasks, out
+
+
 def main():
     global API
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tasks", default="evals/tasks_v2.json")
-    ap.add_argument("--out", default="evals/results-v2")
+    ap.add_argument("--protocol", choices=["v2", "v3"], default="v2")
+    ap.add_argument("--tasks")
+    ap.add_argument("--out")
     ap.add_argument("--rounds", type=int, default=5)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--groups", default="harness-on,harness-off")
@@ -537,6 +608,10 @@ def main():
     ap.add_argument("--channel", default="minimax", choices=["minimax", "glm"])
     ap.add_argument("--thinking", default="env", choices=["env", "on", "off"])
     opts = ap.parse_args()
+    try:
+        opts.tasks, opts.out = protocol_paths(opts.protocol, opts.tasks, opts.out)
+    except ValueError as exc:
+        ap.error(str(exc))
 
     env = load_env(ROOT / ".env")
     if opts.channel == "glm":
@@ -572,6 +647,28 @@ def main():
     out_dir = Path(opts.out) if os.path.isabs(opts.out) else ROOT / opts.out
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    if not wanted or not groups or not set(groups) <= {"harness-on", "harness-off"} or opts.rounds <= 0:
+        ap.error("expected tasks, valid groups and positive rounds")
+    with contextlib.ExitStack() as stack:
+        if opts.protocol == "v3":
+            opts.warmed = stack.enter_context(warm_cache())
+        return batch(wanted, groups, out_dir, opts)
+
+
+@contextlib.contextmanager
+def warm_cache():
+    import isolation
+    work, _, base = prepare("warm", "")
+    try:
+        for cmd in ("go test -race ./examples/order ./examples/cmd/devshop ./contrib/mcp/...",
+                    "go run ./cmd/ggo check --mode=audit --format=json --root examples"):
+            isolation.run(work, cmd, timeout=600, check=True, loopback=True)
+        yield work
+    finally:
+        shutil.rmtree(base)
+
+
+def batch(wanted, groups, out_dir, opts):
     jobs = []
     for t in wanted:
         for g in groups:
@@ -580,21 +677,25 @@ def main():
     print("planned samples: " + str(len(jobs)), flush=True)
     ok_count = 0
     ran = 0
+    errors = 0
     with ThreadPoolExecutor(max_workers=opts.workers) as pool:
         futs = {pool.submit(run_sample, t, g, r, str(out_dir), opts): (t["id"], g, r) for t, g, r in jobs}
         for f in as_completed(futs):
             try:
                 s = f.result()
             except Exception as e:
+                errors += 1
                 print("sample " + str(futs[f]) + " crashed: " + str(e), flush=True)
                 continue
             if s is None:
                 continue
             ran += 1
+            if s.get("audit_error") or s.get("agent_error"):
+                errors += 1
             if s["pass"]:
                 ok_count += 1
     print("summary: ran=" + str(ran) + " pass=" + str(ok_count) + " of planned=" + str(len(jobs)), flush=True)
-    return 0
+    return int(opts.protocol == "v3" and errors > 0)
 
 
 if __name__ == "__main__":

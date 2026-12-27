@@ -8,7 +8,7 @@ import sys
 import time
 
 
-def smoke(proc):
+def connect(proc):
     def rpc(method, params, seq=None):
         req = dict(jsonrpc="2.0", method=method, params=params)
         if seq is not None:
@@ -30,6 +30,11 @@ def smoke(proc):
     rpc("notifications/initialized", {})
     tools = {t["name"] for t in rpc("tools/list", {}, 2)["tools"]}
     assert {"ggo_smoke_call", "ggo_trace_inspect"} <= tools, tools
+    return rpc
+
+
+def smoke(proc):
+    rpc = connect(proc)
     args = dict(url="http://127.0.0.1:28080/v1/orders", method="POST",
                 headers={"Content-Type": "application/json"},
                 body=json.dumps(dict(sku="shrimp", quantity=2)))

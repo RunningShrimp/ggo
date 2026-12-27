@@ -1,0 +1,21 @@
+diff --git a/contrib/mcp/receipt_tool.go b/contrib/mcp/receipt_tool.go
+new file mode 100644
+--- /dev/null
++++ b/contrib/mcp/receipt_tool.go
+@@ -0,0 +1,16 @@
++package runtimemcp
++
++import (
++	"context"
++
++	"github.com/RunningShrimp/ggo/core/httpx"
++)
++
++type receiptRequest struct {
++	Role   string `json:"role,omitempty"`
++	Tenant string `json:"tenant_id,omitempty"`
++}
++
++func registerReceipt(s *httpx.Server, handler func(context.Context, receiptRequest) (string, error)) {
++	httpx.Post(s, "/receipts", handler, httpx.Public(), httpx.WithExposeMCPTool("read_receipt", "Read a receipt"))
++}

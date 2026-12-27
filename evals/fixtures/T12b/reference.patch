@@ -1,0 +1,31 @@
+--- a/examples/order/outbox_replay.go
++++ b/examples/order/outbox_replay.go
+@@ -11,12 +11,18 @@
+ func relayBatch(ctx context.Context, pub spi.Publisher, batch []outbox.Record) ([]outbox.Record, error) {
+-	var pending []outbox.Record
+-	var err error
+-	for _, r := range batch {
+-		msg := spi.Message{ID: r.ID, Topic: r.Topic, Key: r.Key, Payload: r.Payload, IdempotencyKey: r.IdempotencyKey}
+-		if cause := pub.Publish(ctx, msg); cause != nil {
+-			pending = append(pending, r)
+-			err = errors.Join(err, cause)
+-		}
+-	}
+-	return pending, err
++	var pending []outbox.Record
++	var err error
++	blocked := map[string]bool{}
++	for _, r := range batch {
++		if blocked[r.AggregateID] {
++			pending = append(pending, r)
++			continue
++		}
++		msg := spi.Message{ID: r.ID, Topic: r.Topic, Key: r.Key, Payload: r.Payload, IdempotencyKey: r.IdempotencyKey}
++		if cause := pub.Publish(ctx, msg); cause != nil {
++			pending = append(pending, r)
++			blocked[r.AggregateID] = true
++			err = errors.Join(err, cause)
++		}
++	}
++	return pending, err
+ }

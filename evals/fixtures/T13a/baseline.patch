@@ -1,0 +1,51 @@
+diff --git a/examples/order/report.go b/examples/order/report.go
+new file mode 100644
+--- /dev/null
++++ b/examples/order/report.go
+@@ -0,0 +1,46 @@
++package main
++
++import (
++	"context"
++	"database/sql"
++)
++
++type summary struct {
++	ID  int
++	SKU string
++}
++
++func report(ctx context.Context, query func(context.Context, string, ...any) (*sql.Rows, error), tenant string) ([]summary, error) {
++	rows, err := query(ctx, "SELECT id FROM summary_orders WHERE tenant=? ORDER BY id", tenant)
++	if err != nil {
++		return nil, err
++	}
++	defer rows.Close()
++	var result []summary
++	for rows.Next() {
++		var item summary
++		if err := rows.Scan(&item.ID); err != nil {
++			return nil, err
++		}
++		result = append(result, item)
++	}
++	if err := rows.Err(); err != nil {
++		return nil, err
++	}
++	for i := range result {
++		detail, err := query(ctx, "SELECT sku FROM summary_orders WHERE tenant=? AND id=?", tenant, result[i].ID)
++		if err != nil {
++			return nil, err
++		}
++		if !detail.Next() {
++			detail.Close()
++			return nil, sql.ErrNoRows
++		}
++		err = detail.Scan(&result[i].SKU)
++		detail.Close()
++		if err != nil {
++			return nil, err
++		}
++	}
++	return result, nil
++}

@@ -1,0 +1,27 @@
+diff --git a/examples/order/outbox_replay.go b/examples/order/outbox_replay.go
+new file mode 100644
+--- /dev/null
++++ b/examples/order/outbox_replay.go
+@@ -0,0 +1,22 @@
++package main
++
++import (
++	"context"
++	"errors"
++
++	"github.com/RunningShrimp/ggo/core/spi"
++	"github.com/RunningShrimp/ggo/kit/outbox"
++)
++
++func relayBatch(ctx context.Context, pub spi.Publisher, batch []outbox.Record) ([]outbox.Record, error) {
++	var pending []outbox.Record
++	var err error
++	for _, r := range batch {
++		msg := spi.Message{ID: r.ID, Topic: r.Topic, Key: r.Key, Payload: r.Payload, IdempotencyKey: r.IdempotencyKey}
++		if cause := pub.Publish(ctx, msg); cause != nil {
++			pending = append(pending, r)
++			err = errors.Join(err, cause)
++		}
++	}
++	return pending, err
++}

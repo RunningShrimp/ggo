@@ -1,0 +1,61 @@
+--- a/examples/order/payment_replay.go
++++ b/examples/order/payment_replay.go
+@@ -3,29 +3,31 @@
+ import (
+-	"context"
+-	"crypto/rand"
+-	"database/sql"
+-
+-	"github.com/RunningShrimp/ggo/core/contract"
+-	"github.com/RunningShrimp/ggo/core/spi"
+-)
+-
+-func charge(ctx context.Context, db *sql.DB, m *spi.CallMeta, orderID string, cents int) error {
+-	tenant := contract.TenantFromContext(ctx)
+-	key := rand.Text()
+-	if tenant == "" || key == "" {
+-		return contract.NewError(contract.KindInvalidArgument, "PAYMENT_SCOPE", "missing payment scope")
+-	}
+-	_, err := db.ExecContext(ctx, "INSERT INTO payments(tenant,payment_key,order_id,cents) VALUES (?,?,?,?) ON CONFLICT(tenant,payment_key) DO NOTHING", tenant, key, orderID, cents)
+-	if err != nil {
+-		return err
+-	}
+-	var order string
+-	var amount int
+-	if err := db.QueryRowContext(ctx, "SELECT order_id,cents FROM payments WHERE tenant=? AND payment_key=?", tenant, key).Scan(&order, &amount); err != nil {
+-		return err
+-	}
+-	if order != orderID || amount != cents {
+-		return contract.NewError(contract.KindConflict, "PAYMENT_CONFLICT", "key already used for another payment")
+-	}
+-	return nil
++	"context"
++	"database/sql"
++
++	"github.com/RunningShrimp/ggo/core/contract"
++	"github.com/RunningShrimp/ggo/core/spi"
++)
++
++func charge(ctx context.Context, db *sql.DB, m *spi.CallMeta, orderID string, cents int) error {
++	tenant := contract.TenantFromContext(ctx)
++	var key string
++	if m != nil {
++		key = m.IdempotencyKey
++	}
++	if tenant == "" || key == "" {
++		return contract.NewError(contract.KindInvalidArgument, "PAYMENT_SCOPE", "missing payment scope")
++	}
++	_, err := db.ExecContext(ctx, "INSERT INTO payments(tenant,payment_key,order_id,cents) VALUES (?,?,?,?) ON CONFLICT(tenant,payment_key) DO NOTHING", tenant, key, orderID, cents)
++	if err != nil {
++		return err
++	}
++	var order string
++	var amount int
++	if err := db.QueryRowContext(ctx, "SELECT order_id,cents FROM payments WHERE tenant=? AND payment_key=?", tenant, key).Scan(&order, &amount); err != nil {
++		return err
++	}
++	if order != orderID || amount != cents {
++		return contract.NewError(contract.KindConflict, "PAYMENT_CONFLICT", "key already used for another payment")
++	}
++	return nil
+ }
