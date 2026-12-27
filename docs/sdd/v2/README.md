@@ -74,6 +74,8 @@ flowchart LR
 | `kit/defaults` | `EnterpriseSuite`, `WithReadinessGate()`, `WithHTTP(register func(*httpx.Server), opts ...httpx.Option)` | Stage 1（受零跨 `kit` 约束：仅依赖 `core` 契约插槽，一键装配见可选 `contrib/defaults`） |
 | `kit/config` | `LoadLayered[T]`, `WithRoot`, `WithSources`, `OnChangeFunc[T]`, `(*Dynamic[T]).OnChange` | Stage 1 |
 | `kit/outbox` | `Store`, `Relay`, `InboxStore` | Stage 2 |
+| `kit/outbox` | `DBTX`, `TxExtractor`, `Record`, `ClaimRequest`, `Status`（`StatusPending`、`StatusLeased`、`StatusPublished`、`StatusDeadLetter`） | Stage 2 事务边界与消息租约 |
+| `kit/outbox` | `Dialect`（`DialectPostgres`、`DialectSQLite`）、`SQLStore`、`SQLStoreOption`、`NewSQLStore`、`WithDB`、`WithDialect`、`WithTableName`、`WithInboxTableName`、`WithTxExtractor`、`WithDefaultMaxAttempts` | Stage 2 SQL 实现遵循 `Store` 的 `Enqueue`、`Claim`、`MarkPublished`、`Reschedule` 和 `MarkDeadLetter` 签名 |
 | `kit/resilience` | `IdempotencyMiddleware` | Stage 2 |
 
 ### 2.3 `contrib/*` 扩展模块
