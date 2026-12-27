@@ -2,14 +2,23 @@
 
 本文件记录面向用户的可见变更。版本遵循[决策 1 兼容策略](docs/roadmap-2027.md)：补丁版本保持兼容；破坏性变更仅进次版本，并提前声明弃用与迁移说明。
 
-## 未发布
+## v0.6.0-rc.2 (2026-12-27)
 
-详见[审查与迁移说明](docs/architecture-review-v0.4.md)。以下行为变化应在次版本发布前核对。
+预发布版本（保留远端 `v0.6.0-rc` 标签不动）。详见[架构审查与迁移说明](docs/architecture-review-v0.4.md)与 [v0.5 审查记录](docs/architecture-review-v0.5.md)。
 
-- 每个 App 在 NewApp 内只构建一次全局中间件，依赖 OnStart 的资源须在处理请求时读取。单校验器拒绝有类型的 nil 与冲突策略。跨选项重名模块、重复启动已启动模块会报错。仅有关闭钩子的模块也会逆序清理。
-- `TxManager` 拒绝跨连接池嵌套事务。外部事务可用 `sqltx.WithTx(ctx, db, tx)` 标记归属。其他池上的直接操作独立提交。
-- 工作池取消后拒绝入队，排空已接收的任务。熔断器忽略旧轮次的迟到结果，`IsFailure` 需支持并发。Retry 尊重预取消与退避上限。
-- CLI 和 MCP 统一处理不确定的认证声明，审计修复应用模块路径和输出截断漏报。订单示例按租户划分访问范围。
+- **破坏性架构重组（Multi-Module `go.work` & 微内核减重）**：工作区拆分为 19 个 Go 模块（根模块、`core/`、`kit/`、`testkit/`、`analyzer/`、`cmd/ggo/`、11 个 `contrib/*`、2 个 `examples/*`）。`core/` 拆分为 `spi`、`errors`、`httpx`、`host` 四层，保持零第三方运行时依赖与零 `unsafe`；5 个核心模块非测试代码收口至 `7,985 / 8,050` 行（`core=2,800`、`kit=2,298`、`analyzer=1,087`、`testkit=350`、`cmd/ggo=1,450`）。
+- **核心生命周期与运行时硬化**：
+  - 每个 App 在 `NewApp` 内只构建一次全局中间件，依赖 `OnStart` 的资源须在处理请求时读取；单校验器拒绝有类型的 nil 与冲突策略；跨选项重名模块、重复启动已启动模块会报错；仅有关闭钩子的模块也会逆序清理。
+  - `TxManager` 拒绝跨连接池嵌套事务；外部事务可用 `sqltx.WithTx(ctx, db, tx)` 标记归属；其他池上的直接操作独立提交。
+  - 工作池取消后拒绝入队并排空已接收任务；熔断器忽略旧轮次迟到结果（`IsFailure` 需支持并发）；Retry 尊重预取消与退避上限。
+  - 接线 `host.WithConfigHandler`（Phase 1 `Load` 与 `Watch` 纳入 `serveWG` 生命周期管理）。
+- **11 个 `contrib/*` 生态插件与 Clean Arch 双形态装配**：新增 `contrib/auth/oidc`、`contrib/broker/nats`、`contrib/config/nacos`、`contrib/config/yaml`、`contrib/data/pgx`、`contrib/obs/otel`、`contrib/obs/prom`、`contrib/openapi`、`contrib/registry/nacos`、`contrib/resilience/redis`、`contrib/transport/grpc`。`examples/cmd/monolith` 与 `examples/cmd/order-svc` 演示同一订单领域核心的单体/微服务双形态装配（含 `OutboxRelay` 与 Nacos/NATS/Prom/OpenAPI/YAML 接线）；新增 `examples/interop-nacos-java` 互操作示例；订单示例按租户划分访问范围；RuoYi 前端改为 `scripts/fetch-ruoyi-ui.sh` 按需拉取。
+- **官方 MCP SDK 与 Harness 升级**：`cmd/ggo` 切换至官方 `github.com/modelcontextprotocol/go-sdk`；CLI 和 MCP 统一处理不确定的认证声明，修复应用模块路径与输出截断漏报；升级 `GGO001–GGO009` 静态门禁与多模块 `scripts/ci_local.sh`。清理全仓孤岛/死代码（`spi.FormatTOML`、`host.EndpointAddr.Metadata`、`analyzer.Report.Marshal`、`nacosWatcher.{group,namespace}`、退役脚本与旧版 v1 评测资产），补齐 `core/`、`kit/`、`testkit/`、`contrib/*` 与订单模块零覆盖公共 API 单测。
+- **v2 评测基线（`GLM-5.3-flash`，130 样本，`--thinking off`，0 错误）**：`pass_at_1` `0.8923` vs `0.8154`（+7.69pp）、`rework_rate` `0.1231` vs `0.2154`（-42.9%）、`tokens_median` `83,090` vs `95,389`（-12.9%）、`violation_density` `0.3246` vs `0.3212`（1 vs 1 持平，REQ-SEC-014 3/4 达标）。
+- **发版说明与已知限制**：
+  - 本版为 Prerelease；根标签 `v0.6.0-rc.2` 与 16 个子模块标签（`core/`、`kit/`、`testkit/`、`analyzer/`、`cmd/ggo/` 及 11 个 `contrib/*`）已同步发布，内部 `require` 已对齐至 `v0.6.0-rc.2`。
+  - 外部 `go get github.com/RunningShrimp/ggo/core@v0.6.0-rc.2` 可直接消费；`kit/`、`testkit/`、`cmd/ggo/`、`contrib/*` 因保留本地 `replace` 指向仓库内相对路径，外部直接安装需使用 `replace` 或源码构建。
+  - GitHub Actions 计费锁期间以 `bash scripts/ci_local.sh`（19/19 模块）为权威本地门禁。
 
 ## v0.4.0 (2026-12-17)
 

@@ -122,7 +122,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	docs, err := openapi.NewHandler(
 		openapi.WithServer(httpSrv),
 		openapi.WithTitle("gGo Order Service"),
-		openapi.WithVersion("0.6.0-rc"),
+		openapi.WithVersion("0.6.0-rc.2"),
 	)
 	if err != nil {
 		return err
@@ -180,7 +180,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		}
 		components = append(components, reg, cfgSrc)
 		hOpts = append(hOpts,
-			host.WithRegistry(reg, spi.ServiceInstance{Name: "order-svc", Version: "0.6.0-rc"}),
+			host.WithRegistry(reg, spi.ServiceInstance{Name: "order-svc", Version: "0.6.0-rc.2"}),
 			host.WithConfigSource(cfgSrc),
 			host.WithConfigHandler(func(c context.Context, ev spi.ConfigEvent) error {
 				logger.InfoContext(c, "nacos config event", "bytes", len(ev.Data), "version", ev.Version)

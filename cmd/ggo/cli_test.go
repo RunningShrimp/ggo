@@ -18,8 +18,8 @@ func TestVersionAndUsage(t *testing.T) {
 			t.Fatalf("version rc=%d", rc)
 		}
 	})
-	if !strings.Contains(out, "0.6.0-rc") {
-		t.Fatalf("expected version 0.6.0-rc, got %q", out)
+	if !strings.Contains(out, "0.6.0-rc.2") {
+		t.Fatalf("expected version 0.6.0-rc.2, got %q", out)
 	}
 	help := captureStdout(t, func() {
 		if rc := run([]string{"help"}); rc != 0 {

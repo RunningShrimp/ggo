@@ -92,7 +92,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	docs, err := openapi.NewHandler(
 		openapi.WithServer(srv),
 		openapi.WithTitle("gGo Order Monolith"),
-		openapi.WithVersion("0.6.0-rc"),
+		openapi.WithVersion("0.6.0-rc.2"),
 	)
 	if err != nil {
 		return err
