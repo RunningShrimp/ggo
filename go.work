@@ -16,6 +16,7 @@ use (
 	./contrib/openapi
 	./contrib/registry/nacos
 	./contrib/resilience/redis
+	./contrib/transport/connect
 	./contrib/transport/grpc
 	./core
 	./examples

@@ -70,7 +70,7 @@ flowchart LR
 | `kit/obs` | `TraceBuffer` | Stage 3（仅 loopback + `GGO_DEV_TRACE_INSPECT=1` 启用） |
 | `testkit/spitest` | `TxProbe`（`Insert(ctx context.Context, key string) error`、`Exists(ctx context.Context, key string) (bool, error)`） | Stage 0 事务可见性探针 |
 | `testkit/spitest` | `TestConfigSource`, `TestRegistryDiscovery`, `TestTxManager`, `TestLimiter`, `TestBroker`, `TestComponentLifecycle` | Stage 0 |
-| `kit/client` | `Selector`, `NewSelector`, `Balancer`（`P2C`, `WRR`）, `Filter`, `ErrNoMatchingInstances`, `OutboundClient`, `GRPCResolverBuilder` | Stage 1 |
+| `kit/client` | `Selector`, `NewSelector(opts ...SelectorOption)`, `WithDiscovery(spi.Discovery)`, `WithSwimlaneFallback`, `NewGRPCResolverBuilder(opts ...ResolverOption)`, `WithResolverSelector(*Selector)`, `Balancer`（`P2C`, `WRR`）, `Filter`, `ErrNoMatchingInstances`, `OutboundClient`, `GRPCResolverBuilder` | Stage 1 |
 | `kit/defaults` | `EnterpriseSuite` | Stage 1（受零跨 `kit` 约束：仅依赖 `core` 契约插槽，一键装配见可选 `contrib/defaults`） |
 | `kit/config` | `LoadLayered[T]`, `(*Dynamic[T]).OnChange` | Stage 1 |
 | `kit/outbox` | `Store`, `Relay`, `InboxStore` | Stage 2 |
@@ -82,13 +82,14 @@ flowchart LR
 |---|---|---|
 | `contrib/broker/nats` | Stage 0 | `WithJetStream(opts ...JetStreamOption) Option`、`WithStream(name string, subjects ...string) JetStreamOption`、`WithMaxDeliver(n int) JetStreamOption`、`(*Broker).Conn`、`(*Broker).JetStream` |
 | `contrib/resilience/redis` | Stage 0 | `(*Limiter).Client` |
-| `contrib/transport/connect` | Stage 1 | 原生挂载 `core/httpx` 的 Connect/gRPC/gRPC-Web 适配器 |
-| `contrib/broker/watermill` | Stage 1 | 万能消息桥（15+ Broker + CloudEvents + `watermill-sql`） |
-| `contrib/broker/kafka` | Stage 1 | 纯 Go `twmb/franz-go` 高吞吐原生 Kafka 适配器 |
+| `contrib/transport/connect` | Stage 1 | `connecttransport.Adapter.Mount` 使用 `opts ...httpx.EndpointOption` 挂载 Connect/gRPC/gRPC-Web |
+| `contrib/broker/watermill` | Stage 1 | `watermillbroker.Broker.Subscribe` / `SubscribeDelivery` 对齐 `spi.Subscriber` / `spi.DeliverySubscriber`。SQL 桥 `NewSQLOutboxBridge(opts ...SQLBridgeOption)` 由 `WithSQLExecutor` 注入 DB 或 Tx |
+| `contrib/broker/kafka` | Stage 1 | `kafkabroker.Broker.Subscribe` / `SubscribeDelivery` 对齐 `spi.Subscriber` / `spi.DeliverySubscriber`（纯 Go `twmb/franz-go`） |
 | `contrib/config/koanf` | Stage 1 | 万能配置桥（20+ 配置源） |
-| `contrib/config/k8s` | Stage 1 | 零 `client-go` 依赖的 ConfigMap/Secret 原子符号链接监听 |
+| `contrib/config/k8s` | Stage 1 | 零 `client-go` 依赖的 ConfigMap/Secret 原子符号链接监听（`OnStart`、`OnStop`、`Health`） |
 | `contrib/registry/etcd` | Stage 1 | `etcd/clientv3` 租约注册与 Watch |
 | `contrib/resilience/sentinel` | Stage 1 | `alibaba/sentinel-golang` 动态流控适配器 |
+| `contrib/defaults` | Stage 1 | `NewEnterpriseHostSuite(opts ...Option)`（方案 A 的可选装配层） |
 | `contrib/flags/openfeature` | Stage 2 | CNCF OpenFeature Go SDK 领域级特性开关 |
 | `contrib/mcp` | Stage 3 | 基于 `EndpointMeta` 与 `spi.Invoker` 的运行时 MCP Server |
 | `contrib/ai` | Stage 3 | 可选 LLM 客户端观测（OTel GenAI 语义 + SSE 取消级联） |

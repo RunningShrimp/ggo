@@ -1,0 +1,84 @@
+package connecttransport
+
+import (
+	"encoding/json"
+	"errors"
+
+	"connectrpc.com/connect"
+	"github.com/RunningShrimp/ggo/core/contract"
+	"google.golang.org/protobuf/types/known/structpb"
+)
+
+func status(k contract.ErrorKind) connect.Code {
+	switch k {
+	case contract.KindInvalidArgument:
+		return connect.CodeInvalidArgument
+	case contract.KindUnauthenticated:
+		return connect.CodeUnauthenticated
+	case contract.KindForbidden:
+		return connect.CodePermissionDenied
+	case contract.KindNotFound:
+		return connect.CodeNotFound
+	case contract.KindConflict:
+		return connect.CodeAlreadyExists
+	case contract.KindRateLimited:
+		return connect.CodeResourceExhausted
+	case contract.KindUnavailable:
+		return connect.CodeUnavailable
+	default:
+		return connect.CodeInternal
+	}
+}
+
+func ToConnectError(err error, mapper contract.ErrorMapper) *connect.Error {
+	if err == nil {
+		return nil
+	}
+	e, _ := contract.ResolveError(err, mapper)
+	if !e.Kind().Public() {
+		return connect.NewError(connect.CodeInternal, errors.New("internal server error"))
+	}
+	out := connect.NewError(status(e.Kind()), errors.New(e.Message()))
+	fields := []any{}
+	for _, v := range e.Fields() {
+		fields = append(fields, map[string]any{"field": v.Field, "rule": v.Rule, "message": v.Message})
+	}
+	s, detailErr := structpb.NewStruct(map[string]any{"code": e.Code(), "hint": e.Hint(), "fields": fields})
+	if detailErr == nil {
+		if d, x := connect.NewErrorDetail(s); x == nil {
+			out.AddDetail(d)
+		}
+	}
+	return out
+}
+
+func FromConnectError(err error) *contract.Error {
+	if err == nil {
+		return nil
+	}
+	var ce *connect.Error
+	if errors.As(err, &ce) && ce != nil {
+		for _, k := range []contract.ErrorKind{contract.KindInvalidArgument, contract.KindUnauthenticated, contract.KindForbidden, contract.KindNotFound, contract.KindConflict, contract.KindRateLimited, contract.KindUnavailable} {
+			if status(k) != ce.Code() {
+				continue
+			}
+			for _, d := range ce.Details() {
+				value, _ := d.Value()
+				st, ok := value.(*structpb.Struct)
+				if !ok {
+					continue
+				}
+				var info struct {
+					Code, Hint string
+					Fields     []contract.FieldViolation
+				}
+				raw, e := st.MarshalJSON()
+				if e == nil && json.Unmarshal(raw, &info) == nil && info.Code != "" {
+					return contract.NewError(k, info.Code, ce.Message()).WithHint(info.Hint).WithViolations(info.Fields...)
+				}
+			}
+			return contract.NewError(k, "", ce.Message())
+		}
+	}
+	return contract.NewError(contract.KindInternal, "", "internal server error")
+}
