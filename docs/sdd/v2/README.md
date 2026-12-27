@@ -117,6 +117,7 @@ flowchart LR
 | `cmd/ggo/internal/contract` | `ServiceNode`, `TopologyEdge`, `MapReport.Services`, `MapReport.Edges`, `MapReport.Impact`, `Operation.Parameters[].Schema json.RawMessage` 和 Stage 2 §3.6.1 定义的六个 Delta 类型常量 | Stage 2 |
 | `cmd/ggo` | `ggo delta --kind openapi\|proto\|asyncapi`, `ggo docs`, `ggo check --workspace`, `ggo map --workspace` | Stage 2 |
 | `cmd/ggo` | `ggo dev`, `ggo dev status --format=json`, `ggo dev down`, `ggo docs --otel-weaver`, `--weaver-check` | Stage 3 |
+| `cmd/ggo/internal/weaver` | `Registry(raw any, eps []contract.Endpoint) ([]byte, error)`, `Manifest` | Stage 3 §3.3.3 |
 | `cmd/ggo/internal/dev` | `Config`, `DashboardSpec`, `DepSpec`, `ServiceSpec`, `Option`, `WithConfigPath`, `WithPodmanBin`, `WithShutdownTimeout`, `WithOutput`, `Runner`, `NewRunner`, `CheckPorts`, `Run`, `Down`, `Status`, `PortConflict{Port, Network, Reason}`, `StatusReport{Project, Containers, Services}` | Stage 3 §3.1.3 |
 | `cmd/ggo/mcp` | `ggo_trace_inspect`, `ggo_smoke_call` | Stage 3 |
 | `cmd/ggo/internal/contract` | `(*Snapshot).CheckResponse(method, path string, status int, mediaType string, body []byte) error` | Stage 3，运行时调用复用快照的路径、响应与本地 Schema 引用解析 |

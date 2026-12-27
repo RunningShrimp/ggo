@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/json"
@@ -16,8 +17,10 @@ import (
 	"slices"
 	"strings"
 	"text/template"
+	"time"
 
 	"github.com/RunningShrimp/ggo/cmd/ggo/internal/contract"
+	"github.com/RunningShrimp/ggo/cmd/ggo/internal/weaver"
 	"golang.org/x/mod/modfile"
 )
 
@@ -184,6 +187,8 @@ func cmdDocs(args []string) int {
 		args = args[1:]
 	}
 	fs := newFlags("ggo docs")
+	weaver := fs.Bool("otel-weaver", false, "export an OpenTelemetry Weaver registry")
+	check := fs.Bool("weaver-check", false, "validate the exported registry with weaver")
 	snap, out := fs.String("snapshot", "", "snapshot"), fs.String("out", "", "output dir")
 	if fs.Parse(args) != nil || fs.NArg() > 0 || *snap == "" || *out == "" {
 		return 2
@@ -192,14 +197,34 @@ func cmdDocs(args []string) int {
 	if err != nil {
 		return refuseExport("ggo docs", err)
 	}
-	if err = exportDocsTree(*out, doc, eps); err != nil {
+	var bin string
+	if *check {
+		if bin, err = exec.LookPath("weaver"); err != nil {
+			return missingTool("text", "ggo docs", "weaver")
+		}
+	}
+	if err = exportDocsTree(*out, doc, eps, *weaver || *check); err != nil {
+		if *weaver || *check {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
 		return failMsg("ggo docs", err)
+	}
+	if *check {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, "registry", "check", "-r", filepath.Join(*out, "telemetry"))
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err = cmd.Run(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
 	}
 	fmt.Printf("wrote %s/openapi.json and %s/llms.txt\n", *out, *out)
 	return 0
 }
 
-func exportDocsTree(dir string, doc *contract.Snapshot, eps []contract.Endpoint) error {
+func exportDocsTree(dir string, doc *contract.Snapshot, eps []contract.Endpoint, telemetry bool) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
@@ -208,6 +233,24 @@ func exportDocsTree(dir string, doc *contract.Snapshot, eps []contract.Endpoint)
 		return err
 	}
 	defer root.Close()
+	var raw any
+	d := json.NewDecoder(bytes.NewReader(doc.Raw))
+	d.UseNumber()
+	if err = d.Decode(&raw); err != nil {
+		return err
+	}
+	if telemetry {
+		data, err := weaver.Registry(raw, eps)
+		if err != nil {
+			return err
+		}
+		if err = root.MkdirAll("telemetry", 0755); err != nil {
+			return err
+		}
+		if err = errors.Join(replaceFile(root, "telemetry/manifest.yaml", []byte(weaver.Manifest)), replaceFile(root, "telemetry/registry.yaml", data)); err != nil {
+			return err
+		}
+	}
 	if err = root.MkdirAll("llms", 0755); err != nil {
 		return err
 	}
@@ -270,12 +313,6 @@ func exportDocsTree(dir string, doc *contract.Snapshot, eps []contract.Endpoint)
 				index.WriteString(line)
 			}
 		}
-	}
-	var raw any
-	d := json.NewDecoder(bytes.NewReader(doc.Raw))
-	d.UseNumber()
-	if err = d.Decode(&raw); err != nil {
-		return err
 	}
 	for file, v := range map[string]any{"openapi.json": raw, "llms/_index.json": manifest} {
 		b, err := json.MarshalIndent(v, "", "  ")

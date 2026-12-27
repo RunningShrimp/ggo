@@ -544,7 +544,7 @@ func (s *Server) RunStdio(ctx context.Context) error
 
 #### 3.3.3 `ggo docs --otel-weaver` Telemetry Schema 导出
 
-在 `cmd/ggo/commands.go` 的 `cmdDocs` 中新增 `--otel-weaver` 标志（默认 `false`，保持既有行为 100% 兼容）：
+`cmd/ggo/internal/weaver` 提供 `Registry(raw any, eps []contract.Endpoint) ([]byte, error)` 和 `Manifest`。在 `cmd/ggo/commands.go` 的 `cmdDocs` 中新增 `--otel-weaver` 标志（默认 `false`，保持既有行为 100% 兼容）：
 - 读取 OpenAPI 快照 / `EndpointMeta` 与规范化的低基数属性清单（`http.request.method`、`http.route`、`http.response.status_code`、`rpc.system`、`rpc.service`、`rpc.method`、`gen_ai.system`、`gen_ai.request.model`、`gen_ai.usage.input_tokens`、`gen_ai.usage.output_tokens`）；
 - 生成 `<out>/telemetry/manifest.yaml` 与 `<out>/telemetry/registry.yaml`（符合 OpenTelemetry Weaver Registry schema 约定）；
 - 与 Stage 2 `GGO014` 协同：若快照或代码中检出高基数属性（如将 `user_id`/`order_id` 直接放入指标标签），以退出码 `1` 拒收；
