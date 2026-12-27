@@ -4,6 +4,7 @@
 package natsbroker
 
 import (
+	"cmp"
 	"container/list"
 	"context"
 	"errors"
@@ -440,6 +441,9 @@ func (b *Broker) Publish(ctx context.Context, msg spi.Message) error {
 	if msg.Key != "" {
 		nm.Header.Set(HeaderMessageKey, msg.Key)
 	}
+	if msg.TraceParent != "" {
+		nm.Header.Set("traceparent", msg.TraceParent)
+	}
 	if err := conn.PublishMsg(nm); err != nil {
 		return fmt.Errorf("natsbroker: publish %s: %w", msg.Topic, err)
 	}
@@ -539,6 +543,7 @@ func fromNATSMsg(topic string, nm *nats.Msg) spi.Message {
 		hdrs[k] = nm.Header.Get(k)
 	}
 	return spi.Message{
+		TraceParent:    cmp.Or(hdrs["traceparent"], hdrs["Traceparent"]),
 		Topic:          topic,
 		Key:            nm.Header.Get(HeaderMessageKey),
 		IdempotencyKey: nm.Header.Get(HeaderIdempotencyKey),
