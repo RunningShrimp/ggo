@@ -59,7 +59,7 @@ flowchart LR
 | `core/httpx` | `(*Group).UsePostAuth` | 路由组级后置鉴权中间件 |
 | `core/httpx` | `WithEndpointMeta`, `WithTags`, `WithSummary`, `MaxBodyBytes` | 端点元数据与按路由体大小限制（Server 级已有 `WithMaxBodyBytes`） |
 | `core/httpx` | `SSEEvent`, `WriteSSE` | 标准库 SSE 流式输出助手（响应 `ctx.Done()` 取消级联与 flush 错误） |
-| `core/httpx` | `WithExposeMCPTool` | 声明端点可导出为运行时 MCP Tool（Stage 3 `contrib/mcp` 消费） |
+| `core/httpx` | `MCPToolMeta`, `EndpointMeta.MCPTool`, `WithExposeMCPTool(name, desc string) EndpointOption`, `(*Server).EndpointInvoker(method, pattern string) (spi.Invoker, bool)` | 声明端点可导出为运行时 MCP Tool（Stage 3 `contrib/mcp` 消费） |
 
 ### 2.2 `kit/*` 与 `testkit/*` 层（仅 `core` + 标准库，禁跨 `kit` 依赖）
 

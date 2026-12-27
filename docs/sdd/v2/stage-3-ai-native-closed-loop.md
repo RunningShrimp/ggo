@@ -479,6 +479,8 @@ func WithExposeMCPTool(name, desc string) EndpointOption
 func (s *Server) EndpointInvoker(method, pattern string) (spi.Invoker, bool)
 ```
 
+调用约定：仅支持显式标记的强类型端点。查找阶段不冻结路由，以便随后挂载 MCP。首次调用触发完整 `Build()`，失败则拒绝调用。输入为 JSON 请求体 `[]byte`，由适配器将路径与查询参数分别放入 `CallMeta.Metadata[":path."+name]` 与 `CallMeta.Metadata[":query"]`（URL 编码）。其余非冒号前缀的元数据来自传输层请求头。框架忽略传入的 Principal，重新鉴权。成功返回编码后的 `json.RawMessage`，失败通过 `interface{ HTTPStatus() int }` 读取实际状态，禁止原样返回内部错误。
+
 实现要点：
 - `build()` 期间检查 `MCPTool.Name` 全局唯一性；若重复或端点 `Policy == contract.PolicyUnset`，`Build()` 直接返回错误（`GGO004` + 启动 Fail-Closed）。
 - 内部 `endpointInvoker` 封装通过 `s.authGate` + `postAuthMws` + `plan.bind` + `fn` 的调用链（或直接构造经 `core/spi.Middleware` 包装的 `spi.Invoker`），确保 `Principal`、权限校验、请求体校验、超时、panic 恢复与审计日志行为与 HTTP 路径完全一致。

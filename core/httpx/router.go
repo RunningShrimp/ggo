@@ -27,6 +27,7 @@ const (
 
 // EndpointMeta exposes read-only compiled endpoint metadata for OpenAPI/tooling.
 type EndpointMeta struct {
+	MCPTool       *MCPToolMeta
 	Method        string
 	Pattern       string
 	Policy        contract.AuthPolicy
@@ -182,13 +183,7 @@ func New(opts ...Option) (*Server, error) {
 type EndpointOption func(*endpoint) error
 
 func epNonEmpty(label, v string, set func(*endpoint)) EndpointOption {
-	return func(e *endpoint) error {
-		if strings.TrimSpace(v) == "" {
-			return fmt.Errorf("httpx: %s requires non-empty value", label)
-		}
-		set(e)
-		return nil
-	}
+	return contract.CheckedOption(strings.TrimSpace(v) != "", "httpx: "+label+" requires non-empty value", set)
 }
 func WithTags(tags ...string) EndpointOption {
 	return func(e *endpoint) error { e.Tags = append(e.Tags, tags...); return nil }
@@ -205,13 +200,7 @@ func WithEndpointMeta(key string, val any) EndpointOption {
 	})
 }
 func MaxBodyBytes(n int64) EndpointOption {
-	return func(e *endpoint) error {
-		if n <= 0 {
-			return errors.New("httpx: MaxBodyBytes must be positive")
-		}
-		e.MaxBodyBytes = n
-		return nil
-	}
+	return contract.CheckedOption(n > 0, "httpx: MaxBodyBytes must be positive", func(e *endpoint) { e.MaxBodyBytes = n })
 }
 func Public() EndpointOption {
 	return func(e *endpoint) error { e.Policy = contract.PolicyPublic; return nil }
@@ -226,22 +215,10 @@ func UseAuthScheme(n string) EndpointOption {
 	return epNonEmpty("UseAuthScheme", n, func(e *endpoint) { e.AuthScheme = n })
 }
 func SuccessStatus(code int) EndpointOption {
-	return func(e *endpoint) error {
-		if code < 200 || code >= 300 {
-			return fmt.Errorf("httpx: invalid success status %d", code)
-		}
-		e.SuccessStatus = code
-		return nil
-	}
+	return contract.CheckedOption(code >= 200 && code < 300, fmt.Sprintf("httpx: invalid success status %d", code), func(e *endpoint) { e.SuccessStatus = code })
 }
 func Timeout(d time.Duration) EndpointOption {
-	return func(e *endpoint) error {
-		if d < time.Millisecond {
-			return errors.New("httpx: Timeout must be >= 1ms")
-		}
-		e.timeout = d
-		return nil
-	}
+	return contract.CheckedOption(d >= time.Millisecond, "httpx: Timeout must be >= 1ms", func(e *endpoint) { e.timeout = d })
 }
 func Errors(specs ...contract.ErrorSpec) EndpointOption {
 	return func(e *endpoint) error { e.ErrorSpecs = append(e.ErrorSpecs, specs...); return nil }
@@ -314,7 +291,7 @@ type endpoint struct {
 	raw            bool
 	timeout        time.Duration
 	groupMws, post []Middleware
-	handler        http.Handler
+	handler, tool  http.Handler
 }
 
 func (s *Server) newEndpoint(r Router, method, pattern string, fields []FieldMeta, status int, opts []EndpointOption) *endpoint {
@@ -338,6 +315,9 @@ func validMethod(m string) bool {
 
 func (ep *endpoint) callMeta(r *http.Request) *spi.CallMeta {
 	m := &spi.CallMeta{Transport: "http", Operation: ep.Pattern, Metadata: make(map[string]string, len(r.Header)), IdempotencyKey: r.Header.Get("Idempotency-Key"), TraceParent: r.Header.Get("Traceparent")}
+	if ep.MCPTool != nil && r.Context().Value(toolKey{}) == ep {
+		m.Transport, m.Operation = "mcp", ep.MCPTool.Name
+	}
 	m.Principal, m.HasPrincipal = contract.PrincipalFromContext(r.Context())
 	for k, vs := range r.Header {
 		if len(vs) > 0 {
@@ -453,6 +433,10 @@ func (s *Server) Endpoints() []EndpointMeta {
 	out := make([]EndpointMeta, len(s.endpoints))
 	for i, ep := range s.endpoints {
 		out[i] = ep.EndpointMeta
+		if ep.MCPTool != nil {
+			tool := *ep.MCPTool
+			out[i].MCPTool = &tool
+		}
 		out[i].ErrorSpecs = slices.Clone(ep.ErrorSpecs)
 		out[i].Fields = slices.Clone(ep.Fields)
 		out[i].Tags = slices.Clone(ep.Tags)
@@ -477,6 +461,7 @@ func safeHandle(mux *http.ServeMux, errs *[]error, pat string, h http.Handler) {
 
 func (s *Server) build() error {
 	errs := slices.Clone(s.buildErrs)
+	tools := map[string]bool{}
 	var hasHealthz, hasDocs, hasDocsTree bool
 	for _, ep := range s.endpoints {
 		hasHealthz = hasHealthz || (ep.Method == http.MethodGet && ep.Pattern == "/healthz")
@@ -512,6 +497,13 @@ func (s *Server) build() error {
 		}
 		post := chainMiddleware(chainMiddleware(epH, ep.post), s.postAuthMws)
 		h := chainMiddleware(s.authGate(ep, post), ep.groupMws)
+		if t := ep.MCPTool; t != nil {
+			if ep.raw || tools[t.Name] {
+				errs = append(errs, fmt.Errorf("httpx: invalid or duplicate MCP tool %q", t.Name))
+			}
+			tools[t.Name] = true
+			ep.tool = s.basePipeline(h)
+		}
 		safeHandle(s.mux, &errs, pattern, h)
 	}
 	if !hasHealthz {
