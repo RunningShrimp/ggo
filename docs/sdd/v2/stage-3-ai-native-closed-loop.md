@@ -1,6 +1,6 @@
 # SDD v2 Stage 3：AI 原生闭环、本地分布式运行时与 Agentic 微服务
 
-- 状态：v2.0 实施中（Stage 0–2 已验收，A-3 已批准）
+- 状态：实施完成，v1.6.0 对齐与 Eval v3 复验收口中（Stage 0–2 已验收，A-3 已批准）
 - 目标版本：`v2.0`
 - 需求范围：`REQ-V2-S3-001` – `REQ-V2-S3-012`
 - 上游依据：[roadmap-v1-to-v2.md](../../roadmap-v1-to-v2.md)、[SDD v2 索引与权威符号注册表](README.md)、[constitution.md](../constitution.md)

@@ -256,14 +256,14 @@ func TestCatalogMatchesEmbeddedAllowlist(t *testing.T) {
 				continue
 			}
 			name := strings.Trim(strings.TrimSpace(cells[1]), "\x60")
-			if strings.Contains(name, "/") || name == "defaults" || name == "openapi" {
+			if strings.Contains(name, "/") || name == "defaults" || name == "openapi" || name == "mcp" || name == "ai" {
 				names = append(names, name)
 			}
 		}
 		slices.Sort(names)
 		return names
 	}
-	if got, want := names(embedded), names(doc); len(want) != 19 || !slices.Equal(got, want) {
+	if got, want := names(embedded), names(doc); len(want) != 22 || !slices.Equal(got, want) {
 		t.Fatalf("embedded catalog %v differs from contrib/CATALOG.md %v", got, want)
 	}
 }
@@ -300,6 +300,23 @@ func TestAddWiresConfigAndTransportPolicies(t *testing.T) {
 				if name == "config/koanf" {
 					require("adapter.WithWatch(true)")
 				}
+			}
+		})
+	}
+}
+
+func TestAddStage2And3Adapters(t *testing.T) {
+	root := t.TempDir()
+	writeAdapterFile(t, root, "go.mod", "module example.com/app\n\ngo 1.26.0\n")
+	for _, name := range []string{"flags/openfeature", "mcp", "ai"} {
+		t.Run(name, func(t *testing.T) {
+			var rc int
+			out := captureStdout(t, func() { rc = run([]string{"add", name, "--root=" + root, "--dry-run"}) })
+			if rc != 0 {
+				t.Fatalf("add %s: exit %d", name, rc)
+			}
+			if !strings.Contains(out, "contrib/"+name) {
+				t.Errorf("missing contrib/%s in %s", name, out)
 			}
 		})
 	}

@@ -6,8 +6,8 @@ toolchain go1.27.5
 
 require (
 	github.com/DATA-DOG/go-sqlmock v1.5.2
-	github.com/RunningShrimp/ggo/core v1.5.0
-	github.com/RunningShrimp/ggo/testkit v1.5.0
+	github.com/RunningShrimp/ggo/core v1.6.0
+	github.com/RunningShrimp/ggo/testkit v1.6.0
 	github.com/ThreeDotsLabs/watermill v1.5.3
 	github.com/ThreeDotsLabs/watermill-sql/v4 v4.1.5
 )

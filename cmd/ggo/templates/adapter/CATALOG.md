@@ -21,3 +21,6 @@
 | broker/watermill | adapter.New(adapter.WithPublisher(pub), adapter.WithSubscriber(sub)) | host.Suite{host.WithTransports(dep.AsWorkerTransport())} | |
 | config/koanf | adapter.New(adapter.WithProvider(provider, parser), adapter.WithWatch(true)) | host.Suite{host.WithConfigSource(dep), host.WithConfigHandler(applyConfig), host.WithComponents(dep)} | |
 | defaults | adapter.NewEnterpriseHostSuite(adapter.WithServiceName(service), adapter.WithOIDC(oidcOptions...), adapter.WithHTTP(register)) | dep | |
+| flags/openfeature | adapter.New(adapter.WithProvider(provider)) | host.Suite{host.WithComponents(dep)} | |
+| mcp | adapter.NewServer(adapter.WithServer(srv), adapter.WithAuthExtractor(extractor)) | host.Suite{host.WithTransports(srv)} | srv.Mount("/mcp", dep.Handler(), httpx.RequireAuth()) |
+| ai | adapter.NewInstrumentor(adapter.WithMeterProvider(mp), adapter.WithTracerProvider(tp)) | host.Suite{host.WithTransports(srv)} | |

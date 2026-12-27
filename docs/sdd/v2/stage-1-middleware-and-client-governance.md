@@ -1,6 +1,6 @@
 # Stage 1 SDD：中间件极速兼容、ConnectRPC 与客户端治理（`v1.1–v1.2`）
 
-- 文档状态：Draft v2.0（依赖 Stage 0 / `v1.0.0` SPI 冻结与宪法修订案 A-1）
+- 文档状态：已验收（`v1.2.0`；依赖 Stage 0 / `v1.0.0` SPI 冻结与宪法修订案 A-1）
 - 目标版本：`v1.1.0` – `v1.2.0`
 - 需求范围：`REQ-V2-S1-001` – `REQ-V2-S1-015`
 - 上游依据：[roadmap-v1-to-v2.md](../../roadmap-v1-to-v2.md)、[SDD v2 契约注册表](README.md)、[constitution.md](../constitution.md)

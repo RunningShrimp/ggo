@@ -23,7 +23,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const version = "0.6.0-rc.2"
+const version = "1.6.0"
 
 var pruneHintRe = regexp.MustCompile(`^(\S+)\s+(.+?)\s+\(owner ([^)]*)\): stale baseline`)
 

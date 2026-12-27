@@ -1,6 +1,6 @@
 # Stage 2：分布式数据一致性、特性开关与车队级 Harness（`v1.3–v1.5`）
 
-- 状态：Draft v2.0（依赖 Stage 0 `v1.0.0` SPI 冻结与 Stage 1 `v1.1–v1.2` `kit/client` / `contrib/transport/connect` 就绪）
+- 状态：已验收（`v1.5.0`；修订案 A-2 已获批）
 - 需求范围：`REQ-V2-S2-001`–`REQ-V2-S2-015`
 - 上游依据：[docs/roadmap-v1-to-v2.md](../../roadmap-v1-to-v2.md)、[SDD v2 权威符号注册表](README.md)、[docs/sdd/constitution.md](../constitution.md)
 - 代码基线：`v0.6.0-rc`（19 模块 `go.work`，Go `1.26.0` minimum / `1.27.5` toolchain，容器运行时 `podman`）

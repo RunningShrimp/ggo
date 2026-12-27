@@ -27,3 +27,6 @@
 | `broker/watermill` | Publisher / Subscriber | Watermill、watermill-sql | Experimental | Broker | GoChannel 与 SQL 模拟测试 | gGo 项目维护者 |
 | `config/koanf` | ConfigSource | koanf/v2 | Experimental | ConfigSource | 本地 provider 测试 | gGo 项目维护者 |
 | `defaults` | host.Suite | OTel、Prometheus、OIDC | Experimental | ComponentLifecycle、组合根集成测试 | 本地装配 | gGo 项目维护者 |
+| `flags/openfeature` | FlagEvaluator | open-feature/go-sdk | Experimental | ComponentLifecycle | 本地 provider 生命周期与评估测试 | gGo 项目维护者 |
+| `mcp` | 运行时 MCP / A2A | modelcontextprotocol/go-sdk | Experimental | HTTP/MCP 鉴权与权限对等测试 | 本地 loopback 端到端测试 | gGo 项目维护者 |
+| `ai` | GenAI 观测 / SSE | OpenTelemetry | Experimental | Token 指标与 SSE 取消级联测试 | 本地流式取消测试 | gGo 项目维护者 |

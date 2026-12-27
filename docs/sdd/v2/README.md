@@ -31,7 +31,7 @@ flowchart LR
 
 | 包路径 | 符号名称 | 定位 |
 |---|---|---|
-| `core/contract` | `Credentials` | 传输无关凭证载体（`Scheme`、`Token`、`Headers`/`Metadata`、`RemoteAddr`、`TLS`） |
+| `core/contract` | `Credentials` | 传输无关凭证载体（`Scheme`、`Token`、`Metadata`、`RemoteAddr`、`TLS`） |
 | `core/contract` | `Authenticator` | 传输无关鉴权端口：`Authenticate(ctx context.Context, creds Credentials) (Principal, error)` |
 | `core/contract` | `HTTPAuthAdapter` | 将既有 `AuthVerifier` 适配为 `Authenticator` 的迁移桥 |
 | `core/contract` | `AuthenticatorToHTTP` | 将 `Authenticator` 适配为 `httpx` 使用的 `AuthVerifier` |
@@ -114,7 +114,7 @@ flowchart LR
 | `cmd/ggo/internal/contract` | `DiffAsyncAPI(oldPath, newPath, root string) ([]DeltaFinding, error)`、`DiffProto(oldPath, newPath, root string) ([]DeltaFinding, error)`、`Operation.Tags []string` | Stage 2，超大摘要只写入 `llms-full.txt`，`llms.txt` 始终小于 4096 字节 |
 | `cmd/ggo/internal/contract` | `Map(root, filter, snap, snapRoot string, workspace bool) (MapReport, error)`、`ServiceNode`、`TopologyEdge`、`MapReport.Services`、`MapReport.Edges`、`MapReport.Impact` | Stage 2 §3.6.4 |
 | `analyzer` | `WorkspaceModule`, `DiscoverWorkspace`, `Violation.Module`, `Options.Workspace bool` | Stage 2 |
-| `cmd/ggo/internal/contract` | `ServiceNode`, `TopologyEdge`, `MapReport.Services`, `MapReport.Edges`, `MapReport.Impact`, `Operation.Parameters[].Schema json.RawMessage` 和 Stage 2 §3.6.1 定义的六个 Delta 类型常量 | Stage 2 |
+| `cmd/ggo/internal/contract` | `Operation.Parameters[].Schema json.RawMessage` 和 Stage 2 §3.6.1 定义的六个 Delta 类型常量 | Stage 2 |
 | `cmd/ggo` | `ggo delta --kind openapi\|proto\|asyncapi`, `ggo docs`, `ggo check --workspace`, `ggo map --workspace` | Stage 2 |
 | `cmd/ggo` | `ggo dev`, `ggo dev status --format=json`, `ggo dev down`, `ggo docs --otel-weaver`, `--weaver-check` | Stage 3 |
 | `cmd/ggo/internal/weaver` | `Registry(raw any, eps []contract.Endpoint) ([]byte, error)`, `Manifest` | Stage 3 §3.3.3 |
