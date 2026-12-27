@@ -5,12 +5,12 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/RunningShrimp/ggo/contrib/auth/oidc v1.0.0
-	github.com/RunningShrimp/ggo/contrib/obs/otel v1.0.0
-	github.com/RunningShrimp/ggo/contrib/obs/prom v1.0.0
-	github.com/RunningShrimp/ggo/core v1.0.0
-	github.com/RunningShrimp/ggo/kit v1.0.0
-	github.com/RunningShrimp/ggo/testkit v1.0.0
+	github.com/RunningShrimp/ggo/contrib/auth/oidc v1.2.0
+	github.com/RunningShrimp/ggo/contrib/obs/otel v1.2.0
+	github.com/RunningShrimp/ggo/contrib/obs/prom v1.2.0
+	github.com/RunningShrimp/ggo/core v1.2.0
+	github.com/RunningShrimp/ggo/kit v1.2.0
+	github.com/RunningShrimp/ggo/testkit v1.2.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
 )
 

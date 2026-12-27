@@ -5,7 +5,7 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/RunningShrimp/ggo/analyzer v1.0.0
+	github.com/RunningShrimp/ggo/analyzer v1.2.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	golang.org/x/mod v0.43.0
 	golang.org/x/tools v0.53.0

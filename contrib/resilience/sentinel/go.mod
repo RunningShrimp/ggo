@@ -5,8 +5,8 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/RunningShrimp/ggo/core v1.0.0
-	github.com/RunningShrimp/ggo/testkit v1.0.0
+	github.com/RunningShrimp/ggo/core v1.2.0
+	github.com/RunningShrimp/ggo/testkit v1.2.0
 	github.com/alibaba/sentinel-golang v1.0.4
 )
 
@@ -28,7 +28,9 @@ require (
 	github.com/tklauser/go-sysconf v0.3.12 // indirect
 	github.com/tklauser/numcpus v0.6.1 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
-	golang.org/x/sys v0.48.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	// Sentinel's older gRPC graph otherwise selects the pre-split 2019 module.
+	google.golang.org/genproto v0.0.0-20261221170044-6871568f69e5 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 )

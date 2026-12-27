@@ -5,13 +5,13 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/RunningShrimp/ggo/contrib/config/nacos v1.0.0
-	github.com/RunningShrimp/ggo/contrib/obs/otel v1.0.0
-	github.com/RunningShrimp/ggo/contrib/registry/nacos v1.0.0
-	github.com/RunningShrimp/ggo/contrib/resilience/sentinel v1.0.0
-	github.com/RunningShrimp/ggo/contrib/transport/grpc v1.0.0
-	github.com/RunningShrimp/ggo/core v1.0.0
-	github.com/RunningShrimp/ggo/kit v1.0.0
+	github.com/RunningShrimp/ggo/contrib/config/nacos v1.2.0
+	github.com/RunningShrimp/ggo/contrib/obs/otel v1.2.0
+	github.com/RunningShrimp/ggo/contrib/registry/nacos v1.2.0
+	github.com/RunningShrimp/ggo/contrib/resilience/sentinel v1.2.0
+	github.com/RunningShrimp/ggo/contrib/transport/grpc v1.2.0
+	github.com/RunningShrimp/ggo/core v1.2.0
+	github.com/RunningShrimp/ggo/kit v1.2.0
 	github.com/nacos-group/nacos-sdk-go/v2 v2.3.6
 	go.opentelemetry.io/otel/sdk v1.48.0
 	google.golang.org/grpc v1.86.0
