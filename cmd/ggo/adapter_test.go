@@ -267,3 +267,40 @@ func TestCatalogMatchesEmbeddedAllowlist(t *testing.T) {
 		t.Fatalf("embedded catalog %v differs from contrib/CATALOG.md %v", got, want)
 	}
 }
+
+func TestAddWiresConfigAndTransportPolicies(t *testing.T) {
+	root := t.TempDir()
+	writeAdapterFile(t, root, "go.mod", "module example.com/app\n\ngo 1.26.0\n")
+	for _, name := range []string{"config/nacos", "config/yaml", "config/k8s", "config/koanf", "transport/connect", "transport/grpc"} {
+		t.Run(name, func(t *testing.T) {
+			var rc int
+			out := captureStdout(t, func() { rc = run([]string{"add", name, "--root=" + root, "--dry-run"}) })
+			if rc != 0 {
+				t.Fatalf("add %s: exit %d", name, rc)
+			}
+			require := func(want string) {
+				t.Helper()
+				if !strings.Contains(out, want) {
+					t.Errorf("missing %q in %s", want, out)
+				}
+			}
+			switch name {
+			case "transport/connect":
+				require("adapter.WithProcedurePolicy(procedure, policy)")
+				require("dep.Mount(srv, pattern, handler)")
+			case "transport/grpc":
+				require("adapter.WithVerifier(")
+				require("adapter.WithMethodPolicy(fullMethod, policy)")
+			default:
+				require("host.WithConfigSource(dep)")
+				require("host.WithConfigHandler(applyConfig)")
+				if name != "config/yaml" {
+					require("host.WithComponents(dep)")
+				}
+				if name == "config/koanf" {
+					require("adapter.WithWatch(true)")
+				}
+			}
+		})
+	}
+}
