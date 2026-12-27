@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"cmp"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -14,6 +18,7 @@ import (
 	"text/template"
 
 	"github.com/RunningShrimp/ggo/cmd/ggo/internal/contract"
+	"golang.org/x/mod/modfile"
 )
 
 //go:embed templates
@@ -76,13 +81,7 @@ func cmdGen(args []string) int {
 	if err != nil {
 		return failMsg("ggo gen module", err)
 	}
-	mod := ""
-	for line := range strings.Lines(string(raw)) {
-		if m, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
-			mod = strings.TrimSpace(m)
-			break
-		}
-	}
+	mod := modfile.ModulePath(raw)
 	if mod == "" {
 		return failMsg("ggo gen module", errors.New("module directive not found"))
 	}
@@ -192,38 +191,120 @@ func cmdDocs(args []string) int {
 	if err != nil {
 		return refuseExport("ggo docs", err)
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n\nAPI version: %s; OpenAPI: %s\n\n## Endpoints\n\n", doc.Info.Title, doc.Info.Version, contract.OpenAPIVersion)
-	for _, ep := range eps {
-		fmt.Fprintf(&b, "- %s %s — %s\n", ep.Method, ep.Path, authSummary(ep))
-	}
-	if b.Len() >= 4096 {
-		return refuseExport("ggo docs", &contract.Error{Msg: "llms.txt exceeds 4096 bytes"})
-	}
-	var oas bytes.Buffer
-	if err := json.Indent(&oas, doc.Raw, "", "  "); err != nil {
-		return refuseExport("ggo docs", err)
-	}
-	if err := os.MkdirAll(*out, 0o755); err != nil {
-		return failMsg("ggo docs", err)
-	}
-	if err := os.WriteFile(filepath.Join(*out, "openapi.json"), append(oas.Bytes(), '\n'), 0o644); err != nil {
-		return failMsg("ggo docs", err)
-	}
-	if err := os.WriteFile(filepath.Join(*out, "llms.txt"), []byte(b.String()), 0o644); err != nil {
+	if err = exportDocsTree(*out, doc, eps); err != nil {
 		return failMsg("ggo docs", err)
 	}
 	fmt.Printf("wrote %s/openapi.json and %s/llms.txt\n", *out, *out)
 	return 0
 }
 
+func exportDocsTree(dir string, doc *contract.Snapshot, eps []contract.Endpoint) error {
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err = root.MkdirAll("llms", 0755); err != nil {
+		return err
+	}
+	prefix := regexp.MustCompile(`(?i)^/(?:api/)?(?:v[0-9]+/)?`)
+	unsafe := regexp.MustCompile(`[^a-z0-9_-]+`)
+	modules := map[string][]contract.Endpoint{}
+	for _, ep := range eps {
+		name, _, _ := strings.Cut(prefix.ReplaceAllString(ep.Path, ""), "/")
+		if tags := doc.Ops[ep.Path][ep.Method].Tags; len(tags) > 0 && tags[0] != "" {
+			name = tags[0]
+		}
+		name = cmp.Or(unsafe.ReplaceAllString(strings.ToLower(name), "_"), "root")
+		name = name[:min(len(name), 128)]
+		modules[name] = append(modules[name], ep)
+	}
+	var full, index strings.Builder
+	fmt.Fprintf(&index, "# %.128s\n\nAPI version %.64s · OpenAPI %s\n\n", doc.Info.Title, doc.Info.Version, doc.OpenAPI)
+	full.WriteString(index.String())
+	manifest := []map[string]any{}
+	truncated := false
+	for i, name := range slices.Sorted(maps.Keys(modules)) {
+		var body strings.Builder
+		rows, public := modules[name], 0
+		for _, ep := range rows {
+			if ep.Scheme == "" {
+				public++
+			}
+			fmt.Fprintf(&body, "- %s %s — %s\n", ep.Method, ep.Path, authSummary(ep))
+			op := doc.Ops[ep.Path][ep.Method]
+			for _, p := range op.Parameters {
+				fmt.Fprintf(&body, "  - %s %s required=%t\n", p.In, p.Name, p.Required)
+			}
+			for _, code := range slices.Sorted(maps.Keys(op.Responses)) {
+				var res struct {
+					Codes []string `json:"x-error-codes"`
+				}
+				if err = json.Unmarshal(op.Responses[code], &res); err != nil {
+					return err
+				}
+				slices.Sort(res.Codes)
+				fmt.Fprintf(&body, "  - HTTP %s %s\n", code, strings.Join(res.Codes, ", "))
+			}
+		}
+		file := "llms/" + name + ".txt"
+		data := []byte(body.String())
+		if err = replaceFile(root, file, data); err != nil {
+			return err
+		}
+		fmt.Fprintf(&full, "## %s\n\n%s\n", name, data)
+		manifest = append(manifest, map[string]any{"module": name, "file": file, "count": len(rows), "sha256": fmt.Sprintf("%x", sha256.Sum256(data))})
+		line := fmt.Sprintf("- [%s](%s): %d endpoints (%d public, %d auth)\n", name, file, len(rows), public, len(rows)-public)
+		if len(eps) <= 2 {
+			line += body.String()
+		}
+		if !truncated {
+			if index.Len()+len(line) > 4020 {
+				fmt.Fprintf(&index, "... (+%d more modules in llms/_index.json)\n", len(modules)-i)
+				truncated = true
+			} else {
+				index.WriteString(line)
+			}
+		}
+	}
+	var raw any
+	d := json.NewDecoder(bytes.NewReader(doc.Raw))
+	d.UseNumber()
+	if err = d.Decode(&raw); err != nil {
+		return err
+	}
+	for file, v := range map[string]any{"openapi.json": raw, "llms/_index.json": manifest} {
+		b, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err = replaceFile(root, file, append(b, '\n')); err != nil {
+			return err
+		}
+	}
+	return errors.Join(replaceFile(root, "llms-full.txt", []byte(full.String())), replaceFile(root, "llms.txt", []byte(index.String())))
+}
+
 func cmdDelta(args []string) int {
 	fs := newFlags("ggo delta")
+	kind := fs.String("kind", "openapi", "openapi|proto|asyncapi")
 	oldP, newP, format := fs.String("old", "", "old"), fs.String("new", "", "new"), fs.String("format", "text", "text|json")
-	if fs.Parse(args) != nil || *oldP == "" || *newP == "" || (*format != "text" && *format != "json") {
+	if fs.Parse(args) != nil || fs.NArg() != 0 || *oldP == "" || *newP == "" || (*format != "text" && *format != "json") {
 		return 2
 	}
-	findings, err := contract.Diff(*oldP, *newP, "")
+	diff := map[string]func(string, string, string) ([]contract.DeltaFinding, error){
+		"openapi": contract.Diff, "asyncapi": contract.DiffAsyncAPI, "proto": contract.DiffProto,
+	}[*kind]
+	if diff == nil {
+		return 2
+	}
+	findings, err := diff(*oldP, *newP, "")
+	if errors.Is(err, exec.ErrNotFound) {
+		return missingTool(*format, "ggo-delta", "buf")
+	}
 	if err != nil && !errors.Is(err, contract.ErrInputProblem) {
 		return failMsg("ggo delta", err)
 	}

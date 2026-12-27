@@ -102,6 +102,15 @@ func cmdCheck(args []string) int {
 	return 1
 }
 
+func missingTool(format, command, tool string) int {
+	if format == "json" {
+		_ = writeJSON(map[string]any{"tool": command, "error": "missing external dependency", "dependency": tool}, false)
+	} else {
+		fmt.Fprintf(os.Stderr, "%s: %q not found in PATH\n", command, tool)
+	}
+	return 3
+}
+
 func cmdSDK(args []string) int {
 	if len(args) == 0 || args[0] != "gen" {
 		return failMsg("ggo sdk", fmt.Errorf("usage: ggo sdk gen --lang go|java|ts --spec FILE --out DIR"))
@@ -116,10 +125,9 @@ func cmdSDK(args []string) int {
 	switch *lang {
 	case "go":
 		tool, toolArgs = "oapi-codegen", []string{"-package", "sdk", "-generate", "types,client", "-o", filepath.Join(*out, "client.go"), *spec}
-	case "java":
-		tool, toolArgs = "openapi-generator", []string{"generate", "-g", "java", "-i", *spec, "-o", *out}
-	case "ts":
-		tool, toolArgs = "openapi-generator", []string{"generate", "-g", "typescript-fetch", "-i", *spec, "-o", *out}
+	case "java", "ts":
+		generator := map[string]string{"java": "java", "ts": "typescript-fetch"}[*lang]
+		tool, toolArgs = "openapi-generator", []string{"generate", "-g", generator, "-i", *spec, "-o", *out}
 	default:
 		return failMsg("ggo sdk gen", fmt.Errorf("--lang must be go|java|ts, got %q", *lang))
 	}
@@ -128,12 +136,7 @@ func cmdSDK(args []string) int {
 	}
 	bin, err := exec.LookPath(tool)
 	if err != nil {
-		if *format == "json" {
-			_ = writeJSON(map[string]any{"tool": "ggo-sdk", "error": "missing external dependency", "dependency": tool}, false)
-		} else {
-			fmt.Fprintf(os.Stderr, "ggo sdk gen: %q not found in PATH\n", tool)
-		}
-		return 3
+		return missingTool(*format, "ggo-sdk", tool)
 	}
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return failMsg("ggo sdk gen", err)
@@ -265,9 +268,9 @@ Usage:
   ggo gen module <name>       generate vertical-slice module
   ggo check [flags]           run analyzer gate (--config=ggo.json)
   ggo map [flags]             AST route/auth/dep map (optional --snapshot)
-  ggo docs [flags]            emit openapi.json and llms.txt
+  ggo docs [flags]            emit OpenAPI and layered llms indexes
   ggo sdk gen [flags]         wrap oapi-codegen / openapi-generator
-  ggo delta [flags]           bidirectional OpenAPI 3.1.0 diff
+  ggo delta [flags]           contract diff (--kind=openapi|proto|asyncapi)
   ggo baseline prune [flags]  remove stale baseline entries
   ggo mcp [flags]             run official MCP SDK stdio server
   ggo version | help          print version or help

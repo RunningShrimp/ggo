@@ -33,6 +33,7 @@ type LoadOptions struct {
 }
 
 type Operation struct {
+	Tags        []string                   `json:"tags"`
 	Security    []map[string][]string      `json:"security"`
 	Responses   map[string]json.RawMessage `json:"responses"`
 	RequestBody *struct {
@@ -113,33 +114,41 @@ func ResolveConfined(root, path string) (string, string, error) {
 	return "", "", fmt.Errorf("snapshot path must stay within root")
 }
 
-func Load(path string, opt LoadOptions) (*Snapshot, []Endpoint, fs.FileInfo, error) {
-	start := time.Now()
-	dir, rel, err := ResolveConfined(opt.Root, path)
+func readSnapshot(path, root string, out any) ([]byte, fs.FileInfo, error) {
+	dir, rel, err := ResolveConfined(root, path)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	osRoot, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = osRoot.Close() }()
 	f, err := osRoot.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, nil, nil, refuse("snapshot not readable: %v", err)
+		return nil, nil, refuse("snapshot not readable: %v", err)
 	}
 	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() > MaxSnapshotBytes {
-		return nil, nil, nil, fmt.Errorf("snapshot must be a regular file <= %d bytes", MaxSnapshotBytes)
+		return nil, nil, fmt.Errorf("snapshot must be a regular file <= %d bytes", MaxSnapshotBytes)
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, MaxSnapshotBytes+1))
 	if err != nil || len(raw) > MaxSnapshotBytes {
-		return nil, nil, nil, refuse("snapshot exceeded %d bytes", MaxSnapshotBytes)
+		return nil, nil, refuse("snapshot exceeded %d bytes", MaxSnapshotBytes)
 	}
+	if err := decodeObject(raw, out); err != nil || !json.Valid(raw) {
+		return nil, nil, refuse("invalid JSON in %s", path)
+	}
+	return raw, fi, nil
+}
+
+func Load(path string, opt LoadOptions) (*Snapshot, []Endpoint, fs.FileInfo, error) {
+	start := time.Now()
 	var doc Snapshot
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, nil, nil, refuse("invalid JSON: %v", err)
+	raw, fi, err := readSnapshot(path, opt.Root, &doc)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	if time.Since(start) > Deadline || doc.OpenAPI != OpenAPIVersion || doc.Paths == nil {
 		return nil, nil, nil, refuse("requires OpenAPI %s and paths within %s", OpenAPIVersion, Deadline)

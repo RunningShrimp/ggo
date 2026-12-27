@@ -42,7 +42,7 @@ func encoded(v any) json.RawMessage {
 	return b
 }
 
-func decodeObject(raw []byte, out *object) error {
+func decodeObject(raw []byte, out any) error {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
 	return d.Decode(out)
@@ -239,12 +239,12 @@ func diffSchemaDeep(prefix string, oldRes, newRes *schemaResolver, oRaw, nRaw js
 		out = append(out, findings...)
 		return err
 	}
-	for k, field := range props {
+	for _, k := range slices.Sorted(maps.Keys(props)) {
 		if next[k] == nil {
 			if !reqOnly {
 				add(DeltaResponseFieldRemoved, "."+k+" removed")
 			}
-		} else if err = walk(prefix+"."+k, field, next[k]); err != nil {
+		} else if err = walk(prefix+"."+k, props[k], next[k]); err != nil {
 			return nil, err
 		}
 	}

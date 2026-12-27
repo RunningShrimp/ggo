@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 	"golang.org/x/mod/semver"
 )
 
@@ -87,31 +88,25 @@ func addAdapter(root *os.Root, name string, dry bool) error {
 	if err != nil {
 		return err
 	}
-	for _, req := range mod.Require {
-		if req.Mod.Path == dep && semver.Compare(req.Mod.Version, version) > 0 {
-			version = req.Mod.Version
-		}
-	}
-	if err = mod.AddRequire(dep, version); err != nil {
-		return err
-	}
-	mod.Cleanup()
-	// Promote indirect requirements without losing their comments. SetRequire
-	// expects unique paths, even for unrelated requirements.
-	reqs := make([]*modfile.Require, 0, len(mod.Require))
+	// SetRequire preserves annotations when promoting indirect dependencies
+	// and requires one entry per module path.
+	reqs := make([]*modfile.Require, 0, len(mod.Require)+1)
 	seen := make(map[string]bool)
 	for _, req := range mod.Require {
+		if req.Mod.Path == dep {
+			if semver.Compare(req.Mod.Version, version) > 0 {
+				version = req.Mod.Version
+			}
+			continue
+		}
 		if seen[req.Mod.Path] {
 			return fmt.Errorf("duplicate requirement %s", req.Mod.Path)
 		}
 		seen[req.Mod.Path] = true
-		next := *req
-		if req.Mod.Path == dep {
-			next.Indirect = false
-		}
-		reqs = append(reqs, &next)
+		reqs = append(reqs, req)
 	}
-	mod.SetRequire(reqs)
+	mod.SetRequire(append(reqs, &modfile.Require{Mod: module.Version{Path: dep, Version: version}}))
+	mod.Cleanup()
 	data, err := mod.Format()
 	if err != nil {
 		return err

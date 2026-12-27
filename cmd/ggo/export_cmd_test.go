@@ -188,11 +188,28 @@ func TestOversizeLLMsRefused(t *testing.T) {
 	}
 	snap := writeFixtureSnapshot(t, doc)
 	outDir := t.TempDir()
-	if rc := run([]string{"docs", "--snapshot=" + snap, "--out=" + outDir}); rc != 1 {
-		t.Fatalf("oversize rc=%d, want 1", rc)
+	if rc := run([]string{"docs", "--snapshot=" + snap, "--out=" + outDir}); rc != 0 {
+		t.Fatalf("layered export rc=%d, want 0", rc)
 	}
-	if _, err := os.Stat(filepath.Join(outDir, "llms.txt")); err == nil {
-		t.Fatal("oversized llms.txt was written")
+	index := readAdapterFile(t, outDir, "llms.txt")
+	full := readAdapterFile(t, outDir, "llms-full.txt")
+	if len(index) == 0 || len(index) >= 4096 || len(full) < 4096 || strings.Contains(index, full) {
+		t.Fatalf("oversized full export was not isolated: index=%d full=%d", len(index), len(full))
+	}
+	count := 0
+	for path, ops := range paths {
+		mod := strings.Split(strings.TrimPrefix(strings.TrimPrefix(path, "/v1/"), "/"), "/")[0]
+		part := readAdapterFile(t, outDir, "llms/"+mod+".txt")
+		for verb := range ops.(map[string]any) {
+			want := strings.ToUpper(verb) + " " + path + " "
+			if strings.Count(part, want) != 1 || strings.Count(full, want) != 1 {
+				t.Fatalf("expected one %q in both exports", want)
+			}
+			count++
+		}
+	}
+	if count != 407 {
+		t.Fatalf("missing fixture routes: %d", count)
 	}
 }
 
