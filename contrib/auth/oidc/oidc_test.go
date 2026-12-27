@@ -183,6 +183,12 @@ func TestVerifier_AllAlgorithmsAndClaimsValidation(t *testing.T) {
 		}
 	}
 	hsTok := signToken(t, jwt.SigningMethodHS256, "", secret, goodClaims())
+	if p, err := hsV.Authenticate(t.Context(), contract.Credentials{Token: hsTok}); err != nil || p.Subject != "alice" {
+		t.Fatalf("raw bearer: %v %v", p, err)
+	}
+	if _, err := hsV.Authenticate(t.Context(), contract.Credentials{Scheme: "basic", Token: hsTok}); err == nil {
+		t.Fatal("wrong scheme accepted")
+	}
 	p, err := hsV.Verify(context.Background(), bearerReq(hsTok))
 	if err != nil {
 		t.Fatalf("HS256 verify: %v", err)

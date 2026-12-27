@@ -394,7 +394,13 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request) (contract.Princi
 	if r == nil {
 		return contract.Principal{}, errInvalidToken
 	}
-	rawTok, ok := extractBearer(r.Header.Get("Authorization"))
+	return v.Authenticate(ctx, contract.Credentials{Metadata: map[string][]string{"authorization": r.Header.Values("Authorization")}})
+}
+func (v *Verifier) Authenticate(ctx context.Context, c contract.Credentials) (contract.Principal, error) {
+	rawTok, ok := c.Token, c.Scheme == "" || strings.EqualFold(c.Scheme, "bearer")
+	if h := c.Get("authorization"); h != "" && ok {
+		rawTok, ok = extractBearer(h)
+	}
 	if !ok || !hasCanonicalBase64Segments(rawTok) {
 		return contract.Principal{}, errInvalidToken
 	}

@@ -90,9 +90,16 @@ func (v *APIKeyVerifier) rotate(hdr string, opts []APIKeyOption) error {
 	v.cur.Store(s)
 	return nil
 }
-func (v *APIKeyVerifier) Verify(_ context.Context, r *http.Request) (contract.Principal, error) {
+func (v *APIKeyVerifier) Verify(ctx context.Context, r *http.Request) (contract.Principal, error) {
+	return contract.AuthenticatorToHTTP(v, "").Verify(ctx, r)
+}
+func (v *APIKeyVerifier) Authenticate(_ context.Context, c contract.Credentials) (contract.Principal, error) {
 	s := v.cur.Load()
-	key := strings.TrimSpace(r.Header.Get(s.header))
+	key := c.Get(s.header)
+	if key == "" && c.Get("authorization") == "" && strings.EqualFold(c.Scheme, "apiKey") {
+		key = c.Token
+	}
+	key = strings.TrimSpace(key)
 	if key == "" {
 		return contract.Principal{}, fmt.Errorf("%w: missing %s", ErrUnauthenticated, s.header)
 	}

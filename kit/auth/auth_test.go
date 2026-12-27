@@ -30,6 +30,12 @@ func TestAPIKeyVerifierIdentityRotationAndNoKeyEcho(t *testing.T) {
 		t.Fatalf("NewAPIKeyVerifier failed: %v", err)
 	}
 	var _ contract.AuthVerifier = v
+	if p, err := v.Authenticate(t.Context(), contract.Credentials{Scheme: "apiKey", Token: key1}); err != nil || p.Subject != "billing-svc" {
+		t.Fatalf("raw key: %v %v", p, err)
+	}
+	if _, err := v.Authenticate(t.Context(), contract.Credentials{Scheme: "bearer", Token: key1}); err == nil {
+		t.Fatal("bearer used as API key")
+	}
 
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Header.Set("X-API-Key", key1)

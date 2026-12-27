@@ -2,6 +2,7 @@ package contract
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
@@ -90,4 +91,75 @@ func RegisterAuthScheme(registry map[string]AuthVerifier, s AuthScheme, v AuthVe
 	}
 	registry[s.Name] = v
 	return nil
+}
+
+// Credentials carries sensitive authentication input. Metadata keys are lowercase.
+type Credentials struct {
+	Scheme, Token string
+	Metadata      map[string][]string
+	RemoteAddr    string
+	TLS           *tls.ConnectionState
+}
+
+func (c Credentials) Get(key string) string {
+	if values := c.Metadata[strings.ToLower(key)]; len(values) > 0 {
+		return values[0]
+	}
+	return ""
+}
+
+type Authenticator interface {
+	Authenticate(context.Context, Credentials) (Principal, error)
+}
+
+type legacyAuth struct{ AuthVerifier }
+
+func HTTPAuthAdapter(v AuthVerifier) Authenticator {
+	if IsNil(v) {
+		return nil
+	}
+	return legacyAuth{v}
+}
+func (v legacyAuth) Authenticate(ctx context.Context, c Credentials) (Principal, error) {
+	r := &http.Request{Header: make(http.Header, len(c.Metadata)), RemoteAddr: c.RemoteAddr, TLS: c.TLS}
+	for k, vs := range c.Metadata {
+		for _, val := range vs {
+			r.Header.Add(k, val)
+		}
+	}
+	if c.Token != "" && c.Scheme != "" && c.Get("authorization") == "" {
+		r.Header.Set("Authorization", c.Scheme+" "+c.Token)
+	}
+	return v.Verify(ctx, r.WithContext(ctx))
+}
+
+type httpAuth struct {
+	Authenticator
+	scheme string
+}
+
+func AuthenticatorToHTTP(a Authenticator, scheme string) AuthVerifier {
+	if IsNil(a) {
+		return nil
+	}
+	return httpAuth{a, scheme}
+}
+func (a httpAuth) Verify(ctx context.Context, r *http.Request) (Principal, error) {
+	if r == nil {
+		return Principal{}, errors.New("contract: nil request")
+	}
+	c := Credentials{Scheme: a.scheme, Metadata: make(map[string][]string, len(r.Header)), RemoteAddr: r.RemoteAddr, TLS: r.TLS}
+	for k, vs := range r.Header {
+		k = strings.ToLower(k)
+		c.Metadata[k] = append(c.Metadata[k], vs...)
+	}
+	if scheme, token, ok := strings.Cut(c.Get("authorization"), " "); ok && scheme != "" {
+		if c.Scheme == "" {
+			c.Scheme = strings.ToLower(scheme)
+		}
+		if strings.EqualFold(c.Scheme, scheme) {
+			c.Token = strings.TrimSpace(token)
+		}
+	}
+	return a.Authenticate(ctx, c)
 }

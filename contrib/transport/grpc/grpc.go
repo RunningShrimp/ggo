@@ -7,11 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
 	"log/slog"
 	"maps"
 	"net"
-	"net/http"
 	"runtime/debug"
+	"strings"
 	"sync"
 
 	"github.com/RunningShrimp/ggo/core/contract"
@@ -39,19 +41,28 @@ type MethodPolicy struct {
 // Verifier authenticates an incoming gRPC call using its metadata.
 type Verifier func(ctx context.Context, md metadata.MD) (contract.Principal, error)
 
-// HTTPVerifierAdapter wraps a core/contract.AuthVerifier for gRPC metadata.
+// Deprecated: use AuthenticatorAdapter with contract.Authenticator instead.
 func HTTPVerifierAdapter(v contract.AuthVerifier) Verifier {
-	if contract.IsNil(v) {
+	return AuthenticatorAdapter(contract.HTTPAuthAdapter(v))
+}
+func AuthenticatorAdapter(a contract.Authenticator) Verifier {
+	if contract.IsNil(a) {
 		return nil
 	}
 	return func(ctx context.Context, md metadata.MD) (contract.Principal, error) {
-		r := &http.Request{Header: make(http.Header, len(md))}
-		for k, vals := range md {
-			for _, val := range vals {
-				r.Header.Add(k, val)
+		c := contract.Credentials{Metadata: md.Copy()}
+		if scheme, token, ok := strings.Cut(c.Get("authorization"), " "); ok && scheme != "" {
+			c.Scheme, c.Token = strings.ToLower(scheme), strings.TrimSpace(token)
+		}
+		if p, ok := peer.FromContext(ctx); ok {
+			if p.Addr != nil {
+				c.RemoteAddr = p.Addr.String()
+			}
+			if info, ok := p.AuthInfo.(credentials.TLSInfo); ok {
+				c.TLS = &info.State
 			}
 		}
-		return v.Verify(ctx, r.WithContext(ctx))
+		return a.Authenticate(ctx, c)
 	}
 }
 

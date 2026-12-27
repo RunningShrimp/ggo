@@ -369,3 +369,25 @@ func TestStreamInterceptorsFailClosedAndPropagatePrincipal(t *testing.T) {
 		t.Fatalf("expected subject bob from wrapped stream ctx, got %q", resp.Subject)
 	}
 }
+
+type grpcAuth struct{ creds contract.Credentials }
+
+func (a *grpcAuth) Authenticate(_ context.Context, c contract.Credentials) (contract.Principal, error) {
+	a.creds = c
+	return contract.Principal{Subject: c.Token}, nil
+}
+func TestAuthenticatorGRPCNoHTTPRequest(t *testing.T) {
+	if AuthenticatorAdapter((*grpcAuth)(nil)) != nil {
+		t.Fatal("typed nil accepted")
+	}
+	a := new(grpcAuth)
+	md := metadata.Pairs("authorization", "Bearer abc", "x-custom", "data")
+	p, err := AuthenticatorAdapter(a)(t.Context(), md)
+	if err != nil || p.Subject != "abc" || a.creds.Scheme != "bearer" || a.creds.Get("X-Custom") != "data" {
+		t.Fatalf("unexpected gRPC authentication: %v %v", p, err)
+	}
+	a.creds.Metadata["x-custom"][0] = "changed"
+	if md.Get("x-custom")[0] != "data" {
+		t.Fatal("incoming metadata aliased")
+	}
+}

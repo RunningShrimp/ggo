@@ -225,7 +225,11 @@ func NewTransport(opts ...Option) (*grpctransport.Transport, error) {
 		}),
 	}
 	if c.verifier != nil {
-		tOpts = append(tOpts, grpctransport.WithVerifier(grpctransport.HTTPVerifierAdapter(c.verifier)))
+		a, ok := c.verifier.(contract.Authenticator)
+		if !ok {
+			a = contract.HTTPAuthAdapter(c.verifier)
+		}
+		tOpts = append(tOpts, grpctransport.WithVerifier(grpctransport.AuthenticatorAdapter(a)))
 	}
 	if len(c.interceptors) > 0 {
 		tOpts = append(tOpts, grpctransport.WithUnaryInterceptors(c.interceptors...))
