@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -21,16 +23,18 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/spi"
 )
 
 type Option func(*loader) error
 
 type loader struct {
-	file, env, prefix, secretRoot string
-	allowMissing                  bool
-	src                           spi.ConfigSource
-	validator                     func(any) error
+	file, env, prefix, root, secretRoot string
+	allowMissing                        bool
+	src                                 spi.ConfigSource
+	srcs                                []spi.ConfigSource
+	validator                           func(any) error
 }
 
 func opt(ok bool, msg string, fn func(*loader)) Option {
@@ -46,6 +50,9 @@ func opt(ok bool, msg string, fn func(*loader)) Option {
 func WithFile(p string) Option {
 	return opt(p != "", "config: empty file", func(l *loader) { l.file = p })
 }
+func WithRoot(dir string) Option {
+	return opt(dir != "", "config: empty root", func(l *loader) { l.root = dir })
+}
 func WithEnv(e string) Option {
 	return opt(e != "" && safeEnv(e), "config: bad env", func(l *loader) { l.env = e })
 }
@@ -57,7 +64,12 @@ func WithSecretRoot(d string) Option {
 }
 func WithAllowMissingFile() Option { return opt(true, "", func(l *loader) { l.allowMissing = true }) }
 func WithSource(s spi.ConfigSource) Option {
-	return opt(s != nil, "config: nil source", func(l *loader) { l.src = s })
+	return opt(!contract.IsNil(s), "config: nil source", func(l *loader) { l.src = s })
+}
+func WithSources(srcs ...spi.ConfigSource) Option {
+	srcs = slices.Clone(srcs)
+	valid := len(srcs) > 0 && !slices.ContainsFunc(srcs, func(s spi.ConfigSource) bool { return contract.IsNil(s) })
+	return opt(valid, "config: empty or nil sources", func(l *loader) { l.srcs = append(l.srcs, srcs...) })
 }
 func WithValidator(fn func(any) error) Option {
 	return opt(fn != nil, "config: nil validator", func(l *loader) { l.validator = fn })
@@ -77,25 +89,37 @@ func newLoader(opts []Option) (*loader, error) {
 }
 
 func Load[T any](opts ...Option) (*T, error) {
+	return LoadLayered[T](opts...)
+}
+
+// LoadLayered overlays JSON sources after files and before env and secretfile.
+func LoadLayered[T any](opts ...Option) (*T, error) {
 	l, err := newLoader(opts)
 	if err != nil {
 		return nil, err
 	}
-	var data []byte
 	if l.src != nil {
-		ev, err := l.src.Load(context.Background())
-		if err != nil {
-			return nil, fmt.Errorf("config: source %s: %w", l.src.Name(), err)
-		}
-		if ev.Format != spi.FormatUnknown && ev.Format != spi.FormatJSON {
-			return nil, fmt.Errorf("config: unsupported format %d", ev.Format)
-		}
-		data = ev.Data
+		l.srcs = append([]spi.ConfigSource{l.src}, l.srcs...)
 	}
-	return build[T](l, data)
+	layers := make([]spi.ConfigEvent, len(l.srcs))
+	for i, src := range l.srcs {
+		if layers[i], err = src.Load(context.Background()); err != nil {
+			return nil, fmt.Errorf("config: source %s: %w", src.Name(), err)
+		}
+	}
+	return build[T](l, layers...)
 }
 
-func build[T any](l *loader, override []byte) (*T, error) {
+func build[T any](l *loader, overrides ...spi.ConfigEvent) (*T, error) {
+	read := os.ReadFile
+	if l.root != "" {
+		root, err := os.OpenRoot(l.root)
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		read = root.ReadFile
+	}
 	cfg := new(T)
 	rv := reflect.ValueOf(cfg).Elem()
 	err := walk(rv, "", func(f reflect.StructField, fv reflect.Value, _ string) error {
@@ -108,7 +132,7 @@ func build[T any](l *loader, override []byte) (*T, error) {
 		if err != nil {
 			break
 		}
-		b, rerr := os.ReadFile(path) //nolint:gosec // caller-supplied path
+		b, rerr := read(path)
 		if rerr != nil {
 			if (!l.allowMissing && path == l.file) || !errors.Is(rerr, os.ErrNotExist) {
 				err = fmt.Errorf("config: read %s: %w", path, rerr)
@@ -117,8 +141,13 @@ func build[T any](l *loader, override []byte) (*T, error) {
 			err = applyJSON(rv, b)
 		}
 	}
-	if err == nil && len(override) > 0 {
-		err = applyJSON(rv, override)
+	for _, ev := range overrides {
+		if ev.Format != spi.FormatUnknown && ev.Format != spi.FormatJSON {
+			return nil, fmt.Errorf("config: unsupported format %d", ev.Format)
+		}
+		if err == nil && len(ev.Data) > 0 {
+			err = applyJSON(rv, ev.Data)
+		}
 	}
 	if err == nil {
 		p := ""
@@ -174,12 +203,54 @@ func jsonFiles(l *loader) []string {
 }
 
 type Dynamic[T any] struct {
-	cur     atomic.Pointer[T]
-	mu      sync.Mutex
-	version string
+	cur       atomic.Pointer[T]
+	mu        sync.Mutex
+	version   string
+	registry  sync.Mutex
+	callbacks []*OnChangeFunc[T]
 }
 
 func (d *Dynamic[T]) Get() *T { return d.cur.Load() }
+
+type OnChangeFunc[T any] func(prev, next *T) error
+
+// OnChange registers a reversible operation on read-only snapshots. The
+// returned function unsubscribes it starting with the next update.
+func (d *Dynamic[T]) OnChange(fn OnChangeFunc[T]) func() {
+	d.registry.Lock()
+	d.callbacks = append(d.callbacks, &fn)
+	d.registry.Unlock()
+	return func() {
+		d.registry.Lock()
+		defer d.registry.Unlock()
+		d.callbacks = slices.DeleteFunc(d.callbacks, func(cb *OnChangeFunc[T]) bool { return cb == &fn })
+	}
+}
+
+func (fn OnChangeFunc[T]) call(prev, next *T) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("config: OnChange panic: %v", p)
+		}
+	}()
+	return fn(prev, next)
+}
+
+func (d *Dynamic[T]) apply(next *T) error {
+	d.registry.Lock()
+	fns := slices.Clone(d.callbacks)
+	d.registry.Unlock()
+	prev := d.Get()
+	for i, fn := range fns {
+		if err := fn.call(prev, next); err != nil {
+			for _, undo := range slices.Backward(fns[:i]) {
+				err = errors.Join(err, undo.call(next, prev))
+			}
+			return err
+		}
+	}
+	return nil
+}
 
 func Watch[T any](ctx context.Context, src spi.ConfigSource, onErr func(error), opts ...Option) (*Dynamic[T], error) {
 	if ctx == nil || src == nil {
@@ -193,10 +264,7 @@ func Watch[T any](ctx context.Context, src spi.ConfigSource, onErr func(error), 
 	if err != nil {
 		return nil, fmt.Errorf("config: load %s: %w", src.Name(), err)
 	}
-	if ev.Format != spi.FormatUnknown && ev.Format != spi.FormatJSON {
-		return nil, fmt.Errorf("config: unsupported format %d", ev.Format)
-	}
-	initCfg, err := build[T](l, ev.Data)
+	initCfg, err := build[T](l, ev)
 	if err != nil {
 		return nil, err
 	}
@@ -233,23 +301,24 @@ func (d *Dynamic[T]) handle(ev spi.ConfigEvent, l *loader, onErr func(error)) {
 		defer func() {
 			if r := recover(); r != nil {
 				uerr = fmt.Errorf("config: reload panic: %v", r)
-				slog.Error("config: reload panic", "panic", r)
 			}
 		}()
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		if !versionNewer(ev.Version, d.version) {
 			uerr = fmt.Errorf("config: out-of-order version %q", ev.Version)
-		} else if ev.Format != spi.FormatUnknown && ev.Format != spi.FormatJSON {
-			uerr = fmt.Errorf("config: unsupported format %d", ev.Format)
-		} else if next, err := build[T](l, ev.Data); err != nil {
+		} else if next, err := build[T](l, ev); err != nil {
 			uerr = err
-		} else {
+		} else if uerr = d.apply(next); uerr == nil {
 			d.version = ev.Version
 			d.cur.Store(next)
 		}
 	}()
-	if uerr != nil && onErr != nil {
+	if uerr != nil {
+		if onErr == nil {
+			slog.Error("config: reload failed", "error", uerr)
+			return
+		}
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("config: onErr panic", "panic", r)
@@ -268,6 +337,14 @@ func versionNewer(next, cur string) bool {
 	}
 	if a, b := parseVer(next), parseVer(cur); a != nil && b != nil {
 		return slices.Compare(a, b) > 0
+	}
+	// SHA-256 content IDs from mounted and Koanf sources have no ordering.
+	if len(next) == 64 && len(cur) == 64 {
+		_, a := hex.DecodeString(next)
+		_, b := hex.DecodeString(cur)
+		if a == nil && b == nil {
+			return next != cur
+		}
 	}
 	return next > cur
 }
@@ -294,9 +371,6 @@ type visitKey struct {
 }
 
 func Redact[T any](v *T) map[string]any {
-	if v == nil {
-		return nil
-	}
 	rv := reflect.ValueOf(v).Elem()
 	if rv.Kind() != reflect.Struct {
 		return nil
@@ -314,22 +388,20 @@ func hasTextMarshaler(v reflect.Value) bool {
 }
 
 func redact(v reflect.Value, seen map[visitKey]bool) any {
-	if !v.IsValid() {
+	kind := v.Kind()
+	if kind == reflect.Invalid || (kind == reflect.Pointer || kind == reflect.Interface || kind == reflect.Map) && v.IsNil() {
 		return nil
 	}
-	switch v.Kind() {
+	if kind == reflect.Pointer || kind == reflect.Map || kind == reflect.Slice && v.Len() > 0 {
+		key := visitKey{v.Pointer(), kind}
+		if seen[key] {
+			return "<cycle>"
+		}
+		seen[key] = true
+		defer delete(seen, key)
+	}
+	switch kind {
 	case reflect.Pointer, reflect.Interface:
-		if v.IsNil() {
-			return nil
-		}
-		if v.Kind() == reflect.Pointer {
-			vk := visitKey{v.Pointer(), reflect.Pointer}
-			if seen[vk] {
-				return "<cycle>"
-			}
-			seen[vk] = true
-			defer delete(seen, vk)
-		}
 		return redact(v.Elem(), seen)
 	case reflect.Struct:
 		if hasTextMarshaler(v) {
@@ -344,9 +416,7 @@ func redact(v reflect.Value, seen map[visitKey]bool) any {
 			exported++
 			if f.Anonymous {
 				if sub, ok := redact(fv, seen).(map[string]any); ok {
-					for k, val := range sub {
-						out[k] = val
-					}
+					maps.Copy(out, sub)
 					continue
 				}
 			}
@@ -361,29 +431,12 @@ func redact(v reflect.Value, seen map[visitKey]bool) any {
 		}
 		return out
 	case reflect.Slice, reflect.Array:
-		if v.Kind() == reflect.Slice && !v.IsNil() && v.Len() > 0 {
-			vk := visitKey{v.Pointer(), reflect.Slice}
-			if seen[vk] {
-				return "<cycle>"
-			}
-			seen[vk] = true
-			defer delete(seen, vk)
-		}
 		out := make([]any, v.Len())
 		for i := range v.Len() {
 			out[i] = redact(v.Index(i), seen)
 		}
 		return out
 	case reflect.Map:
-		if v.IsNil() {
-			return nil
-		}
-		vk := visitKey{v.Pointer(), reflect.Map}
-		if seen[vk] {
-			return "<cycle>"
-		}
-		seen[vk] = true
-		defer delete(seen, vk)
 		out := make(map[string]any, v.Len())
 		for it := v.MapRange(); it.Next(); {
 			out[fmt.Sprint(it.Key().Interface())] = redact(it.Value(), seen)
@@ -473,17 +526,13 @@ func walk(v reflect.Value, path string, fn func(reflect.StructField, reflect.Val
 		if !f.IsExported() {
 			continue
 		}
-		if f.Anonymous && fv.Kind() == reflect.Struct {
-			if err := walk(fv, path, fn); err != nil {
-				return err
-			}
-			continue
-		}
 		seg := camelToSnake(jsonName(f))
-		if path != "" {
+		if f.Anonymous && fv.Kind() == reflect.Struct {
+			seg = path
+		} else if path != "" {
 			seg = path + "_" + seg
 		}
-		if fv.Kind() == reflect.Struct && fv.Type().NumField() > 0 && !isText(fv) {
+		if fv.Kind() == reflect.Struct && (f.Anonymous || fv.NumField() > 0 && !isText(fv)) {
 			if err := walk(fv, seg, fn); err != nil {
 				return err
 			}
@@ -501,47 +550,33 @@ func isText(fv reflect.Value) bool {
 }
 
 func setScalar(fv reflect.Value, s, name string) error {
-	if fv.Type() == reflect.TypeFor[time.Duration]() {
-		d, err := time.ParseDuration(s)
-		if err != nil {
-			return fmt.Errorf("config: %s: %w", name, err)
-		}
-		fv.SetInt(int64(d))
-		return nil
-	}
 	if isText(fv) {
 		return fv.Addr().Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(s))
 	}
+	var value any
 	var err error
 	switch fv.Kind() {
 	case reflect.String:
-		fv.SetString(s)
+		value = s
 	case reflect.Bool:
-		var b bool
-		if b, err = strconv.ParseBool(s); err == nil {
-			fv.SetBool(b)
-		}
+		value, err = strconv.ParseBool(s)
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		var n int64
-		if n, err = strconv.ParseInt(s, 10, fv.Type().Bits()); err == nil {
-			fv.SetInt(n)
+		if fv.Type() == reflect.TypeFor[time.Duration]() {
+			value, err = time.ParseDuration(s)
+		} else {
+			value, err = strconv.ParseInt(s, 10, fv.Type().Bits())
 		}
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		var n uint64
-		if n, err = strconv.ParseUint(s, 10, fv.Type().Bits()); err == nil {
-			fv.SetUint(n)
-		}
+		value, err = strconv.ParseUint(s, 10, fv.Type().Bits())
 	case reflect.Float32, reflect.Float64:
-		var f float64
-		if f, err = strconv.ParseFloat(s, fv.Type().Bits()); err == nil {
-			fv.SetFloat(f)
-		}
+		value, err = strconv.ParseFloat(s, fv.Type().Bits())
 	default:
 		return fmt.Errorf("config: %s: unsupported kind %s", name, fv.Kind())
 	}
 	if err != nil {
 		return fmt.Errorf("config: %s: %w", name, err)
 	}
+	fv.Set(reflect.ValueOf(value).Convert(fv.Type()))
 	return nil
 }
 

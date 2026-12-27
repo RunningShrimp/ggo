@@ -15,6 +15,7 @@ use (
 	./contrib/config/nacos
 	./contrib/config/yaml
 	./contrib/data/pgx
+	./contrib/defaults
 	./contrib/obs/otel
 	./contrib/obs/prom
 	./contrib/openapi
