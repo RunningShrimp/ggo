@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/RunningShrimp/ggo/core/contract"
@@ -165,8 +167,12 @@ func statusFromCode(code int) int64 {
 }
 
 func remoteIP(addr string) string {
-	if i := strings.LastIndex(addr, ":"); i > 0 {
-		addr = addr[:i]
+	addr = strings.TrimSpace(addr)
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return host
+	}
+	if ap, err := netip.ParseAddr(strings.Trim(addr, "[]")); err == nil {
+		return ap.String()
 	}
 	return addr
 }

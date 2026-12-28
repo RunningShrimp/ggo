@@ -1,6 +1,16 @@
 # Changelog
 
-本文件记录面向用户的可见变更。版本遵循[决策 1 兼容策略](docs/roadmap-2027.md)：补丁版本保持兼容；破坏性变更仅进次版本，并提前声明弃用与迁移说明。
+本文件记录面向用户的可见变更。版本遵循[决策 1 兼容策略](docs/archive/pre-v0.5-planning/roadmap-2027.md)：补丁版本保持兼容；破坏性变更仅进次版本，并提前声明弃用与迁移说明。
+
+## v1.6.0 (2026-12-28)
+
+基于 [v1.6.0 对抗性深度审查报告](docs/architecture-review-v1.6.0.md) 的多波次加固与 31 模块生态演进汇总：
+
+- **31 模块 `go.work` 工作区与适配器矩阵**：扩展至 31 个独立模块（含 22 个 `contrib/*` 适配器与 9 个 `kit/*` 标准件，详见 [contrib/CATALOG.md](contrib/CATALOG.md)），覆盖 ConnectRPC、gRPC、Kafka、NATS JetStream、Watermill、etcd、Nacos、k8s、koanf、Redis `Limiter`/`Locker`、Sentinel、OpenFeature、pgx、OIDC、OTel、Prometheus、OpenAPI、运行时 MCP/A2A 与 `contrib/ai`。
+- **宪法修订案 A-4**：重校五个预算模块非测试 Go 物理行上限为 `core: 3,800`、`kit: 4,500`、`analyzer: 1,950`、`cmd/ggo: 4,000`、`testkit: 1,150`（合计 `15,400`），保持 P1–P9、零第三方运行时依赖与零 `unsafe` 边界不变。
+- **静态分析与 CLI/MCP 升级**：`analyzer` 扩展至 `GGO001`–`GGO014`（覆盖跨传输鉴权、事务内出站调用、双写、协程逃逸与高基数指标），`cmd/ggo` 新增 `ggo dev`、`ggo add`、`ggo gen adapter`、`--workspace`、`--otel-weaver` / `--weaver-check` 与运行时诊断工具 `ggo_trace_inspect` / `ggo_smoke_call`。
+- **安全与可靠性加固**：修复跨租户 Baggage 注入、多协议幂等元数据绕过、分析器规则漏检、供应链 `GOWORK=off` 独立模块扫描、核心生命周期/SSE/TLS/绑定安全、`testkit/spitest` 契约校验严格度、`evals/runner.py` 沙箱与中止保护，以及示例项目部门树查询、IPv6 解析、密钥 fail-closed 与健康门控。
+- **Eval v3 基准**：新增 `evals/tasks_v3.json`、Darwin `sandbox-exec` 隔离执行器（`evals/isolation.py`）、探针桥（`evals/probe.py`）与配对统计报告 [evals/baseline-v3.md](evals/baseline-v3.md)。
 
 ## v0.6.0-rc.2 (2026-12-27)
 

@@ -99,24 +99,33 @@ func (b *MemoryBroker) AssertPublishedCount(t testing.TB, topic string, want int
 }
 
 type delivery struct {
-	msg   spi.Message
-	once  sync.Once
-	retry atomic.Bool
+	msg     spi.Message
+	once    sync.Once
+	settled atomic.Bool
+	retry   atomic.Bool
 }
 
 func (d *delivery) Message() spi.Message          { return clone(d.msg) }
 func (d *delivery) Ack(ctx context.Context) error { return d.Nack(ctx, false) }
 func (d *delivery) Nack(ctx context.Context, requeue bool) error {
 	if ctx.Err() == nil {
-		d.once.Do(func() { d.retry.Store(requeue) })
+		d.once.Do(func() {
+			d.retry.Store(requeue)
+			d.settled.Store(true)
+		})
 	}
 	return ctx.Err()
 }
 func (b *MemoryBroker) Subscribe(ctx context.Context, topic string, fn func(context.Context, spi.Message) error) error {
-	return b.SubscribeDelivery(ctx, topic, func(ctx context.Context, d spi.Delivery) error { return fn(ctx, d.Message()) })
+	return b.SubscribeDelivery(ctx, topic, func(ctx context.Context, d spi.Delivery) error {
+		if err := fn(ctx, d.Message()); err != nil {
+			return err
+		}
+		return d.Ack(ctx)
+	})
 }
 
-// SubscribeDelivery reads retained history serially. Handlers settle before returning.
+// SubscribeDelivery reads retained history serially. Handlers must settle each delivery via Ack or Nack.
 func (b *MemoryBroker) SubscribeDelivery(ctx context.Context, topic string, fn func(context.Context, spi.Delivery) error, opts ...spi.SubscribeOption) error {
 	if err := contract.ApplyOptions(&spi.SubscribeOptions{}, opts, "nil subscribe option"); err != nil {
 		return err
@@ -135,6 +144,12 @@ func (b *MemoryBroker) SubscribeDelivery(ctx context.Context, topic string, fn f
 				d := &delivery{msg: m}
 				if err := fn(ctx, d); err != nil {
 					return err
+				}
+				if ctx.Err() != nil {
+					return nil
+				}
+				if !d.settled.Load() {
+					return errors.New("testkit: delivery handler returned without Ack or Nack")
 				}
 				if !d.retry.Load() {
 					break

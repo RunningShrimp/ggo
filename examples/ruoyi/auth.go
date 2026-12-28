@@ -196,6 +196,9 @@ func NewAuthService(opts ...AuthOption) (*AuthService, error) {
 			}
 		}
 	}
+	if s.db == nil {
+		return nil, fmt.Errorf("ruoyi: nil auth db")
+	}
 	if len(s.secret) < 32 {
 		return nil, fmt.Errorf("ruoyi: jwt secret must be >= 32 bytes")
 	}
@@ -376,7 +379,7 @@ func (s *AuthService) doLogin(ctx context.Context, req *LoginReq) (*LoginResp, e
 	meta := reqMetaFromContext(ctx)
 	if _, err := s.db.ExecContext(ctx,
 		`UPDATE sys_user SET login_ip = ?, login_date = ? WHERE user_id = ?`,
-		strings.Split(meta.remoteAddr, ":")[0], now.Unix(), u.UserID); err != nil {
+		remoteIP(meta.remoteAddr), now.Unix(), u.UserID); err != nil {
 		return nil, fmt.Errorf("ruoyi: update login trace: %w", err)
 	}
 	return &LoginResp{Code: 200, Msg: "操作成功", Token: token}, nil

@@ -114,7 +114,7 @@ class RunnerTest(unittest.TestCase):
             runner.ABORT_EVENT.clear()
             runner.reset_key_state()
             runner.API.update(provider=provider, base="https://example.invalid", key="k", keys=["k"], model="m", thinking=False)
-            with patch("urllib.request.urlopen", side_effect=make_429()), patch("time.sleep") as mock_sleep:
+            with patch("urllib.request.urlopen", side_effect=lambda *a, **kw: (_ for _ in ()).throw(make_429())), patch("time.sleep") as mock_sleep:
                 out, err = fn("sys", [{"role": "user", "content": "hi"}])
             self.assertIsNone(out)
             self.assertIn("1310", err or "")
@@ -125,6 +125,134 @@ class RunnerTest(unittest.TestCase):
             res = runner.run_sample(dict(id="T01"), "harness-on", 1, dest, SimpleNamespace(protocol="v3"))
             self.assertIsNone(res)
             self.assertEqual(list(Path(dest).glob("*.json")), [])
+
+    def test_mid_run_abort_discards_sample_even_with_tokens(self):
+        from types import SimpleNamespace
+
+        self.addCleanup(lambda: runner.ABORT_EVENT.clear())
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            work = base / "work"
+            ref = base / "ref"
+            out_dir = base / "out"
+            work.mkdir()
+            ref.mkdir()
+            out_dir.mkdir()
+            fake_agent = dict(
+                turns=3, gate_turns=1, tokens=1234, gate_results=[],
+                finished=False, error="HTTP 429: quota", seconds=1.2,
+                transcript=["assistant: partial"],
+                smoke_calls=0, smoke_successes=0, trace_tool_calls=0,
+            )
+            runner.ABORT_EVENT.set()
+            opts = SimpleNamespace(protocol="v3", steps=10, minutes=1, tokens=10000, keep=True, warmed=work)
+            with patch.object(runner, "prepare", return_value=(work, ref, base)), \
+                    patch("isolation.seed_cache"), \
+                    patch.object(runner, "build_system", return_value="sys"), \
+                    patch.object(runner, "run_agent", return_value=fake_agent), \
+                    patch.object(runner, "run_verify") as m_verify, \
+                    patch.object(runner, "count_violations") as m_viols, \
+                    patch.object(runner, "changed_lines") as m_lines:
+                # Re-enter run_sample bypassing the top-level early exit by setting ABORT_EVENT inside run_agent.
+                runner.ABORT_EVENT.clear()
+
+                def abort_during_agent(*args, **kwargs):
+                    runner.ABORT_EVENT.set()
+                    return fake_agent
+
+                with patch.object(runner, "run_agent", side_effect=abort_during_agent):
+                    res = runner.run_sample(dict(id="T01", prompt="p"), "harness-on", 1, str(out_dir), opts)
+            self.assertIsNotNone(res)
+            self.assertEqual(res["agent_error"], "HTTP 429: quota")
+            self.assertEqual(m_verify.call_count, 0)
+            self.assertEqual(m_viols.call_count, 0)
+            self.assertEqual(m_lines.call_count, 0)
+            self.assertEqual(list(out_dir.glob("*.json")), [])
+            self.assertEqual(list(out_dir.glob("*.transcript.txt")), [])
+
+    def test_max_tokens_retry_guarded_and_capped(self):
+        import io
+        import json
+        import urllib.error
+
+        self.addCleanup(lambda: runner.ABORT_EVENT.clear())
+        self.addCleanup(lambda: runner.reset_key_state())
+        orig_api = runner.API.copy()
+        self.addCleanup(lambda: runner.API.update(orig_api))
+        runner.ABORT_EVENT.clear()
+        runner.reset_key_state()
+        runner.API.update(provider="openai", base="https://example.invalid", key="k", keys=["k"], model="m", thinking=False)
+
+        seen_max_tokens = []
+
+        def always_bad_max_tokens(req, timeout=600):
+            payload = json.loads(req.data.decode())
+            seen_max_tokens.append(payload.get("max_tokens"))
+            raise urllib.error.HTTPError(
+                "https://example.invalid", 400, "Bad Request", {},
+                io.BytesIO('{"error":{"message":"invalid max_tokens"}}'.encode()),
+            )
+
+        with patch("urllib.request.urlopen", side_effect=always_bad_max_tokens):
+            out, err = runner.api_call_openai("sys", [{"role": "user", "content": "hi"}], retries=())
+        self.assertIsNone(out)
+        self.assertIn("max_tokens", err or "")
+        self.assertEqual(seen_max_tokens, [16000, 8192])
+
+    def test_run_bash_forces_loopback_false(self):
+        task = dict(id="T13a", checks=["cd examples && go test -race ./order"], verify=[])
+        cmd = task["checks"][0]
+        from types import SimpleNamespace
+        with patch.object(runner, "execute", return_value=SimpleNamespace(returncode=0, stdout="ok", stderr="")) as m_exec:
+            out = runner.run_bash(cmd, Path("."), task=task)
+        self.assertTrue(out.startswith("exit=0"))
+        self.assertIs(m_exec.call_args.kwargs.get("loopback"), False)
+
+    def test_load_env_strips_quotes_and_thinking_fallback_local(self):
+        import io
+        import json
+        import urllib.error
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / ".env"
+            env_path.write_text('A="hello"\nB=\'world\'\nC=plain\nD="x\n')
+            loaded = runner.load_env(env_path)
+        self.assertEqual(loaded, {"A": "hello", "B": "world", "C": "plain", "D": '"x'})
+
+        self.addCleanup(lambda: runner.ABORT_EVENT.clear())
+        self.addCleanup(lambda: runner.reset_key_state())
+        orig_api = runner.API.copy()
+        self.addCleanup(lambda: runner.API.update(orig_api))
+        runner.ABORT_EVENT.clear()
+        runner.reset_key_state()
+        runner.API.update(provider="anthropic", base="https://example.invalid", key="k", keys=["k"], model="m", thinking=True)
+
+        class DummyResp:
+            def read(self):
+                return json.dumps({"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn", "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        calls = [0]
+
+        def reject_thinking(req, timeout=600):
+            calls[0] += 1
+            if calls[0] == 1:
+                raise urllib.error.HTTPError(
+                    "https://example.invalid", 400, "Bad Request", {},
+                    io.BytesIO('{"error":{"message":"thinking unsupported"}}'.encode()),
+                )
+            return DummyResp()
+
+        with patch("urllib.request.urlopen", side_effect=reject_thinking):
+            out, err = runner.api_call("sys", [{"role": "user", "content": "hi"}], retries=())
+        self.assertIsNotNone(out)
+        self.assertIsNone(err)
+        self.assertTrue(runner.API["thinking"])
 
     def test_key_rotation_on_fatal_quota_error(self):
         import io

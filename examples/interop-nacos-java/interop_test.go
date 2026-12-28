@@ -379,7 +379,7 @@ func TestNacosJavaInteropDrill(t *testing.T) {
 		Namespace: "prod",
 		Group:     "ORDER_GROUP",
 		Cluster:   "zone-go",
-		Version:   "v0.5.0",
+		Version:   "v1.6.0",
 		Weight:    2.0,
 		Ephemeral: true,
 		Metadata:  map[string]string{"protocol": "http"},

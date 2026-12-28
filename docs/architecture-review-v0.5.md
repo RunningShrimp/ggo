@@ -1,5 +1,7 @@
 # gGo v0.5 项目负责人级全面批判性审查报告
 
+> **历史归档快照**：本文记录 v0.5 审查（`0b6b606`）时的历史状态，部分代码路径与行号对应重组前单模块布局；现行状态请以 [architecture-review-v1.6.0.md](architecture-review-v1.6.0.md) 与 [README.md](../README.md) 为准。
+
 2026-12-26 · 对照远端 `origin/main` `0b6b606`（`tag: v0.4.0`）及当前未发布工作树候选 · Go 1.26.0 / 工具链 Go 1.27.5 (`darwin/arm64`)。
 
 > **总裁决**：**`LOCAL-CI PASS` 是严重失真的“绿灯幻觉”，立即阻断发布。** 本轮 6 组专题交叉审计（微内核 `core`、企业组件 `kit`、工具链 `harness`、示例与业务落地 `examples`、安全/并发/供应链、竞品对标与生态战略）直接从源码复核出多起 P0 级漏洞——包括 MCP `-exec=` 任意命令执行、`git diff --output=` 任意文件覆写、`core/validator.go` `unsafe.Pointer` 不可恢复 SIGSEGV 与 8 字节越界读、RuoYi `PUT /system/user/authRole` 一键垂直提权超管、`kit/obs/metrics.go` 非法 Prometheus 语法与 `<1ms` 时延归零、`kit/auth/jwks.go` `kid` 放大 DDoS 与永久协程泄漏、`analyzer --mode=diff` 吞没编译错误。借 pre-1.0 最后低成本窗口，启动多模块拆分、6 阶段 Host 内核重构与“代码减半”架构瘦身。

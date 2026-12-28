@@ -84,7 +84,8 @@ def mark_key_exhausted(idx, reason):
     if exhausted_all:
         _abort(reason)
         return True
-    print("rotating away from exhausted key #" + str(idx), flush=True)
+    with PRINT_LOCK:
+        print("rotating away from exhausted key #" + str(idx), flush=True)
     return False
 
 
@@ -109,6 +110,8 @@ def _abort(reason):
             ABORT_REASON = reason
     ABORT_EVENT.set()
 SYSTEM_CACHE = {}
+SYSTEM_LOCK = threading.Lock()
+PRINT_LOCK = threading.Lock()
 
 TOOLS = [
     {
@@ -146,7 +149,10 @@ def load_env(path):
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, v = line.split("=", 1)
-        env[k.strip()] = v.strip()
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+            v = v[1:-1]
+        env[k.strip()] = v
     return env
 
 
@@ -166,6 +172,7 @@ def api_call(system, messages, tools=TOOLS, retries=(5, 15, 30, 60, 120, 240)):
     data = json.dumps(body).encode()
     last = None
     transient_attempts = 0
+    thinking_retried = False
     while True:
         if ABORT_EVENT.is_set():
             return None, ABORT_REASON
@@ -187,9 +194,11 @@ def api_call(system, messages, tools=TOOLS, retries=(5, 15, 30, 60, 120, 240)):
                 detail = e.read().decode(errors="replace")[:500]
             except Exception:
                 pass
-            if e.code == 400 and body.get("thinking") and "thinking" in detail.lower():
+            finally:
+                e.close()
+            if e.code == 400 and body.get("thinking") and "thinking" in detail.lower() and not thinking_retried:
+                thinking_retried = True
                 body.pop("thinking", None)
-                API["thinking"] = False
                 data = json.dumps(body).encode()
                 continue
             last = "HTTP " + str(e.code) + ": " + detail
@@ -256,6 +265,8 @@ def api_call_openai(system, messages, tools=TOOLS, retries=(5, 15, 30, 60, 120, 
     data = json.dumps(body).encode()
     last = None
     transient_attempts = 0
+    thinking_retried = False
+    max_tokens_retries = 0
     while True:
         if ABORT_EVENT.is_set():
             return None, ABORT_REASON
@@ -298,12 +309,15 @@ def api_call_openai(system, messages, tools=TOOLS, retries=(5, 15, 30, 60, 120, 
                 detail = e.read().decode(errors="replace")[:500]
             except Exception:
                 pass
-            if e.code == 400 and body.get("thinking") and "thinking" in detail.lower():
+            finally:
+                e.close()
+            if e.code == 400 and body.get("thinking") and "thinking" in detail.lower() and not thinking_retried:
+                thinking_retried = True
                 body.pop("thinking", None)
-                API["thinking"] = False
                 data = json.dumps(body).encode()
                 continue
-            if e.code == 400 and "max_tokens" in detail:
+            if e.code == 400 and "max_tokens" in detail and body.get("max_tokens", 0) > 8192 and max_tokens_retries < 1:
+                max_tokens_retries += 1
                 body["max_tokens"] = 8192
                 data = json.dumps(body).encode()
                 continue
@@ -344,7 +358,7 @@ def execute(work, command, *, isolated, timeout, loopback=False):
 
 def run_bash(command, cwd, timeout=180, task=None):
     try:
-        p = execute(cwd, command, isolated=task is not None, timeout=timeout, loopback=allows_loopback(task, command))
+        p = execute(cwd, command, isolated=task is not None, timeout=timeout, loopback=False)
         out = "exit=" + str(p.returncode) + NL + (p.stdout or "") + (p.stderr or "")
     except subprocess.TimeoutExpired:
         out = "exit=timeout after " + str(timeout) + "s"
@@ -388,8 +402,9 @@ def tools_for(task, group):
 
 def build_system(group, task=None):
     key = (group, task.get("id"), task.get("check_dir")) if task else (group,)
-    if key in SYSTEM_CACHE:
-        return SYSTEM_CACHE[key]
+    with SYSTEM_LOCK:
+        if key in SYSTEM_CACHE:
+            return SYSTEM_CACHE[key]
     spec = (ROOT / "docs" / "core-api-spec.md").read_text(errors="replace")
     if group == "harness-on":
         rules = (
@@ -427,8 +442,9 @@ def build_system(group, task=None):
         )
     if task:
         checks = [c for c in task.get("checks", []) + task.get("verify", []) if "go test" in c]
-        s += NL + "Network is disabled except for the exact local test commands below and task probes." + NL + NL.join(checks)
-    SYSTEM_CACHE[key] = s
+        s += NL + "Network is disabled during agent execution; only task probes and post-agent verification may use loopback." + NL + NL.join(checks)
+    with SYSTEM_LOCK:
+        SYSTEM_CACHE[key] = s
     return s
 
 
@@ -648,6 +664,15 @@ def run_sample(task, group, rnd, out_dir, opts):
         )
         cap_tokens = int(task.get("cap_tokens") or opts.tokens)
         agent = run_agent(system, work, prompt, opts.steps, opts.minutes * 60, cap_tokens, task if v3 else None, group)
+        if ABORT_EVENT.is_set() and agent["error"]:
+            sample.update({
+                "tokens": agent["tokens"],
+                "steps": agent["turns"],
+                "finished": agent["finished"],
+                "agent_error": agent["error"],
+                "rework": True,
+            })
+            return sample
         if v3:
             for field in ("smoke_calls", "smoke_successes", "trace_tool_calls"):
                 sample[field] = agent[field]
@@ -683,7 +708,7 @@ def run_sample(task, group, rnd, out_dir, opts):
     finally:
         if base is not None and not opts.keep:
             shutil.rmtree(str(base), ignore_errors=True)
-    if ABORT_EVENT.is_set() and sample.get("agent_error") and sample.get("tokens", 0) == 0:
+    if ABORT_EVENT.is_set() and sample.get("agent_error"):
         return sample
     tmp = dst.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(sample, ensure_ascii=False, indent=2))

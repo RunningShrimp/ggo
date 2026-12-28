@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
@@ -66,13 +68,17 @@ func TestConfigSource(t *testing.T, factory func(t *testing.T) spi.ConfigSource)
 	defer cancel()
 	snap, err := src.Load(ctx)
 	check(t, err)
-	if len(bytes.TrimSpace(snap.Data)) == 0 || (snap.Format != spi.FormatJSON && snap.Format != spi.FormatYAML) || (snap.Format == spi.FormatJSON && !json.Valid(snap.Data)) {
+	trimmed := bytes.TrimSpace(snap.Data)
+	if len(trimmed) == 0 || (snap.Format != spi.FormatJSON && snap.Format != spi.FormatYAML) || (snap.Format == spi.FormatJSON && !json.Valid(trimmed)) || (snap.Format == spi.FormatYAML && !validYAML(trimmed)) {
 		t.Fatal("empty or invalid configuration snapshot")
 	}
 	watchCtx, stop := context.WithCancel(ctx)
 	ch, err := src.Watch(watchCtx)
+	if err != nil {
+		stop()
+		t.Fatal(err)
+	}
 	stop()
-	check(t, err)
 	for ch != nil {
 		select {
 		case _, ok := <-ch:
@@ -83,6 +89,34 @@ func TestConfigSource(t *testing.T, factory func(t *testing.T) spi.ConfigSource)
 			t.Fatal("Watch channel stayed open after cancellation")
 		}
 	}
+}
+
+func validYAML(data []byte) bool {
+	if !utf8.Valid(data) {
+		return false
+	}
+	hasContent, inBlock := false, false
+	for line := range strings.SplitSeq(string(data), "\n") {
+		for _, r := range line {
+			if r < 0x20 && r != '\t' && r != '\r' || r == 0x7f {
+				return false
+			}
+		}
+		if strings.HasPrefix(line, "\t") && !inBlock {
+			return false
+		}
+		t := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if t == "" || strings.HasPrefix(t, "#") || t == "---" || t == "..." {
+			continue
+		}
+		hasContent = true
+		if strings.HasSuffix(t, "|") || strings.HasSuffix(t, ">") || strings.HasSuffix(t, "|-") || strings.HasSuffix(t, ">-") {
+			inBlock = true
+		} else if !strings.HasPrefix(line, " ") {
+			inBlock = false
+		}
+	}
+	return hasContent
 }
 
 // TestRegistryDiscovery verifies that one registration survives both discovery
@@ -100,7 +134,7 @@ func TestRegistryDiscovery(t *testing.T, factory func(t *testing.T) (spi.Registr
 				Weight: 1, Ephemeral: true, Metadata: map[string]string{"zone": "east"},
 			}
 			matches := func(rows []spi.ServiceInstance) bool {
-				return len(rows) == 1 && rows[0].Name == inst.Name && rows[0].Metadata["zone"] == "east" && slices.Equal(rows[0].Endpoints, endpoints)
+				return len(rows) == 1 && rows[0].ID == inst.ID && rows[0].Name == inst.Name && rows[0].Metadata["zone"] == "east" && slices.Equal(rows[0].Endpoints, endpoints)
 			}
 			watch, err := discovery.Watch(ctx, inst.Name)
 			check(t, err)
@@ -126,6 +160,15 @@ func TestRegistryDiscovery(t *testing.T, factory func(t *testing.T) (spi.Registr
 			if len(rows) != 0 {
 				t.Fatalf("stale registration: %+v", rows)
 			}
+			check(t, wait(t, ctx, async(func() error {
+				for ctx.Err() == nil {
+					snapshot, err := watch.Next()
+					if err != nil || len(snapshot) == 0 {
+						return err
+					}
+				}
+				return ctx.Err()
+			})))
 			check(t, watch.Stop())
 		})
 	}
@@ -284,6 +327,12 @@ func TestComponentLifecycle(t *testing.T, factory func(t *testing.T) host.Compon
 	started := make(chan struct{})
 	serveDone := async(func() error { close(started); return tr.Serve(compCtx) })
 	<-started
+	runtime.Gosched()
+	select {
+	case err := <-serveDone:
+		t.Fatalf("%s Serve returned before Drain: %v", tr.Name(), err)
+	case <-time.After(10 * time.Millisecond):
+	}
 	drainCtx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
 	drain := func() error { return tr.Drain(drainCtx) }

@@ -122,6 +122,23 @@ func TestDistributedTestkit_Settlement(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+func TestDistributedTestkit_UnsettledNotAutoAcked(t *testing.T) {
+	b, err := testkit.NewMemoryBroker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Publish(t.Context(), spi.Message{Topic: "t", ID: "1"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	err = b.SubscribeDelivery(ctx, "t", func(context.Context, spi.Delivery) error {
+		return nil
+	})
+	if err == nil {
+		t.Fatal("unsettled delivery was silently auto-acked")
+	}
+}
 func TestDistributedTestkit_ReplayAndAssertions(t *testing.T) {
 	zero := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	rc := testkit.NewReplayController(zero)

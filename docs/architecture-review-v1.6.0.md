@@ -9,6 +9,7 @@
 ## 一、总评与发布门禁裁决
 
 - **审查结论（修复前）**：`NO-GO`（不建议直接对 `d09390d` 打 `v1.6.0` tag 或对外推广）。
+- **复验结论（修复后，2026-12-28）**：**`GO`**（全部 7 项 P0、全部主要 P1、关键 P2 与文档/示例收口已完成修复，31/31 模块通过 `bash scripts/ci_local.sh` `LOCAL-CI PASS`，包括 `GOWORK=off` 独立 `-race` 与 `GOWORK=off` `govulncheck` 零可达漏洞；注：打 tag/推送仍须用户显式指令）。
 - **已确认修复裁决（用户拍板，2026-12-28）**：
   - **A1（范围）**：全量推进 **Batch 1–4**——先落盘本报告，再并行多代理修复全部 P0/P1、关键 P2 与文档/示例收口。
   - **A2（LOC 预算）**：批准 **宪法修订案 A-4** 物理行上限——`core: 3,800`、`kit: 4,500`、`analyzer: 1,950`、`cmd/ggo: 4,000`、`testkit: 1,150`，**五模块合计 `15,400`**。
@@ -111,11 +112,30 @@
 
 ## 六、修复进度与验证台账
 
-> 修复进行中，Wave 3 全量门禁通过后回填最终证据与 `GO` 结论。
-
 | 批次 | 范围 | 状态 |
 |---|---|---|
-| Wave 0 | 落盘本报告、宪法修订案 A-4、`scripts/check_loc.py` | 进行中 |
-| Wave 1 | `core/` 微内核基础修复 | 待启动 |
-| Wave 2 | 6 路并行修复（`kit` 核心/`kit` 支撑/`contrib` 传输与 AI/`contrib` 分布式与数据/`analyzer+cmd/ggo+scripts`/`testkit+evals+examples+docs`） | 待启动 |
-| Wave 3 | 跨模块 `make audit` 联调、31 模块 `ci_local.sh`、`core/httpx` 基准与最终验收 | 待启动 |
+| Wave 0 | 落盘本报告、宪法修订案 A-4、`scripts/check_loc.py`（`-co --exclude-standard`） | 已完成（`c378fca`） |
+| Wave 1 | `core/{contract,spi,host,httpx}` 租户隔离、`EndpointInvoker`、`WithTLSConfig`、`Host` 关闭顺序、`httpx` 绑定校验与 SSE | 已完成（`2701200`） |
+| Wave 2 | 6 路并行修复：`kit` 核心治理（`client`/`resilience`/`outbox`/`defaults`）、`kit` 支撑包（`obs`/`jobs`/`config`/`auth`/`data`）、`contrib` 全部 21 模块、`analyzer`（`GGO001`–`GGO014`）+ `cmd/ggo` + `scripts/`（含 `GOWORK=off` `check_vuln.sh`）、`testkit/spitest` + `evals/{runner,isolation,runner_test,loc_test}.py` + `examples/` + 文档（`README.md`/`CHANGELOG.md`/`contrib/CATALOG.md`/`docs/`） | 已完成 |
+| Wave 3 | 跨模块 `make audit` 联调（`GGO004` `append` 解包、`GGO013` 局部函数体解析、补齐 `kafka`/`k8s`/`kit/config` `defer recover()`、`redis`/`router` `GGO005`、`nacos`/`kafka`/`etcd`/模板 `spitest` 修复、`evals/loc_test.py` A-4 同步）、修复被 `go.work` 掩盖的 `examples/recipes` `golang.org/x/net v0.58.0 => v0.65.0`（4 个可达 HTTP/2 漏洞清零）、全量 `ci_local.sh` 与 6 轮 `core/httpx` 基准 | 已完成 |
+
+### 最终验证证据（2026-12-28，Go `go1.27.5 darwin/arm64`）
+- **本地 CI 总门禁**：`bash scripts/ci_local.sh --out /tmp/ggo-ci-v16-final.log` → **`LOCAL-CI PASS`**（exit 0，耗时 11m22s）
+  - `gofmt` / `build` / `vet` / `golangci-lint v2.15.0`（0 issues）/ `go test -race -count=1`: **31/31 模块通过**
+  - `ggo check --mode=audit --format=json`（`GGO001`–`GGO014`）: **31/31 模块 `passed: true, total: 0`**
+  - 依赖边界：`core/` 仅标准库 + 零 `unsafe` + 无 harness 泄漏；`kit/` 仅 `core`+标准库、零横向依赖、`GOWORK=off` 校验通过
+  - `GOWORK=off` 独立模块 `-race` 构建与单测：**`GOWORK=off PASS 31 modules`**
+  - `evals` 单测：`Ran 44 tests in 15.990s — OK`（0 `ResourceWarning`；`evals/paired.py` 按 A3 保持未修改）
+  - 供应链扫描（`GOWORK=off` `govulncheck`）：**31/31 独立模块及 `ggo`/`ruoyi` 候选二进制均 0 可达漏洞**（`examples/recipes` 已由 `golang.org/x/net@v0.58.0` 升至 `v0.65.0`）
+- **修订案 A-4 LOC 实测（`python3 scripts/check_loc.py`）**：
+  - `core: 3799/3800`
+  - `kit: 4499/4500`
+  - `analyzer: 1949/1950`
+  - `cmd/ggo: 3882/4000`
+  - `testkit: 1061/1150`
+  - `total: 15190/15400`
+- **热路径基准（`cd core && go test -run=^$ -bench=. -benchmem -count=6 ./httpx/...`）**：
+  - `BenchmarkStaticGET-10`: `2017–2032 ns/op`, `1771 B/op`, `20 allocs/op`（因 `httpx.Empty` 保留请求超时上下文 +1 alloc，已批准）
+  - `BenchmarkBindValidatePOST-10`: `3607–3790 ns/op`, `4065–4066 B/op`, `51 allocs/op`
+  - `BenchmarkMiddlewareChain-10`: `1356–1364 ns/op`, `784 B/op`, `9 allocs/op`
+- **红线复核**：`docs/design/01..04`、`docs/api-freeze/`、`evals/paired.py` 零改动；Go 代码零新增 `// ggo:allow`。

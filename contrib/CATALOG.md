@@ -10,14 +10,14 @@
 |---|---|---|---|---|---|---|
 | `transport/connect` | httpx 挂载 | connectrpc.com/connect | Core-Maintained | ComponentLifecycle（含挂载后的 httpx.Server） | 本地同端口实测 | gGo 项目维护者 |
 | `transport/grpc` | Transport | grpc-go | Core-Maintained | ComponentLifecycle | 本地健康 RPC | gGo 项目维护者 |
-| `data/pgx` | TxManager | pgx/v5 | Core-Maintained | TxManager | 本轮未跑 PostgreSQL | gGo 项目维护者 |
+| `data/pgx` | TxManager | pgx/v5 | Core-Maintained | TxManager | 单元与契约测试已通过；本轮未连接真实 PostgreSQL 实例 | gGo 项目维护者 |
 | `obs/otel` | TraceExtractor | OpenTelemetry | Core-Maintained | ComponentLifecycle | Nacos/JVM 链路通过 | gGo 项目维护者 |
 | `obs/prom` | Metrics | client_golang | Core-Maintained | ComponentLifecycle | 本地采集测试 | gGo 项目维护者 |
 | `config/yaml` | ConfigSource | YAML v3 | Core-Maintained | ConfigSource | 本地文件测试 | gGo 项目维护者 |
 | `config/k8s` | ConfigSource | fsnotify | Core-Maintained | ConfigSource | 本地原子卷轮转 | gGo 项目维护者 |
 | `auth/oidc` | Authenticator | JWT / JWKS | Core-Maintained | ComponentLifecycle | 本地 OIDC 验证 | gGo 项目维护者 |
 | `openapi` | EndpointMeta 导出 | core | Core-Maintained | ComponentLifecycle | 本地契约测试 | gGo 项目维护者 |
-| `resilience/redis` | Limiter | go-redis | Core-Maintained | Limiter | Redis 7 通过 | gGo 项目维护者 |
+| `resilience/redis` | Limiter / Locker | go-redis | Core-Maintained | Limiter / Locker 契约与租约测试 | Redis 7 通过 | gGo 项目维护者 |
 | `config/nacos` | ConfigSource | nacos-sdk-go/v2 | Enterprise-Interop | ConfigSource | Nacos 2.4.3 通过 | gGo 项目维护者 |
 | `registry/nacos` | Registry / Discovery | nacos-sdk-go/v2 | Enterprise-Interop | RegistryDiscovery | Spring Cloud Alibaba 通过 | gGo 项目维护者 |
 | `registry/etcd` | Registry / Discovery | etcd client/v3 | Enterprise-Interop | RegistryDiscovery | etcd 3.7.5 租约恢复通过 | gGo 项目维护者 |

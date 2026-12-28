@@ -96,7 +96,10 @@ func (s *OrderService) transition(p contract.Principal, id, target string) (*Ord
 	}
 	if !s.repo.UpdateStatus(o.ID, StatusPending, target) {
 		// 并发迁移的胜者可能已经改变状态，不能用之前的快照描述冲突。
-		current, _ := s.repo.Get(id)
+		current, ok := s.repo.Get(id)
+		if !ok {
+			return nil, contract.NewError(contract.KindNotFound, CodeOrderNotFound, "order "+id+" not found")
+		}
 		return nil, contract.NewError(contract.KindConflict, CodeOrderState,
 			"order "+id+" is "+current.Status+", only "+StatusPending+" can be "+target)
 	}

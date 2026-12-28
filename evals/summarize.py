@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""汇总 evals 结果为六维基线表（协议见 evals/README.md、docs/roadmap-2027.md 第七节）。
+"""汇总 evals 结果为六维基线表（协议见 evals/README.md、docs/archive/pre-v0.5-planning/roadmap-2027.md 第七节）。
 
 样本契约：results 目录里每个 *.json 必须是一次完整评测记录，字段与类型：
   task(str) group("harness-on"|"harness-off") round(int>=1) pass(bool)

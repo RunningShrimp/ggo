@@ -19,17 +19,20 @@
 
 ## 2. `ggo/testkit`：零配置内存行为测试底座
 
-`testkit` 直接包装 `core.App.Handler()`，无需监听真实端口、无需拉起外部 Docker 容器即可在毫秒级完成完整 HTTP → 鉴权 → 绑定校验 → 业务逻辑 → 错误映射的端到端行为测试。
+`testkit` 直接包装 `core/httpx.Server`（实现了 `http.Handler`），无需监听真实端口、无需拉起外部 Docker 容器即可在毫秒级完成完整 HTTP → 鉴权 → 绑定校验 → 业务逻辑 → 错误映射的端到端行为测试。
 
 ### 核心能力
 
 ```go
 package testkit
 
-type TestApp struct { /* ... */ }
+type TestApp struct {
+	Server *httpx.Server
+	/* ... */
+}
 
-func NewApp(t testing.TB, mods ...core.Module) *TestApp
-func NewAppWithOptions(t testing.TB, opts ...core.Option) *TestApp
+func NewApp(t testing.TB, register func(*httpx.Server)) *TestApp
+func NewAppWithOptions(t testing.TB, register func(*httpx.Server), opts ...httpx.Option) *TestApp
 
 // 流式请求构造器（内置鉴权身份模拟，无需伪造 JWT 字符串）
 func (a *TestApp) Get(path string) *RequestBuilder
@@ -62,19 +65,24 @@ func (res *ResponseAssertion) Decode(target any) *ResponseAssertion
 
 基于 Go 官方 `golang.org/x/tools/go/analysis` 实现，直接解析源码 AST 与类型信息，**拒绝将可机械化校验的规则只停留在自然语言文档中**。
 
-### 3.1 受保护边界与内置规则集（内置 9 条高信号规则）
+### 3.1 受保护边界与内置规则集（内置 14 条高信号规则：`GGO001`–`GGO014`）
 
 | 规则 ID | 检查对象 | 阻断条件 | 防范的失效模式 |
 | :--- | :--- | :--- | :--- |
-| `GGO001` | 模块导入边界 | `internal/modules/<A>` 直接导入 `internal/modules/<B>` 的非契约实现包 | 跨模块耦合、架构腐化、AI 随意绕过接口直连内部仓储 |
+| `GGO001` | 模块导入边界 | `internal/modules/<A>` 直接导入 `internal/modules/<B>` 的非契约实现包，或 `domain`/`app` 引入 `contrib/` | 跨模块耦合、架构腐化、AI 随意绕过接口直连内部仓储 |
 | `GGO002` | 错误单次处理规则 | 同一 `if err != nil` 分支中既调用 `slog.Error*` 又返回该 `err` | 错误日志在调用链中被重复打印 N 次 |
-| `GGO003` | 禁用 `init()` 与可变包级依赖 | 业务模块中声明 `func init()` 或包级 `*sql.DB` / `*http.Client` 全局状态 | 隐式初始化顺序陷阱、测试污染、不可替换依赖 |
-| `GGO004` | 路由鉴权显式性 | 注册 `core.Get/Post/.../Raw` 时未显式传入 `Public()`、`RequireAuth()` 或 `RequirePerm()` | 重构或新增接口遗漏鉴权导致越权漏洞 |
+| `GGO003` | 禁用 `init()` 与可变包级依赖 | 仓库生产与测试代码中声明 `func init()` 或包级 `*sql.DB` / `*http.Client` / 可变 `map` 全局状态（合法测试桩须 `// ggo:allow GGO003`） | 隐式初始化顺序陷阱、测试污染、不可替换依赖 |
+| `GGO004` | 路由鉴权显式性 | 注册 `httpx.Get/Post/Put/Patch/Delete/Raw` 或 `Mount` 时未显式传入 `Public()`、`RequireAuth()` 或 `RequirePerm(...)` | 重构或新增接口遗漏鉴权导致越权漏洞 |
 | `GGO005` | Context 断链检测 | 在携带 `ctx context.Context` 参数的函数内部重新调用 `context.Background()`/`context.TODO()` 传入下游 I/O | 超时失效、Trace 断链、优雅停机无法取消在途任务 |
-| `GGO006` | 外部调用超时约束 | 创建 `&http.Client{}` 未设置 `Timeout` 或未配置 `Transport` 限制 | 慢下游耗尽 Goroutine 与连接池导致雪崩 |
+| `GGO006` | 外部调用超时约束 | 创建 `&http.Client{}` 未设置 `Timeout` 或未配置 `Transport.ResponseHeaderTimeout` | 慢下游耗尽 Goroutine 与连接池导致雪崩 |
 | `GGO007` | 高基数指标标签检查 | 在 Prometheus/OTel 指标标签中传入疑似动态 ID（如 `r.URL.Path`、`userID`、`orderID`） | 指标基数爆炸打垮监控存储 |
 | `GGO008` | 构造器选项形态（V-1） | 导出的 `New*` 构造器返回 `error`，但参数不是「可选前导 `context.Context` + `opts ...Option`」函数选项形态，或末返回值不是 `error`（`ggo:allow GGO008` 行注释豁免） | 构造期校验散落为位置参数或配置结构，调用方无法扩展且校验失败未统一走 `error` |
-| `GGO009` | 请求热路径反射（V-2） | `core/` 非测试文件中，函数字面量内或请求热路径函数（名称表或含 `*http.Request`/`http.ResponseWriter` 参数）内的 `reflect` API 调用（启动期计划编译函数放行；`ggo:allow GGO009` 豁免已登记残余） | 请求期反射导致热路径分配与慢路径，绑定/校验计划未在启动期编译 |
+| `GGO009` | 请求热路径反射（V-2） | `core/` 非测试文件中，函数字面量内或请求热路径函数（名称表或含 `*http.Request`/`http.ResponseWriter` 参数）内的 `reflect` 或 `unsafe` API 调用（启动期计划编译函数放行；`ggo:allow GGO009` 豁免） | 请求期反射导致热路径分配与慢路径，绑定/校验计划未在启动期编译 |
+| `GGO010` | 跨传输鉴权显式性 | gRPC、Connect 或 MQ 处理器注册未声明显式鉴权策略（`WithMethodPolicy` / `Public` / `RequireAuth` / `RequirePerm`） | 非 HTTP 入口遗漏鉴权导致越权访问 |
+| `GGO011` | 事务内出站调用 | 在 `WithinTx` 回调（含辅助函数）内发起 HTTP/gRPC/Connect 网络调用 | 慢下游长持数据库锁拖垮连接池 |
+| `GGO012` | 双写检测 | 同一函数内同时执行数据库写操作与 `spi.Publisher.Publish` | DB 与消息队列状态不一致、消息丢失或幽灵消息 |
+| `GGO013` | 裸协程与池化上下文逃逸 | 未使用 `WaitGroup.Go`/`errgroup.Group.Go` 与 `recover()` 保护裸 `go`，或将 `*httpx.Context` 传入协程 | 协程泄漏、未捕获 panic 崩溃与数据竞态 |
+| `GGO014` | OTel 高基数属性 | 在 OTel Meter 调用上使用动态变量、ID 或原始路径作为指标属性 | 遥测指标高基数爆炸 |
 
 ### 3.2 Diff 模式 vs Audit 模式与历史基线治理
 
@@ -100,8 +108,8 @@ func (res *ResponseAssertion) Decode(target any) *ResponseAssertion
       "line": 24,
       "column": 2,
       "reason": "endpoint POST /v1/orders has no explicit auth policy option",
-      "context": "core.Post(r, \"/v1/orders\", m.createOrder, core.Summary(\"create order\"))",
-      "suggested_fix": "Add core.RequirePerm(\"order:create\"), core.RequireAuth(), or core.Public() to endpoint options."
+      "context": "httpx.Post(srv, \"/v1/orders\", m.createOrder, httpx.Summary(\"create order\"))",
+      "suggested_fix": "Add httpx.RequirePerm(\"order:create\"), httpx.RequireAuth(), or httpx.Public() to endpoint options."
     }
   ]
 }

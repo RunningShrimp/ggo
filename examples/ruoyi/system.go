@@ -241,8 +241,8 @@ func (s *Store) listUsers(ctx context.Context, req *UserListReq) (*TableR[SysUse
 		clause("phonenumber", req.Phonenumber, &args) +
 		clauseEq("status", req.Status, &args)
 	if req.DeptID > 0 {
-		where += " AND dept_id IN (SELECT dept_id FROM sys_dept WHERE dept_id = ? OR ancestors LIKE ?)"
-		args = append(args, req.DeptID, fmt.Sprintf("%%,%d", req.DeptID))
+		where += " AND dept_id IN (SELECT dept_id FROM sys_dept WHERE dept_id = ? OR (',' || ancestors || ',') LIKE '%,' || ? || ',%')"
+		args = append(args, req.DeptID, strconv.FormatInt(req.DeptID, 10))
 	}
 	var total int64
 	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(1) FROM sys_user"+where, args...).Scan(&total); err != nil {

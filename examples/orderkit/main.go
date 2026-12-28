@@ -171,14 +171,22 @@ func buildOrderkit(cfg *AppConfig) (*host.Host, *httpx.Server, *obs.AdminServer,
 	if err := srv.Build(); err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("httpx build: %w", err)
 	}
-	hr, err := host.NewHealthRunner(host.WithHealthLogger(logger))
+	hr, err := host.NewHealthRunner(
+		host.WithHealthLogger(logger),
+		host.WithHealthComponents(srv, pool),
+	)
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("health: %w", err)
 	}
+	var hostRef atomic.Pointer[host.Host]
 	admin, err := obs.NewAdminServer(
 		obs.WithAdminAddr(cfg.AdminAddr),
 		obs.WithAdminLogger(logger),
 		obs.WithHealthRunner(hr),
+		obs.WithReadinessGate(func() bool {
+			h := hostRef.Load()
+			return h != nil && h.Ready()
+		}),
 		obs.WithMetricsHandler(metrics),
 	)
 	if err != nil {
@@ -192,6 +200,7 @@ func buildOrderkit(cfg *AppConfig) (*host.Host, *httpx.Server, *obs.AdminServer,
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("host: %w", err)
 	}
+	hostRef.Store(h)
 	return h, srv, admin, metrics, nil
 }
 

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -108,8 +109,15 @@ func uaInfo(ua string) (browser, os string) {
 
 // loginLocation 复刻 RuoYi 内网/外网地点语义（无 geo 库：内网标记，其余未知）。
 func loginLocation(ip string) string {
-	if ip == "" || strings.HasPrefix(ip, "127.") || ip == "::1" || strings.HasPrefix(ip, "192.168.") ||
-		strings.HasPrefix(ip, "10.") || strings.HasPrefix(ip, "172.") {
+	if ip == "" {
+		return "内网"
+	}
+	addr, err := netip.ParseAddr(strings.Trim(ip, "[]"))
+	if err != nil {
+		return "未知"
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() {
 		return "内网"
 	}
 	return "未知"

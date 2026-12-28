@@ -1,9 +1,22 @@
-# gGo 量化评测基准（Phase 4）
+# gGo 量化评测基准（Eval v2 / v3）
 
-对照评测：同一组任务（`tasks_v2.json`，13 个）分别在 **gGo Harness 开启** 与
+对照评测：同一组任务（v2：`tasks_v2.json` 13 题；v3：`tasks_v3.json` 21 题）分别在 **gGo Harness 开启** 与
 **关闭（裸 Go + 通用 lint）** 两种条件下，由同一 agent 模型执行，每组 N=5 次。
 
-## 运行协议
+## Eval v3（当前协议）
+
+v3 引入 Darwin `sandbox-exec` 隔离执行器（`evals/isolation.py`）、运行时探针桥（`evals/probe.py`）、严格配对统计检验（`evals/paired.py`）以及 `GGO001`–`GGO014` 规则验证。运行前请阅读 [PROTOCOL.md](PROTOCOL.md)。
+
+```bash
+python3 evals/runner.py --protocol v3 --tasks evals/tasks_v3.json --out evals/results-v3 --rounds 5 --workers 3 --channel glm --thinking off
+python3 evals/summarize.py --protocol v3 --results evals/results-v3 --out evals/baseline-v3.md
+```
+
+- 任务集：[tasks_v3.json](tasks_v3.json)
+- 汇总基线：[baseline-v3.md](baseline-v3.md)（配对 Bootstrap 95% CI、McNemar / Wilcoxon / Fisher 检验与 `violations_per_task` 主门禁）
+- 安全边界：`run_bash` 在 agent 执行期间强制 `loopback=False`；仅 `probe.Session` 与任务结束后的 `run_verify` 允许回环访问。
+
+## Eval v2（历史协议）
 
 ```bash
 python3 evals/runner.py --tasks evals/tasks_v2.json --out evals/results-v2 --rounds 5 --workers 3 --channel glm --thinking off

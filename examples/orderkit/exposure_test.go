@@ -232,3 +232,38 @@ func TestExposureEntryMetrics(t *testing.T) {
 		t.Fatalf("unexpected UNMATCHED route in metrics: %s", out)
 	}
 }
+
+func TestExposureAdminReadinessGate(t *testing.T) {
+	cfg := AppConfig{}
+	cfg.Listen = "127.0.0.1:0"
+	cfg.AdminAddr = "127.0.0.1:0"
+	cfg.Env = "dev"
+	cfg.APIKey = "test-api-key-orderkit-32bytes-ok"
+	cfg.Jobs.Concurrency = 1
+	cfg.Jobs.QueueSize = 8
+	_, _, admin, _, err := buildOrderkit(&cfg)
+	if err != nil {
+		t.Fatalf("buildOrderkit: %v", err)
+	}
+	addr, err := admin.Bind(context.Background())
+	if err != nil {
+		t.Fatalf("admin bind: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = admin.Serve(context.Background())
+	}()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = admin.Drain(ctx)
+		<-done
+	})
+	base := "http://" + addr.Addr
+	waitForAdmin(t, base)
+	// Before host.Run marks Ready(), the readiness gate must keep /readyz closed (503).
+	if code, body := getExposure(t, base+"/readyz"); code != http.StatusServiceUnavailable {
+		t.Fatalf("admin /readyz before host ready: got %d (%s), want 503", code, body)
+	}
+}

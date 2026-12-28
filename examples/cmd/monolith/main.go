@@ -5,10 +5,13 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -29,17 +32,46 @@ import (
 	"github.com/RunningShrimp/ggo/kit/obs"
 )
 
+const (
+	serviceVersion = "1.6.0"
+	demoAPIKey     = "monolith-demo-key"
+	demoCorpToken  = "demo-internal-token-1234"
+)
+
+func resolveSecret(envName, provided, demoValue string, demo bool) (string, error) {
+	if provided = strings.TrimSpace(provided); provided != "" {
+		return provided, nil
+	}
+	if demo {
+		return demoValue, nil
+	}
+	return "", errors.New("monolith: " + envName + " is required (or pass --demo for local demo secrets)")
+}
+
 func main() {
+	demo := flag.Bool("demo", false, "allow built-in demo API key and internal token when env vars are unset (local demo only)")
+	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	if err := run(ctx, logger); err != nil {
+	if err := run(ctx, logger, *demo); err != nil {
 		logger.Error("monolith exited", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, logger *slog.Logger) error {
+func run(ctx context.Context, logger *slog.Logger, demo bool) error {
+	apiKey, err := resolveSecret("MONOLITH_API_KEY", os.Getenv("MONOLITH_API_KEY"), demoAPIKey, demo)
+	if err != nil {
+		return err
+	}
+	corpToken, err := resolveSecret("CORPDEMO_TOKEN", os.Getenv("CORPDEMO_TOKEN"), demoCorpToken, demo)
+	if err != nil {
+		return err
+	}
+	if demo && (strings.TrimSpace(os.Getenv("MONOLITH_API_KEY")) == "" || strings.TrimSpace(os.Getenv("CORPDEMO_TOKEN")) == "") {
+		logger.Warn("using built-in demo secrets; do not use --demo in production")
+	}
 	db, err := data.NewDB(ctx,
 		data.WithDriver("sqlite"),
 		data.WithDSN("file:monolith.db?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)"),
@@ -51,7 +83,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	corp, err := corpdemo.New(corpdemo.WithToken("demo-internal-token-1234"))
+	corp, err := corpdemo.New(corpdemo.WithToken(corpToken))
 	if err != nil {
 		return err
 	}
@@ -70,7 +102,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 	verifier, err := auth.NewAPIKeyVerifier(auth.WithKey(auth.APIKeyEntry{
-		Key:     "monolith-demo-key",
+		Key:     apiKey,
 		Subject: "demo-user",
 		Tenant:  "tenant-a",
 		Perms:   []string{"order:create", "order:pay", "order:cancel"},
@@ -93,7 +125,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	docs, err := openapi.NewHandler(
 		openapi.WithServer(srv),
 		openapi.WithTitle("gGo Order Monolith"),
-		openapi.WithVersion("0.6.0-rc.2"),
+		openapi.WithVersion(serviceVersion),
 	)
 	if err != nil {
 		return err

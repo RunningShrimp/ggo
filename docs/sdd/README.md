@@ -19,15 +19,15 @@ flowchart TD
 |---|---|---|
 | [constitution.md](constitution.md) | 9 条不可违背工程铁律、Multi-Module `go.work` 依赖拓扑、逐包 LOC 硬预算与明确不做清单 | `P1`–`P9` |
 | [01-core-host-and-spi-spec.md](01-core-host-and-spi-spec.md) | `core/host` 6 阶段生命周期与探针、`core/contract` 不可变错误与主体、`core/spi` 纯标准库端口、`core/httpx` 安全绑定校验与管线 | `REQ-CORE-001`–`REQ-CORE-030` |
-| [02-kit-contrib-and-ecosystem-spec.md](02-kit-contrib-and-ecosystem-spec.md) | 精简 `kit/*`（≤2,300 行）、独立 `contrib/*`、Java/Nacos 互通、企业内部 SDK `Extension/Bundle`、单体→微服务参考样板 | `REQ-KIT-001`–`REQ-ECO-020` |
-| [03-harness-security-and-eval-spec.md](03-harness-security-and-eval-spec.md) | `analyzer`（≤1,100 行）与 `GGO001`–`GGO009`、`cmd/ggo`（≤1,500 行）与官方 MCP、`testkit`（≤350 行）、安全/供应链/基准/AI 正 ROI 门禁 | `REQ-HAR-001`–`REQ-SEC-015` |
+| [02-kit-contrib-and-ecosystem-spec.md](02-kit-contrib-and-ecosystem-spec.md) | 精简 `kit/*`（v0.6 历史基线 ≤2,300 行；A-4 现行 ≤4,500 行）、独立 `contrib/*`、Java/Nacos 互通、企业内部 SDK `Extension/Bundle`、单体→微服务参考样板 | `REQ-KIT-001`–`REQ-ECO-020` |
+| [03-harness-security-and-eval-spec.md](03-harness-security-and-eval-spec.md) | `analyzer`（A-4 ≤1,950 行）与 `GGO001`–`GGO014`、`cmd/ggo`（A-4 ≤4,000 行）与官方 MCP、`testkit`（A-4 ≤1,150 行）、安全/供应链/基准/AI 正 ROI 门禁 | `REQ-HAR-001`–`REQ-SEC-015` |
 | [04-implementation-plan.md](04-implementation-plan.md) | 面向执行代理/工程师的 3 阶段 18 任务 TDD 实施计划、接口契约、Review Focus 与逐任务 LOC 追踪表 | `T0.1`–`T2.5` |
 
 ## 2. 强制 SDD 执行协议
 
 1. **需求溯源**：每一次代码提交或 PR 必须引用至少一个 `REQ-*` 编号与一个 `T*.*` 任务编号；未落在规格内的扩展须先更新规格并核对 `constitution.md`。
 2. **先红后绿 TDD**：每个任务必须先编写能复现缺陷或契约的失败测试，确认失败原因准确后再做最小实现。
-3. **宪法硬约束不可绕过**：不得突破 `go.work` 依赖隔离方向、不得新增未经批准的第三方依赖进 `core/` 或 `kit/`、不得突破逐包 LOC 天花板（修订案 A-3：`core ≤ 3,500`、`kit ≤ 4,100`、`analyzer ≤ 1,600`、`cmd/ggo ≤ 3,700`、`testkit ≤ 950`，五模块合计 **≤ 13,850** 行；`v0.6-rc` 阶段历史基线为 `≤ 8,050` 行，实测 `7,969` 行）。
+3. **宪法硬约束不可绕过**：不得突破 `go.work` 依赖隔离方向、不得新增未经批准的第三方依赖进 `core/` 或 `kit/`、不得突破逐包 LOC 天花板（修订案 A-4：`core ≤ 3,800`、`kit ≤ 4,500`、`analyzer ≤ 1,950`、`cmd/ggo ≤ 4,000`、`testkit ≤ 1,150`，五模块合计 **≤ 15,400** 行；`v0.6-rc` 阶段历史基线为 `≤ 8,050` 行，实测 `7,969` 行）。
 4. **文档即代码同步**：任何公开 API、标签语法、CLI 子命令、退出码或 OpenAPI 行为变更，必须在同一变更集中同步更新对应 SDD 规格与可编译示例测试。
 5. **诚实门禁**：只有本会话新鲜运行的全量命令全部退出 0 且满足对应验收条件，才能将任务或里程碑标记为完成。
 

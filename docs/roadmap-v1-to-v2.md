@@ -113,20 +113,20 @@
 
 ---
 
-## 5. 宪法修订案草案（Constitution Amendment A-1）
+## 5. 宪法修订案 LOC 天花板（已批准，修订案 A-4 现行口径）
 
 **保持不变**：[constitution.md](sdd/constitution.md) 的 9 条工程铁律 `P1`–`P9` 全部保留，尤其是 **`core/` 零第三方依赖**、**`kit/*` 零跨 `kit` 依赖**、**禁 `init()` 与全局可变状态**、**显式鉴权 Fail-Closed** 与 **删除优先**。
 
-**提议重校的 LOC 天花板（待项目负责人书面裁决后同步回写 `docs/sdd/constitution.md`）：**
+**现行 LOC 天花板（修订案 A-4，2026-12-28 批准，详见 [constitution.md](sdd/constitution.md) 与 [architecture-review-v1.6.0.md](architecture-review-v1.6.0.md)）：**
 
-| 模块 | 当前上限 (`v0.6-rc`) | 提议上限 (`v1.0–v2.0`) | 净增额度 | 主要用途 |
+| 模块 | 历史上限 (`v0.6-rc`) | 现行上限 (`A-4`) | 净增额度 | 主要用途 |
 |---|---:|---:|---:|---|
-| `core/` | 2,800 | **3,400** | +600 | 传输无关 `Authenticator`、`RequestID`/`TraceID`/`Tenant` 下沉、`Invoker`/`Middleware`、CloudEvents `Message`/`Delivery`/`Locker`/`IdempotencyStore`、`FuncComponent`/`WorkerTransport`/`Suite`、`httpx` TLS/`Mount`/SSE |
-| `kit/` | 2,300 | **3,300** | +1,000 | `kit/client`（`Selector`/P2C/WRR/预算/gRPC resolver）、`kit/outbox`（Outbox/Inbox/Relay）、`kit/defaults`（`EnterpriseSuite`）、`kit/config` 多层合并与 `OnChange`、`IdempotencyMiddleware`、`TraceBuffer` |
-| `analyzer/` | 1,100 | **1,600** | +500 | `GGO010`–`GGO014` 分布式反模式规则 + `go.work` 工作区单遍加载 |
-| `cmd/ggo/` | 1,500 | **2,400** | +900 | `ggo add`/`gen adapter`/`dev`（Podman + Aspire）、修复 `delta` `$ref` 与分层 `llms.txt`、`--workspace`、`--otel-weaver`、运行时 MCP 工具 |
-| `testkit/` | 350 | **950** | +600 | `testkit/spitest` 6 套契约 TCK + gRPC/Connect/Broker/SpanRecorder 测试助手 |
-| **五模块合计** | **8,050** | **11,650** | **+3,600** | 仍以硬上限与删除优先约束膨胀，新增功能优先下沉 `contrib/*` |
+| `core/` | 2,800 | **3,800** | +1,000 | 跨传输契约、生命周期和 HTTP 扩展（`Authenticator`/`Invoker`/`Middleware`/`Mount`/TLS/SSE） |
+| `kit/` | 2,300 | **4,500** | +2,200 | 客户端治理、配置、Outbox、幂等、`TraceBuffer` 与装配插槽 |
+| `analyzer/` | 1,100 | **1,950** | +850 | `GGO001`–`GGO014` 分布式规则与 `go.work` 工作区分析 |
+| `cmd/ggo/` | 1,500 | **4,000** | +2,500 | `ggo add`/`gen adapter`/`dev`、`$ref` 递归 diff、分层 `llms.txt`、`--workspace`、`--otel-weaver`、运行时 MCP 工具 |
+| `testkit/` | 350 | **1,150** | +800 | `testkit/spitest` 契约 TCK + gRPC/Connect/Broker/SpanRecorder 多传输测试助手 |
+| **五模块合计** | **8,050** | **15,400** | **+7,350** | 各模块额度独立、不能挪用，新增功能优先下沉 `contrib/*` |
 
 ---
 

@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"log/slog"
 	"net"
 	"os"
@@ -44,17 +45,41 @@ func (p logPublisher) Publish(ctx context.Context, msg spi.Message) error {
 	return nil
 }
 
+const (
+	serviceVersion = "1.6.0"
+	demoAPIKey     = "order-svc-demo-key"
+)
+
+func resolveAPIKey(provided string, demo bool) (string, error) {
+	if provided = strings.TrimSpace(provided); provided != "" {
+		return provided, nil
+	}
+	if demo {
+		return demoAPIKey, nil
+	}
+	return "", errors.New("order-svc: ORDER_SVC_API_KEY is required (or pass --demo for local demo key)")
+}
+
 func main() {
+	demo := flag.Bool("demo", false, "allow built-in demo API key when ORDER_SVC_API_KEY is unset (local demo only)")
+	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	if err := run(ctx, logger); err != nil {
+	if err := run(ctx, logger, *demo); err != nil {
 		logger.Error("order-svc exited", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, logger *slog.Logger) error {
+func run(ctx context.Context, logger *slog.Logger, demo bool) error {
+	apiKey, err := resolveAPIKey(os.Getenv("ORDER_SVC_API_KEY"), demo)
+	if err != nil {
+		return err
+	}
+	if demo && strings.TrimSpace(os.Getenv("ORDER_SVC_API_KEY")) == "" {
+		logger.Warn("using built-in demo API key; do not use --demo in production")
+	}
 	pricingURL := os.Getenv("PRICING_SERVICE_URL")
 	if pricingURL == "" {
 		pricingURL = "http://127.0.0.1:8081"
@@ -99,7 +124,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 	verifier, err := auth.NewAPIKeyVerifier(auth.WithKey(auth.APIKeyEntry{
-		Key:     "order-svc-demo-key",
+		Key:     apiKey,
 		Subject: "demo-user",
 		Tenant:  "tenant-a",
 		Perms:   []string{"order:create", "order:pay", "order:cancel"},
@@ -124,7 +149,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	docs, err := openapi.NewHandler(
 		openapi.WithServer(httpSrv),
 		openapi.WithTitle("gGo Order Service"),
-		openapi.WithVersion("0.6.0-rc.2"),
+		openapi.WithVersion(serviceVersion),
 	)
 	if err != nil {
 		return err
@@ -179,7 +204,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		}
 		components = append(components, reg, cfgSrc)
 		hOpts = append(hOpts,
-			host.WithRegistry(reg, spi.ServiceInstance{Name: "order-svc", Version: "0.6.0-rc.2"}),
+			host.WithRegistry(reg, spi.ServiceInstance{Name: "order-svc", Version: serviceVersion}),
 			host.WithConfigSource(cfgSrc),
 			host.WithConfigHandler(func(c context.Context, ev spi.ConfigEvent) error {
 				logger.InfoContext(c, "nacos config event", "bytes", len(ev.Data), "version", ev.Version)

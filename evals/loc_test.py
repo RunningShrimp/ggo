@@ -9,9 +9,9 @@ import unittest
 
 
 class LOCBudget(unittest.TestCase):
-    def test_amendment_a3(self):
+    def test_amendment_a4(self):
         repo = Path(__file__).resolve().parents[1]
-        limits = {"core": 3500, "kit": 4100, "analyzer": 1600, "cmd/ggo": 3700, "testkit": 950}
+        limits = {"core": 3800, "kit": 4500, "analyzer": 1950, "cmd/ggo": 4000, "testkit": 1150}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -30,7 +30,7 @@ class LOCBudget(unittest.TestCase):
             run("git", "add", ".").check_returncode()
             ok = run(sys.executable, "scripts/check_loc.py")
             self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
-            self.assertIn("total: 13850/13850", ok.stdout)
+            self.assertIn("total: 15400/15400", ok.stdout)
             for mod, count in limits.items():
                 self.assertIn(f"{mod}: {count}/{count}", ok.stdout)
                 with self.subTest(mod=mod):
