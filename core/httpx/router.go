@@ -654,11 +654,10 @@ func (s *Server) Bind(ctx context.Context) (host.EndpointAddr, error) {
 			return host.EndpointAddr{}, err
 		}
 	}
-	baseParent := context.Background()
-	if ctx != nil {
-		baseParent = context.WithoutCancel(ctx)
+	if ctx == nil {
+		return host.EndpointAddr{}, errors.New("httpx: nil context")
 	}
-	baseCtx, cancelBase := context.WithCancel(baseParent)
+	baseCtx, cancelBase := context.WithCancel(context.WithoutCancel(ctx))
 	s.baseCtx, s.cancelBase = baseCtx, cancelBase
 	s.ln, s.served, s.srv.Handler = ln, false, s.handler
 	s.srv.BaseContext = func(net.Listener) context.Context { return baseCtx }
