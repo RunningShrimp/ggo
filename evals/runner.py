@@ -28,10 +28,64 @@ EXCLUDES = [
     "examples/ruoyi/ruoyi.db", "examples/ruoyi/ruoyi.db-shm", "examples/ruoyi/ruoyi.db-wal",
     "/ggo", "/core.test", ".ptc-repl-*.js",
 ]
-API = {"base": "", "key": "", "model": "", "thinking": False}
+API = {"base": "", "key": "", "keys": [], "model": "", "thinking": False}
 ABORT_EVENT = threading.Event()
 ABORT_LOCK = threading.Lock()
 ABORT_REASON = ""
+KEY_LOCK = threading.Lock()
+KEY_INDEX = 0
+EXHAUSTED_KEYS = set()
+
+
+def collect_keys(env, base_name):
+    keys = []
+    for name in [base_name] + [f"{base_name}{i}" for i in range(1, 10)]:
+        val = str(env.get(name) or "").strip()
+        if val and val not in keys:
+            keys.append(val)
+    return keys
+
+
+def _configured_keys():
+    return API.get("keys") or ([API["key"]] if API.get("key") else [])
+
+
+def reset_key_state():
+    global KEY_INDEX
+    with KEY_LOCK:
+        KEY_INDEX = 0
+        EXHAUSTED_KEYS.clear()
+
+
+def next_api_key():
+    global KEY_INDEX
+    with KEY_LOCK:
+        keys = _configured_keys()
+        if not keys:
+            return None, ""
+        n = len(keys)
+        for offset in range(n):
+            idx = (KEY_INDEX + offset) % n
+            if idx not in EXHAUSTED_KEYS:
+                KEY_INDEX = (idx + 1) % n
+                return idx, keys[idx]
+        return None, ""
+
+
+def mark_key_exhausted(idx, reason):
+    with KEY_LOCK:
+        keys = _configured_keys()
+        if idx is not None:
+            EXHAUSTED_KEYS.add(idx)
+        if not keys or len(EXHAUSTED_KEYS) >= len(keys):
+            exhausted_all = True
+        else:
+            exhausted_all = False
+    if exhausted_all:
+        _abort(reason)
+        return True
+    print("rotating away from exhausted key #" + str(idx), flush=True)
+    return False
 
 
 def is_fatal_quota_error(code, detail):
@@ -111,13 +165,18 @@ def api_call(system, messages, tools=TOOLS, retries=(5, 15, 30, 60, 120, 240)):
         body["thinking"] = {"type": "enabled", "budget_tokens": 10000}
     data = json.dumps(body).encode()
     last = None
-    for i in range(len(retries) + 1):
+    transient_attempts = 0
+    while True:
         if ABORT_EVENT.is_set():
+            return None, ABORT_REASON
+        idx, key = next_api_key()
+        if not key:
+            _abort(last or "all API keys exhausted")
             return None, ABORT_REASON
         req = urllib.request.Request(url, data=data, method="POST")
         req.add_header("content-type", "application/json")
-        req.add_header("x-api-key", API["key"])
-        req.add_header("authorization", "Bearer " + API["key"])
+        req.add_header("x-api-key", key)
+        req.add_header("authorization", "Bearer " + key)
         req.add_header("anthropic-version", "2023-06-01")
         try:
             with urllib.request.urlopen(req, timeout=600) as resp:
@@ -135,11 +194,15 @@ def api_call(system, messages, tools=TOOLS, retries=(5, 15, 30, 60, 120, 240)):
                 continue
             last = "HTTP " + str(e.code) + ": " + detail
             if is_fatal_quota_error(e.code, detail):
-                _abort(last)
-                return None, last
+                if mark_key_exhausted(idx, last):
+                    return None, last
+                continue
         except Exception as e:
             last = type(e).__name__ + ": " + str(e)
-        if i < len(retries) and ABORT_EVENT.wait(retries[i]):
+        transient_attempts += 1
+        if transient_attempts > len(retries):
+            break
+        if ABORT_EVENT.wait(retries[transient_attempts - 1]):
             return None, ABORT_REASON
     return None, last
 
@@ -192,12 +255,17 @@ def api_call_openai(system, messages, tools=TOOLS, retries=(5, 15, 30, 60, 120, 
     body["thinking"] = {"type": "enabled" if API["thinking"] else "disabled"}
     data = json.dumps(body).encode()
     last = None
-    for i in range(len(retries) + 1):
+    transient_attempts = 0
+    while True:
         if ABORT_EVENT.is_set():
+            return None, ABORT_REASON
+        idx, key = next_api_key()
+        if not key:
+            _abort(last or "all API keys exhausted")
             return None, ABORT_REASON
         req = urllib.request.Request(url, data=data, method="POST")
         req.add_header("content-type", "application/json")
-        req.add_header("authorization", "Bearer " + API["key"])
+        req.add_header("authorization", "Bearer " + key)
         try:
             with urllib.request.urlopen(req, timeout=600) as resp:
                 raw = json.loads(resp.read().decode())
@@ -241,11 +309,15 @@ def api_call_openai(system, messages, tools=TOOLS, retries=(5, 15, 30, 60, 120, 
                 continue
             last = "HTTP " + str(e.code) + ": " + detail
             if is_fatal_quota_error(e.code, detail):
-                _abort(last)
-                return None, last
+                if mark_key_exhausted(idx, last):
+                    return None, last
+                continue
         except Exception as e:
             last = type(e).__name__ + ": " + str(e)
-        if i < len(retries) and ABORT_EVENT.wait(retries[i]):
+        transient_attempts += 1
+        if transient_attempts > len(retries):
+            break
+        if ABORT_EVENT.wait(retries[transient_attempts - 1]):
             return None, ABORT_REASON
     return None, last
 
@@ -656,21 +728,26 @@ def main():
 
     env = load_env(ROOT / ".env")
     if opts.channel == "glm":
+        keys = collect_keys(env, "GLM_API_KEY")
         API = {
             "provider": "openai",
             "base": env.get("GLM_BASE_URL1", ""),
-            "key": env.get("GLM_API_KEY1", ""),
+            "key": keys[0] if keys else "",
+            "keys": keys,
             "model": env.get("GLM_MODEL1", ""),
             "thinking": env.get("GLM_THINKING", "").lower() not in ("", "off", "false", "0", "disabled"),
         }
     else:
+        keys = collect_keys(env, "LLM_API_KEY")
         API = {
             "provider": "anthropic",
             "base": env.get("LLM_BASE", ""),
-            "key": env.get("LLM_API_KEY", ""),
+            "key": keys[0] if keys else "",
+            "keys": keys,
             "model": env.get("LLM_MODEL", "MiniMax-M3.1-Flash"),
             "thinking": env.get("LLM_THINKING", "").lower() not in ("", "off", "false", "0"),
         }
+    print("loaded " + str(len(keys)) + " API key(s) for channel " + opts.channel, flush=True)
     if opts.thinking == "on":
         API["thinking"] = True
     elif opts.thinking == "off":
@@ -712,6 +789,7 @@ def warm_cache():
 def batch(wanted, groups, out_dir, opts):
     global ABORT_REASON
     ABORT_EVENT.clear()
+    reset_key_state()
     with ABORT_LOCK:
         ABORT_REASON = ""
     jobs = []

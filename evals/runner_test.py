@@ -95,6 +95,7 @@ class RunnerTest(unittest.TestCase):
         from types import SimpleNamespace
 
         self.addCleanup(lambda: runner.ABORT_EVENT.clear())
+        self.addCleanup(lambda: runner.reset_key_state())
         self.assertTrue(runner.is_fatal_quota_error(429, '{"error":{"code":"1310","message":"您已达到每周/每月使用上限"}}'))
         self.assertTrue(runner.is_fatal_quota_error(429, "已达到 Token Plan 用量上限(2056)"))
         self.assertTrue(runner.is_fatal_quota_error(401, "unauthorized"))
@@ -111,7 +112,8 @@ class RunnerTest(unittest.TestCase):
 
         for provider, fn in (("anthropic", runner.api_call), ("openai", runner.api_call_openai)):
             runner.ABORT_EVENT.clear()
-            runner.API.update(provider=provider, base="https://example.invalid", key="k", model="m", thinking=False)
+            runner.reset_key_state()
+            runner.API.update(provider=provider, base="https://example.invalid", key="k", keys=["k"], model="m", thinking=False)
             with patch("urllib.request.urlopen", side_effect=make_429()), patch("time.sleep") as mock_sleep:
                 out, err = fn("sys", [{"role": "user", "content": "hi"}])
             self.assertIsNone(out)
@@ -123,6 +125,74 @@ class RunnerTest(unittest.TestCase):
             res = runner.run_sample(dict(id="T01"), "harness-on", 1, dest, SimpleNamespace(protocol="v3"))
             self.assertIsNone(res)
             self.assertEqual(list(Path(dest).glob("*.json")), [])
+
+    def test_key_rotation_on_fatal_quota_error(self):
+        import io
+        import json
+        import urllib.error
+
+        self.addCleanup(lambda: runner.ABORT_EVENT.clear())
+        self.addCleanup(lambda: runner.reset_key_state())
+        orig_api = runner.API.copy()
+        self.addCleanup(lambda: runner.API.update(orig_api))
+
+        keys = runner.collect_keys(
+            {"LLM_API_KEY": "k0", "LLM_API_KEY1": "k1", "LLM_API_KEY2": "", "LLM_API_KEY3": "k0"},
+            "LLM_API_KEY",
+        )
+        self.assertEqual(keys, ["k0", "k1"])
+
+        runner.reset_key_state()
+        runner.API.update(provider="anthropic", base="https://example.invalid", key="k0", keys=keys, model="m", thinking=False)
+        self.assertEqual(runner.next_api_key(), (0, "k0"))
+        self.assertEqual(runner.next_api_key(), (1, "k1"))
+        self.assertEqual(runner.next_api_key(), (0, "k0"))
+
+        class DummyResp:
+            def __init__(self, payload):
+                self._b = json.dumps(payload).encode()
+
+            def read(self):
+                return self._b
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_open(req, timeout=600):
+            if req.get_header("X-api-key") == "k0":
+                raise urllib.error.HTTPError(
+                    "https://example.invalid", 429, "Too Many Requests", {},
+                    io.BytesIO('{"error":{"message":"limit (2056)"}}'.encode()),
+                )
+            return DummyResp({"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn", "usage": {"input_tokens": 1, "output_tokens": 1}})
+
+        runner.ABORT_EVENT.clear()
+        runner.reset_key_state()
+        with patch("urllib.request.urlopen", side_effect=fake_open), patch("time.sleep") as mock_sleep:
+            out, err = runner.api_call("sys", [{"role": "user", "content": "hi"}])
+        self.assertIsNotNone(out)
+        self.assertIsNone(err)
+        self.assertEqual(mock_sleep.call_count, 0)
+        self.assertFalse(runner.ABORT_EVENT.is_set())
+        self.assertEqual(runner.next_api_key(), (1, "k1"))
+
+        def all_429(req, timeout=600):
+            raise urllib.error.HTTPError(
+                "https://example.invalid", 429, "Too Many Requests", {},
+                io.BytesIO('{"error":{"message":"limit (2056)"}}'.encode()),
+            )
+
+        runner.ABORT_EVENT.clear()
+        runner.reset_key_state()
+        with patch("urllib.request.urlopen", side_effect=all_429), patch("time.sleep") as mock_sleep:
+            out, err = runner.api_call("sys", [{"role": "user", "content": "hi"}])
+        self.assertIsNone(out)
+        self.assertIn("2056", err or "")
+        self.assertEqual(mock_sleep.call_count, 0)
+        self.assertTrue(runner.ABORT_EVENT.is_set())
 
 
 if __name__ == "__main__":
