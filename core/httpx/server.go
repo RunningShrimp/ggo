@@ -36,13 +36,20 @@ func WithListener(ln net.Listener) Option {
 	return withNonNil("WithListener", ln, func(s *Server) { s.listener = ln })
 }
 func WithTLSConfig(cfg *tls.Config) Option {
-	return withNonNil("WithTLSConfig", cfg, func(s *Server) {
+	return func(s *Server) error {
+		if cfg == nil {
+			return errors.New("httpx: WithTLSConfig requires non-nil value")
+		}
+		if cfg.MinVersion != 0 && cfg.MinVersion < tls.VersionTLS12 {
+			return errors.New("httpx: WithTLSConfig requires MinVersion >= TLS 1.2")
+		}
 		c := cfg.Clone()
-		if c.ClientAuth != tls.NoClientCert && c.MinVersion == 0 {
+		if c.MinVersion == 0 {
 			c.MinVersion = tls.VersionTLS12
 		}
 		s.srv.TLSConfig = c
-	})
+		return nil
+	}
 }
 func WithH2C(enabled bool) Option {
 	return func(s *Server) error {

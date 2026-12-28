@@ -21,6 +21,12 @@ type errorWire struct {
 type jsonErrorCodec struct{}
 
 func (jsonErrorCodec) EncodeError(w http.ResponseWriter, _ *http.Request, ce *contract.Error, status int, reqID, traceID string) error {
+	if ce == nil {
+		ce = contract.NewError(contract.KindInternal, "", "internal server error")
+	}
+	if status <= 0 {
+		status = ce.HTTPStatus()
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)

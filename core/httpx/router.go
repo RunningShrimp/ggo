@@ -70,6 +70,9 @@ type Server struct {
 	buildErr                error
 	mu                      sync.Mutex
 	ln, listener            net.Listener
+	served, built           bool
+	baseCtx                 context.Context
+	cancelBase              context.CancelFunc
 	limits                  map[string]int64
 	srv                     *http.Server
 }
@@ -357,8 +360,8 @@ func registerTyped[Req, Resp any](r Router, method, pattern string, fn func(cont
 		ctx, cancel := context.WithTimeout(req.Context(), d)
 		defer cancel()
 		var in Req
+		req = req.WithContext(ctx)
 		if !plan.reqEmpty {
-			req = req.WithContext(ctx)
 			if err := plan.bind(req, reflect.ValueOf(&in).Elem()); err != nil {
 				s.handleErr(w, req, err)
 				return
@@ -382,7 +385,15 @@ func registerTyped[Req, Resp any](r Router, method, pattern string, fn func(cont
 			}
 		}
 	})
-	s.endpoints = append(s.endpoints, ep)
+	s.appendEndpoint(ep)
+}
+
+func (s *Server) appendEndpoint(ep *endpoint) {
+	s.mu.Lock()
+	if !s.built {
+		s.endpoints = append(s.endpoints, ep)
+	}
+	s.mu.Unlock()
 }
 
 func Get[Req, Resp any](r Router, p string, fn func(context.Context, Req) (Resp, error), opts ...EndpointOption) {
@@ -406,7 +417,7 @@ func (s *Server) Raw(m, p string, h http.Handler, opts ...EndpointOption) {
 
 func registerRaw(r Router, method, pattern string, h http.Handler, mount bool, opts ...EndpointOption) {
 	s, full := r.server(), r.fullPattern(pattern)
-	if (!mount && !validMethod(method)) || (mount && !strings.HasPrefix(pattern, "/")) || contract.IsNil(h) {
+	if (!mount && !validMethod(method)) || (mount && (!strings.HasPrefix(full, "/") || strings.ContainsAny(full, " \t"))) || contract.IsNil(h) {
 		s.buildErrs = append(s.buildErrs, fmt.Errorf("httpx: invalid Raw route %q %s", method, full))
 		return
 	}
@@ -414,24 +425,28 @@ func registerRaw(r Router, method, pattern string, h http.Handler, mount bool, o
 	ep.raw = true
 	ep.handler = h
 	if len(s.invokers) > 0 {
+		mws := slices.Clone(s.invokers)
 		ep.handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			call := spi.Chain(func(ctx context.Context, _ *spi.CallMeta, in any) (any, error) {
 				h.ServeHTTP(w, in.(*http.Request).WithContext(ctx))
 				return nil, nil
-			}, s.invokers...)
+			}, mws...)
 			if _, err := call(req.Context(), ep.callMeta(req), req); err != nil && !isCommitted(w) {
 				s.handleErr(w, req, err)
 			}
 		})
 	}
-	s.endpoints = append(s.endpoints, ep)
+	s.appendEndpoint(ep)
 }
 
 func (s *Server) AuthSchemes() []contract.AuthScheme { return slices.Clone(s.authSchemes) }
 
 func (s *Server) Endpoints() []EndpointMeta {
-	out := make([]EndpointMeta, len(s.endpoints))
-	for i, ep := range s.endpoints {
+	s.mu.Lock()
+	eps := slices.Clone(s.endpoints)
+	s.mu.Unlock()
+	out := make([]EndpointMeta, len(eps))
+	for i, ep := range eps {
 		out[i] = ep.EndpointMeta
 		if ep.MCPTool != nil {
 			tool := *ep.MCPTool
@@ -460,13 +475,18 @@ func safeHandle(mux *http.ServeMux, errs *[]error, pat string, h http.Handler) {
 }
 
 func (s *Server) build() error {
+	s.mu.Lock()
+	s.built = true
+	eps := slices.Clone(s.endpoints)
+	s.mu.Unlock()
 	errs := slices.Clone(s.buildErrs)
 	tools := map[string]bool{}
 	var hasHealthz, hasDocs, hasDocsTree bool
-	for _, ep := range s.endpoints {
-		hasHealthz = hasHealthz || (ep.Method == http.MethodGet && ep.Pattern == "/healthz")
-		hasDocs = hasDocs || (ep.Method == http.MethodGet && ep.Pattern == "/docs")
-		hasDocsTree = hasDocsTree || (ep.Method == http.MethodGet && ep.Pattern == "/docs/")
+	for _, ep := range eps {
+		coversGet := ep.Method == http.MethodGet || ep.Method == "*"
+		hasHealthz = hasHealthz || (coversGet && ep.Pattern == "/healthz")
+		hasDocs = hasDocs || (coversGet && ep.Pattern == "/docs")
+		hasDocsTree = hasDocsTree || (coversGet && ep.Pattern == "/docs/")
 		if ep.Policy == contract.PolicyUnset {
 			errs = append(errs, fmt.Errorf("httpx: %s %s missing auth policy", ep.Method, ep.Pattern))
 			continue
@@ -618,12 +638,15 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, ce *contract
 
 func (s *Server) Name() string             { return s.name }
 func (s *Server) Role() host.TransportRole { return host.RoleEntry }
-func (s *Server) Bind(_ context.Context) (host.EndpointAddr, error) {
+func (s *Server) Bind(ctx context.Context) (host.EndpointAddr, error) {
 	if err := s.Build(); err != nil {
 		return host.EndpointAddr{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.ln != nil {
+		return host.EndpointAddr{}, errors.New("httpx: Server already bound")
+	}
 	ln := s.listener
 	if ln == nil {
 		var err error
@@ -631,7 +654,14 @@ func (s *Server) Bind(_ context.Context) (host.EndpointAddr, error) {
 			return host.EndpointAddr{}, err
 		}
 	}
-	s.ln, s.srv.Handler = ln, s.handler
+	baseParent := context.Background()
+	if ctx != nil {
+		baseParent = context.WithoutCancel(ctx)
+	}
+	baseCtx, cancelBase := context.WithCancel(baseParent)
+	s.baseCtx, s.cancelBase = baseCtx, cancelBase
+	s.ln, s.served, s.srv.Handler = ln, false, s.handler
+	s.srv.BaseContext = func(net.Listener) context.Context { return baseCtx }
 	if s.srv.WriteTimeout < 0 {
 		s.srv.WriteTimeout = s.timeout + 5*time.Second
 	}
@@ -642,12 +672,21 @@ func (s *Server) Bind(_ context.Context) (host.EndpointAddr, error) {
 	return host.EndpointAddr{Protocol: protocol, Addr: ln.Addr().String()}, nil
 }
 
-func (s *Server) Serve(_ context.Context) error {
+func (s *Server) Serve(ctx context.Context) error {
 	s.mu.Lock()
-	ln, srv := s.ln, s.srv
-	s.mu.Unlock()
+	ln, srv, cancelBase := s.ln, s.srv, s.cancelBase
 	if ln == nil || srv == nil {
+		s.mu.Unlock()
 		return errors.New("httpx: Serve called before Bind")
+	}
+	s.served = true
+	s.mu.Unlock()
+	if cancelBase != nil {
+		stop := context.AfterFunc(ctx, cancelBase)
+		defer func() {
+			stop()
+			cancelBase()
+		}()
 	}
 	var err error
 	if srv.TLSConfig != nil {
@@ -663,10 +702,29 @@ func (s *Server) Serve(_ context.Context) error {
 
 func (s *Server) Drain(ctx context.Context) error {
 	s.mu.Lock()
-	srv, ln := s.srv, s.ln
+	srv, ln, served, cancelBase := s.srv, s.ln, s.served, s.cancelBase
+	if !served {
+		s.ln = nil
+	}
 	s.mu.Unlock()
 	if ln == nil {
 		return nil
 	}
-	return srv.Shutdown(ctx)
+	if cancelBase != nil {
+		defer cancelBase()
+	}
+	if !served {
+		if err := ln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			return err
+		}
+		return nil
+	}
+	err := srv.Shutdown(ctx)
+	if err != nil {
+		if cancelBase != nil {
+			cancelBase()
+		}
+		_ = srv.Close()
+	}
+	return err
 }

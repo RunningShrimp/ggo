@@ -195,6 +195,8 @@ type IdempotencyRecord struct {
 
 // IdempotencyStore atomically claims a scoped key, replays a completed result,
 // or reports a hash conflict or active lease. Only the claimant may settle it.
+// v1.x keeps this signature stable without an explicit fencing token parameter;
+// callers should size leaseTTL generously relative to handler execution timeouts.
 type IdempotencyStore interface {
 	Begin(ctx context.Context, scope, key, requestHash string, leaseTTL time.Duration) (*IdempotencyRecord, bool, error)
 	Complete(ctx context.Context, scope, key string, rec IdempotencyRecord, ttl time.Duration) error

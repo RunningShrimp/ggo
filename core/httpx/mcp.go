@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/RunningShrimp/ggo/core/contract"
@@ -55,7 +57,10 @@ func (s toolStatus) Error() string   { return http.StatusText(int(s)) }
 // registration. The returned invoker runs the exact compiled handler, never
 // dispatching the caller's path to a potentially different route.
 func (s *Server) EndpointInvoker(method, pattern string) (spi.Invoker, bool) {
-	for _, ep := range s.endpoints {
+	s.mu.Lock()
+	eps := slices.Clone(s.endpoints)
+	s.mu.Unlock()
+	for _, ep := range eps {
 		if ep.Method != method || ep.Pattern != pattern || ep.MCPTool == nil || ep.raw || ep.Policy == contract.PolicyUnset {
 			continue
 		}
@@ -73,19 +78,28 @@ func (s *Server) EndpointInvoker(method, pattern string) (spi.Invoker, bool) {
 			}
 			ctx = context.WithValue(contract.ClearPrincipal(ctx), toolKey{}, ep)
 			path := strings.Split(pattern, "/")
+			escaped := slices.Clone(path)
 			for i, segment := range path {
 				if strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}") {
 					name := strings.TrimSuffix(segment[1:len(segment)-1], "...")
-					path[i] = url.PathEscape(m.Metadata[":path."+name])
+					val := m.Metadata[":path."+name]
+					path[i] = val
+					escaped[i] = url.PathEscape(val)
 				}
 			}
-			req, err := http.NewRequestWithContext(ctx, method, strings.Join(path, "/"), bytes.NewReader(body))
+			req, err := http.NewRequestWithContext(ctx, method, "/", bytes.NewReader(body))
 			if err != nil {
 				return nil, err
 			}
+			rawPath := strings.Join(path, "/")
+			escPath := strings.Join(escaped, "/")
+			req.URL = &url.URL{Path: rawPath, RawQuery: m.Metadata[":query"]}
+			if escPath != rawPath {
+				req.URL.RawPath = escPath
+			}
 			req.Pattern = method + " " + pattern
-			req.URL.RawQuery = m.Metadata[":query"]
-			for key, value := range m.Metadata {
+			for _, key := range slices.Sorted(maps.Keys(m.Metadata)) {
+				value := m.Metadata[key]
 				if name, ok := strings.CutPrefix(key, ":path."); ok {
 					req.SetPathValue(name, value)
 				} else if !strings.HasPrefix(key, ":") {
@@ -93,11 +107,13 @@ func (s *Server) EndpointInvoker(method, pattern string) (spi.Invoker, bool) {
 				}
 			}
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Traceparent", m.TraceParent)
-			w := &toolReply{header: make(http.Header)}
-			if ep.MaxBodyBytes > 0 {
-				req.Body = http.MaxBytesReader(w, req.Body, ep.MaxBodyBytes)
+			if m.TraceParent != "" {
+				req.Header.Set("Traceparent", m.TraceParent)
 			}
+			if m.IdempotencyKey != "" {
+				req.Header.Set("Idempotency-Key", m.IdempotencyKey)
+			}
+			w := &toolReply{header: make(http.Header)}
 			ep.tool.ServeHTTP(w, req)
 			if w.status == 0 {
 				return nil, toolStatus(500)

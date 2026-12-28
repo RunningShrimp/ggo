@@ -48,6 +48,7 @@ type bindPlan struct {
 	hasJSONBody, hasQuery         bool
 	hasCustomVal, hasCustomValCtx bool
 	nonJSONKeys                   []string
+	jsonKeys                      []string
 	steps                         []fieldBinder
 	vals                          []valueValidator
 	fields                        []FieldMeta
@@ -80,6 +81,11 @@ func compileBindPlan(reqType, respType reflect.Type, pattern string) (*bindPlan,
 	}
 	if err := walkStruct(reqType, nil, pathParams, plan, &plan.vals, map[reflect.Type]bool{}); err != nil {
 		return nil, err
+	}
+	for _, jk := range plan.jsonKeys {
+		if slices.ContainsFunc(plan.nonJSONKeys, func(nk string) bool { return strings.EqualFold(jk, nk) }) {
+			return nil, fmt.Errorf("json field %q conflicts with path/query/header field", jk)
+		}
 	}
 	pt := reflect.PointerTo(reqType)
 	plan.hasCustomVal, plan.hasCustomValCtx = pt.Implements(validatorType), pt.Implements(validatorCtxType)
@@ -132,6 +138,7 @@ func walkStruct(t reflect.Type, prefix []int, pathParams map[string]bool, plan *
 		}
 		if plan != nil {
 			plan.hasJSONBody = true
+			plan.jsonKeys = append(plan.jsonKeys, jname)
 			plan.fields = append(plan.fields, FieldMeta{jname, "json", f.Type.String(), defVal, valTag, pv.pre.required})
 		}
 		fvs, err := makeFieldValidators(jname, f.Type, path, pv, visiting)
@@ -157,8 +164,11 @@ func addBoundStep(f reflect.StructField, src bindSource, name, srcName string, p
 	if src == srcQuery {
 		plan.hasQuery = true
 	}
-	if f.Type.Kind() == reflect.Slice && f.Type.Elem().Kind() == reflect.String && src != srcPath {
-		step.multi = func(v reflect.Value, raw []string) error { v.Set(reflect.ValueOf(raw)); return nil }
+	if f.Type == reflect.TypeFor[[]string]() && src != srcPath {
+		if hasDef {
+			return fmt.Errorf("field %s: default tag unsupported for []string", f.Name)
+		}
+		step.multi = func(v reflect.Value, raw []string) error { v.Set(reflect.ValueOf(slices.Clone(raw))); return nil }
 	} else {
 		assign, err := makeAssign(f.Type)
 		if err != nil {

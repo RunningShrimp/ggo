@@ -57,11 +57,19 @@ func WithHealthLogger(l *slog.Logger) HealthOption {
 
 func WithHealthComponents(cs ...Component) HealthOption {
 	return func(r *HealthRunner) error {
+		seen := make(map[string]bool, len(r.probes))
+		for _, p := range r.probes {
+			seen[p.name] = true
+		}
 		for _, c := range cs {
-			if contract.IsNil(c) {
-				return errors.New("host: health component must not be nil")
+			if contract.IsNil(c) || c.Name() == "" {
+				return errors.New("host: health component must be non-nil with a non-empty name")
+			}
+			if seen[c.Name()] {
+				return errors.New("host: duplicate health component name " + c.Name())
 			}
 			if hc, ok := c.(HealthChecker); ok {
+				seen[c.Name()] = true
 				r.probes = append(r.probes, namedProbe{name: c.Name(), hc: hc})
 			}
 		}
@@ -112,6 +120,10 @@ func (r *HealthRunner) Check(ctx context.Context) HealthReport {
 	}
 	flight := r.inflight
 	if flight == nil {
+		if ctx.Err() != nil {
+			r.mu.Unlock()
+			return HealthReport{Status: "degraded"}
+		}
 		flight = &healthFlight{done: make(chan struct{}), report: HealthReport{Status: "degraded"}}
 		r.inflight = flight
 		bgCtx := context.WithoutCancel(ctx)
@@ -119,6 +131,11 @@ func (r *HealthRunner) Check(ctx context.Context) HealthReport {
 	}
 	r.mu.Unlock()
 
+	select {
+	case <-flight.done:
+		return flight.report.Clone()
+	default:
+	}
 	select {
 	case <-flight.done:
 		return flight.report.Clone()

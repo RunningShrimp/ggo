@@ -116,30 +116,32 @@ func (e *Error) WithViolations(vs ...FieldViolation) *Error {
 	return e.update(func(c *Error) { c.violations = slices.Clone(vs) })
 }
 
-func (e *Error) Kind() ErrorKind          { return e.kind }
-func (e *Error) Code() string             { return e.code }
-func (e *Error) Message() string          { return e.message }
-func (e *Error) Hint() string             { return e.hint }
-func (e *Error) Fields() []FieldViolation { return slices.Clone(e.violations) }
-func (e *Error) Unwrap() error {
+func (e *Error) safe() Error {
 	if e == nil {
-		return nil
+		return Error{}
 	}
-	return e.cause
+	return *e
 }
 
+func (e *Error) Kind() ErrorKind          { return e.safe().kind }
+func (e *Error) Code() string             { return e.safe().code }
+func (e *Error) Message() string          { return e.safe().message }
+func (e *Error) Hint() string             { return e.safe().hint }
+func (e *Error) Fields() []FieldViolation { return slices.Clone(e.safe().violations) }
+func (e *Error) Unwrap() error            { return e.safe().cause }
+
 func (e *Error) HTTPStatus() int {
-	if e.hasOverride {
+	if e != nil && e.hasOverride {
 		return e.status
 	}
-	return lookupKindMeta(e.kind).httpStatus
+	return lookupKindMeta(e.Kind()).httpStatus
 }
 
 func (e *Error) LogLevel() slog.Level {
-	if e.hasOverride {
+	if e != nil && e.hasOverride {
 		return e.logLevel
 	}
-	return lookupKindMeta(e.kind).logLevel
+	return lookupKindMeta(e.Kind()).logLevel
 }
 
 func (e *Error) Error() string {

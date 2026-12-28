@@ -35,6 +35,7 @@ type statusWriter struct {
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (w *statusWriter) Committed() bool             { return w.committed }
+func (w *statusWriter) Flush()                      { _ = w.FlushError() }
 func (w *statusWriter) FlushError() error {
 	err := http.NewResponseController(w.ResponseWriter).Flush()
 	if !errors.Is(err, http.ErrNotSupported) && !w.committed {
@@ -90,6 +91,13 @@ func causeChain(err error) string {
 
 func (s *Server) basePipeline(next http.Handler) http.Handler {
 	pre := chainMiddleware(s.syncTraceMw(next), s.preAuthMws)
+	if s.traceExtractor != nil && len(s.preAuthMws) > 0 {
+		mws := make([]Middleware, 0, len(s.preAuthMws)*2)
+		for _, mw := range s.preAuthMws {
+			mws = append(mws, mw, s.syncTraceMw)
+		}
+		pre = chainMiddleware(next, mws)
+	}
 	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		// Keep the three values in one allocation, with independent append capacity.
@@ -99,7 +107,11 @@ func (s *Server) basePipeline(next http.Handler) http.Handler {
 		h["Referrer-Policy"] = security[2:]
 		if r.Body != nil && r.Body != http.NoBody && s.maxBodyBytes > 0 {
 			limit := s.maxBodyBytes
-			if s.limits != nil {
+			if ep, ok := r.Context().Value(toolKey{}).(*endpoint); ok {
+				if ep.MaxBodyBytes > 0 {
+					limit = ep.MaxBodyBytes
+				}
+			} else if s.limits != nil {
 				_, pattern := s.mux.Handler(r)
 				if n := s.limits[pattern]; n > 0 {
 					limit = n
@@ -138,16 +150,31 @@ func (s *Server) syncTraceMw(next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		st := reqStateFromContext(r.Context())
-		if tid, _ := s.traceExtractor(r.Context()); tid != "" && st != nil && st.traceID != tid {
+		if tid, _ := s.traceExtractor(r.Context()); tid != "" && st != nil {
+			st.mu.Lock()
+			changed := st.traceID != tid
 			st.traceID = tid
-			r = r.WithContext(contract.ContextWithTraceID(r.Context(), tid))
+			st.mu.Unlock()
+			if changed {
+				r = r.WithContext(contract.ContextWithTraceID(r.Context(), tid))
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 func (s *Server) resolveTraceID(r *http.Request) string {
-	if st := reqStateFromContext(r.Context()); st != nil && st.traceID != "" {
-		return st.traceID
+	if st := reqStateFromContext(r.Context()); st != nil {
+		st.mu.RLock()
+		tid := st.traceID
+		st.mu.RUnlock()
+		if tid != "" {
+			return tid
+		}
+	}
+	if s.traceExtractor != nil {
+		if tid, _ := s.traceExtractor(r.Context()); tid != "" {
+			return tid
+		}
 	}
 	tid, _, _ := ParseTraceparent(r.Header.Get("Traceparent"))
 	return tid
@@ -161,7 +188,9 @@ func (s *Server) accessLogMw(next http.Handler) http.Handler {
 		defer func() {
 			var reqID, traceID, pat, sub string
 			if st := reqStateFromContext(r.Context()); st != nil {
+				st.mu.RLock()
 				reqID, traceID, pat, sub = st.requestID, st.traceID, st.routePattern, st.principal
+				st.mu.RUnlock()
 			}
 			s.logger.LogAttrs(r.Context(), slog.LevelInfo, "request",
 				slog.String("request_id", reqID), slog.String("trace_id", traceID),
@@ -201,10 +230,13 @@ func (s *Server) authGate(ep *endpoint, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		st := reqStateFromContext(r.Context())
 		if st != nil {
+			st.mu.Lock()
 			st.routePattern = ep.Pattern
+			st.mu.Unlock()
 		}
 		if ep.Policy == contract.PolicyPublic {
-			if _, present := contract.PrincipalFromContext(r.Context()); present {
+			_, present := contract.PrincipalFromContext(r.Context())
+			if present || contract.TenantFromContext(r.Context()) != "" {
 				r = r.WithContext(contract.ClearPrincipal(r.Context()))
 			}
 			next.ServeHTTP(w, r)
@@ -220,7 +252,9 @@ func (s *Server) authGate(ep *endpoint, next http.Handler) http.Handler {
 			return
 		}
 		if st != nil {
+			st.mu.Lock()
 			st.principal = p.Subject
+			st.mu.Unlock()
 		}
 		if ep.Policy == contract.PolicyRequirePerm && !p.HasPerm(ep.Perm) {
 			s.logger.WarnContext(r.Context(), "permission denied",

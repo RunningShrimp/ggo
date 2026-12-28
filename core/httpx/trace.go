@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"sync"
 
 	"github.com/RunningShrimp/ggo/core/contract"
 )
@@ -13,6 +14,7 @@ import (
 type reqStateKey struct{}
 
 type reqState struct {
+	mu           sync.RWMutex
 	requestID    string
 	traceID      string
 	routePattern string
@@ -33,7 +35,10 @@ func TraceIDFromContext(ctx context.Context) string { return contract.TraceIDFro
 // RoutePattern returns the matched low-cardinality route pattern for ctx.
 func RoutePattern(ctx context.Context) string {
 	if st := reqStateFromContext(ctx); st != nil {
-		return st.routePattern
+		st.mu.RLock()
+		pat := st.routePattern
+		st.mu.RUnlock()
+		return pat
 	}
 	return ""
 }

@@ -5,8 +5,11 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -123,13 +126,18 @@ func HTTPAuthAdapter(v AuthVerifier) Authenticator {
 	return legacyAuth{v}
 }
 func (v legacyAuth) Authenticate(ctx context.Context, c Credentials) (Principal, error) {
-	r := &http.Request{Header: make(http.Header, len(c.Metadata)), RemoteAddr: c.RemoteAddr, TLS: c.TLS}
+	r := &http.Request{
+		URL:        &url.URL{Path: "/"},
+		Header:     make(http.Header, len(c.Metadata)),
+		RemoteAddr: c.RemoteAddr,
+		TLS:        c.TLS,
+	}
 	for k, vs := range c.Metadata {
 		for _, val := range vs {
 			r.Header.Add(k, val)
 		}
 	}
-	if c.Token != "" && c.Scheme != "" && c.Get("authorization") == "" {
+	if c.Token != "" && c.Scheme != "" && r.Header.Get("Authorization") == "" {
 		r.Header.Set("Authorization", c.Scheme+" "+c.Token)
 	}
 	return v.Verify(ctx, r.WithContext(ctx))
@@ -144,16 +152,16 @@ func AuthenticatorToHTTP(a Authenticator, scheme string) AuthVerifier {
 	if IsNil(a) {
 		return nil
 	}
-	return httpAuth{a, scheme}
+	return httpAuth{a, strings.ToLower(scheme)}
 }
 func (a httpAuth) Verify(ctx context.Context, r *http.Request) (Principal, error) {
 	if r == nil {
 		return Principal{}, errors.New("contract: nil request")
 	}
 	c := Credentials{Scheme: a.scheme, Metadata: make(map[string][]string, len(r.Header)), RemoteAddr: r.RemoteAddr, TLS: r.TLS}
-	for k, vs := range r.Header {
-		k = strings.ToLower(k)
-		c.Metadata[k] = append(c.Metadata[k], vs...)
+	for _, k := range slices.Sorted(maps.Keys(r.Header)) {
+		lk := strings.ToLower(k)
+		c.Metadata[lk] = append(c.Metadata[lk], r.Header[k]...)
 	}
 	if scheme, token, ok := strings.Cut(c.Get("authorization"), " "); ok && scheme != "" {
 		if c.Scheme == "" {

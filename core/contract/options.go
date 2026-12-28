@@ -4,6 +4,9 @@ import "errors"
 
 // ApplyOptions applies options in order and stops at the first failure.
 func ApplyOptions[T any, O ~func(*T) error](dst *T, opts []O, nilMessage string) error {
+	if dst == nil {
+		return errors.New("contract: nil options target")
+	}
 	for _, opt := range opts {
 		if opt == nil {
 			return errors.New(nilMessage)

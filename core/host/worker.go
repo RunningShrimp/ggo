@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,7 +62,7 @@ func (w *WorkerTransport) Serve(ctx context.Context) (err error) {
 	defer context.AfterFunc(ctx, w.signal)()
 	defer func() {
 		if rec := recover(); rec != nil {
-			err = fmt.Errorf("host: worker %s panicked: %v", w.name, rec)
+			err = fmt.Errorf("host: worker %s panicked: %v\n%s", w.name, rec, debug.Stack())
 		}
 	}()
 	return w.run(ctx, w.stop)
@@ -71,6 +72,11 @@ func (w *WorkerTransport) Drain(ctx context.Context) error {
 	if w.started.CompareAndSwap(false, true) {
 		close(w.done)
 	} // Bind rollback before Serve.
+	select {
+	case <-w.done:
+		return nil
+	default:
+	}
 	ctx, cancel := context.WithTimeout(ctx, w.timeout)
 	defer cancel()
 	select {

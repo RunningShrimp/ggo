@@ -54,19 +54,31 @@ func cloneClaimValue(v any) any {
 	}
 }
 
-// ContextWithPrincipal stores a cloned copy of p in ctx.
+// ContextWithPrincipal stores a cloned copy of p in ctx and clears any prior
+// pre-auth tenant value so unverified baggage cannot override Principal.Tenant.
 func ContextWithPrincipal(ctx context.Context, p Principal) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	ctx = context.WithValue(ctx, tenantKey{}, "")
 	return context.WithValue(ctx, principalKey{}, p.Clone())
 }
 
-// ClearPrincipal clears any principal previously stored in ctx so
-// PrincipalFromContext returns (Principal{}, false).
+// ClearPrincipal clears any principal and tenant previously stored in ctx so
+// PrincipalFromContext returns (Principal{}, false) and TenantFromContext returns "".
 func ClearPrincipal(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	ctx = context.WithValue(ctx, tenantKey{}, "")
 	return context.WithValue(ctx, principalKey{}, nil)
 }
 
 // PrincipalFromContext retrieves a cloned copy of the principal stored in ctx.
 func PrincipalFromContext(ctx context.Context) (Principal, bool) {
+	if ctx == nil {
+		return Principal{}, false
+	}
 	p, ok := ctx.Value(principalKey{}).(Principal)
 	return p.Clone(), ok
 }

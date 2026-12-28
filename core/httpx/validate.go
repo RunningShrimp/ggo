@@ -1,9 +1,11 @@
 package httpx
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
+	"math/big"
 	"net/url"
 	"reflect"
 	"slices"
@@ -21,10 +23,20 @@ type Validator interface{ Validate() error }
 // ValidatorCtx allows request structs to perform context-aware custom validation.
 type ValidatorCtx interface{ ValidateWithContext(context.Context) error }
 
+type numBound struct {
+	f     float64
+	raw   string
+	i64   int64
+	isInt bool
+	u64   uint64
+	isU   bool
+	rat   *big.Rat
+}
+
 type ruleSet struct {
 	required, omitempty bool
-	min, max            *float64
-	gt, gte, lt, lte    *float64
+	min, max            *numBound
+	gt, gte, lt, lte    *numBound
 	oneOf               []string
 	format              string
 }
@@ -58,6 +70,9 @@ func parseValidateRules(tag string) (parsedValidate, error) {
 			} else if key == "required" {
 				cur.required = true
 			} else {
+				if cur.format != "" && cur.format != key {
+					return pv, fmt.Errorf("conflicting validate format rules %q and %q", cur.format, key)
+				}
 				cur.format = key
 			}
 		case "min", "max", "gt", "gte", "lt", "lte":
@@ -65,12 +80,26 @@ func parseValidateRules(tag string) (parsedValidate, error) {
 			if !hasVal || err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 				return pv, fmt.Errorf("invalid %s rule %q: must be a finite number", key, part)
 			}
-			slots := map[string]**float64{"min": &cur.min, "max": &cur.max, "gt": &cur.gt, "gte": &cur.gte, "lt": &cur.lt, "lte": &cur.lte}
-			*slots[key] = &f
+			nb := &numBound{f: f, raw: val}
+			nb.rat, _ = new(big.Rat).SetString(val)
+			if i, ie := strconv.ParseInt(val, 10, 64); ie == nil {
+				nb.i64, nb.isInt = i, true
+			}
+			if u, ue := strconv.ParseUint(val, 10, 64); ue == nil {
+				nb.u64, nb.isU = u, true
+			}
+			slots := map[string]**numBound{"min": &cur.min, "max": &cur.max, "gt": &cur.gt, "gte": &cur.gte, "lt": &cur.lt, "lte": &cur.lte}
+			if *slots[key] != nil {
+				return pv, fmt.Errorf("duplicate validate rule %q", key)
+			}
+			*slots[key] = nb
 		case "oneof":
 			parts := strings.Split(val, "|")
 			if !hasVal || val == "" || slices.Contains(parts, "") {
 				return pv, fmt.Errorf("invalid validate rule %q", part)
+			}
+			if len(cur.oneOf) > 0 {
+				return pv, fmt.Errorf("duplicate validate rule %q", key)
 			}
 			cur.oneOf = parts
 		default:
@@ -217,17 +246,17 @@ func buildScalarValidator(ft reflect.Type, r ruleSet, field string) (valFn, erro
 		case reflect.Slice, reflect.Map, reflect.Array:
 			checkLen(f, v.Len(), r, vs)
 		default:
-			checkNum(f, floatOf(v), r, vs)
+			checkNumValue(f, v, r, vs)
 		}
 	}, nil
 }
 
 func checkLen(f string, l int, r ruleSet, vs *[]contract.FieldViolation) {
-	if r.min != nil && float64(l) < *r.min {
-		*vs = append(*vs, contract.FieldViolation{Field: f, Rule: "min", Message: fmt.Sprintf("min length %g", *r.min)})
+	if r.min != nil && float64(l) < r.min.f {
+		*vs = append(*vs, contract.FieldViolation{Field: f, Rule: "min", Message: fmt.Sprintf("min length %g", r.min.f)})
 	}
-	if r.max != nil && float64(l) > *r.max {
-		*vs = append(*vs, contract.FieldViolation{Field: f, Rule: "max", Message: fmt.Sprintf("max length %g", *r.max)})
+	if r.max != nil && float64(l) > r.max.f {
+		*vs = append(*vs, contract.FieldViolation{Field: f, Rule: "max", Message: fmt.Sprintf("max length %g", r.max.f)})
 	}
 }
 
@@ -243,22 +272,52 @@ func checkString(f, s string, r ruleSet, vs *[]contract.FieldViolation) {
 	}
 }
 
-func checkNum(f string, n float64, r ruleSet, vs *[]contract.FieldViolation) {
-	if math.IsNaN(n) || math.IsInf(n, 0) {
-		*vs = append(*vs, contract.FieldViolation{Field: f, Rule: "finite", Message: "must be finite"})
-		return
+func cmpNum(v reflect.Value, b *numBound) int {
+	switch v.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		if b.isInt {
+			return cmp.Compare(v.Int(), b.i64)
+		}
+		if b.rat != nil {
+			return new(big.Rat).SetInt64(v.Int()).Cmp(b.rat)
+		}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		if b.isU {
+			return cmp.Compare(v.Uint(), b.u64)
+		}
+		if b.rat != nil {
+			return new(big.Rat).SetUint64(v.Uint()).Cmp(b.rat)
+		}
+	}
+	return cmp.Compare(floatOf(v), b.f)
+}
+
+func checkNumValue(f string, v reflect.Value, r ruleSet, vs *[]contract.FieldViolation) {
+	if v.Kind() == reflect.Float32 || v.Kind() == reflect.Float64 {
+		n := v.Float()
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			*vs = append(*vs, contract.FieldViolation{Field: f, Rule: "finite", Message: "must be finite"})
+			return
+		}
 	}
 	for _, c := range []struct {
-		p    *float64
-		bad  bool
+		p    *numBound
 		rule string
 	}{
-		{r.min, r.min != nil && n < *r.min, "min"}, {r.max, r.max != nil && n > *r.max, "max"},
-		{r.gt, r.gt != nil && n <= *r.gt, "gt"}, {r.gte, r.gte != nil && n < *r.gte, "gte"},
-		{r.lt, r.lt != nil && n >= *r.lt, "lt"}, {r.lte, r.lte != nil && n > *r.lte, "lte"},
+		{r.min, "min"}, {r.max, "max"},
+		{r.gt, "gt"}, {r.gte, "gte"},
+		{r.lt, "lt"}, {r.lte, "lte"},
 	} {
-		if c.bad {
-			*vs = append(*vs, contract.FieldViolation{Field: f, Rule: c.rule, Message: fmt.Sprintf("%s %g", c.rule, *c.p)})
+		if c.p == nil {
+			continue
+		}
+		ord := cmpNum(v, c.p)
+		bad := (c.rule == "min" || c.rule == "gte") && ord < 0 ||
+			(c.rule == "max" || c.rule == "lte") && ord > 0 ||
+			c.rule == "gt" && ord <= 0 ||
+			c.rule == "lt" && ord >= 0
+		if bad {
+			*vs = append(*vs, contract.FieldViolation{Field: f, Rule: c.rule, Message: fmt.Sprintf("%s %s", c.rule, c.p.raw)})
 		}
 	}
 }
@@ -277,8 +336,15 @@ func validFormat(format, s string) bool {
 		}
 		return true
 	case "email":
+		if strings.IndexFunc(s, func(r rune) bool { return r <= 0x20 || r == 0x7f }) != -1 {
+			return false
+		}
 		local, dom, ok := strings.Cut(s, "@")
-		return ok && local != "" && dom != "" && !strings.Contains(dom, "@") && strings.Contains(dom, ".") && !strings.ContainsAny(s, " \t\r\n")
+		if !ok || local == "" || dom == "" || strings.Contains(dom, "@") {
+			return false
+		}
+		labels := strings.Split(dom, ".")
+		return len(labels) >= 2 && !slices.Contains(labels, "")
 	case "url":
 		u, err := url.ParseRequestURI(s)
 		return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
