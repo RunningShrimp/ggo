@@ -18,6 +18,8 @@ import (
 	"github.com/RunningShrimp/ggo/kit/resilience"
 	"github.com/RunningShrimp/ggo/testkit/spitest"
 	"github.com/golang-jwt/jwt/v5"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func secret() []byte { return []byte("0123456789abcdef0123456789abcdef") }
@@ -132,5 +134,71 @@ func TestEnterpriseHostSuiteEndToEnd(t *testing.T) {
 		if !strings.Contains(metrics, `http_requests_total{method="GET",route="/cart",status="`+code+`"} 1`) {
 			t.Fatalf("missing /cart %s metrics", code)
 		}
+	}
+}
+
+func TestEnterpriseHostSuiteTracingOverrideAndRootSpanOrder(t *testing.T) {
+	entry, err := net.Listen("tcp", "127.0.0.1:0")
+	check(t, err)
+	defer entry.Close()
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	check(t, err)
+	admin := probe.Addr().String()
+	check(t, probe.Close())
+	rec := tracetest.NewSpanRecorder()
+	var mwTraceID string
+	suite, err := defaults.NewEnterpriseHostSuite(
+		defaults.WithServiceName("default-name"),
+		defaults.WithOIDC(oidc.WithHS256Secret(secret())),
+		defaults.WithAdminAddr(admin),
+		defaults.WithTracing(otelobs.WithServiceName("override-name"), otelobs.WithSpanProcessor(rec)),
+		defaults.WithHTTP(func(s *httpx.Server) {
+			s.Raw("GET", "/ping", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}), httpx.Public())
+		}, httpx.WithListener(entry), httpx.WithMiddleware(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mwTraceID = contract.TraceIDFromContext(r.Context())
+				next.ServeHTTP(w, r)
+			})
+		})),
+	)
+	check(t, err)
+	h, err := host.New(host.WithSuite(suite), host.WithDrainDelay(0))
+	check(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for !h.Ready() {
+		if time.Now().After(deadline) {
+			t.Fatal("host not ready")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	res, err := http.Get("http://" + entry.Addr().String() + "/ping")
+	check(t, err)
+	res.Body.Close()
+	if mwTraceID == "" {
+		t.Fatal("caller middleware did not see root span trace_id")
+	}
+	spans := rec.Ended()
+	if len(spans) != 1 {
+		t.Fatalf("expected 1 span, got %d", len(spans))
+	}
+	var svcName string
+	for _, a := range spans[0].Resource().Attributes() {
+		if a.Key == attribute.Key("service.name") {
+			svcName = a.Value.AsString()
+		}
+	}
+	if svcName != "override-name" {
+		t.Fatalf("expected service.name override-name, got %q", svcName)
 	}
 }

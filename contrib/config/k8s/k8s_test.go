@@ -165,3 +165,31 @@ func TestK8sSourceInvalidOptions(t *testing.T) {
 		t.Fatal("empty source")
 	}
 }
+
+func TestK8sSourceNestedFileWatchAndRejectsNonDirGeneration(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	check(t, os.Mkdir(sub, 0700))
+	check(t, os.WriteFile(filepath.Join(sub, "config.json"), []byte(`{"v":1}`), 0600))
+	s := source(t, dir, filepath.Join("sub", "config.json"))
+	if _, err := s.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := s.Watch(t.Context())
+	check(t, err)
+	check(t, os.WriteFile(filepath.Join(sub, "config.json"), []byte(`{"v":2}`), 0600))
+	expect(t, ch, spi.FormatJSON, `{"v":2}`)
+	check(t, s.OnStop(t.Context()))
+
+	// Reject ..data pointing to a symlink instead of a real directory.
+	mount := t.TempDir()
+	realDir := filepath.Join(mount, "real")
+	check(t, os.Mkdir(realDir, 0700))
+	check(t, os.WriteFile(filepath.Join(realDir, "config.json"), []byte("{}"), 0600))
+	check(t, os.Symlink("real", filepath.Join(mount, "alias")))
+	check(t, os.Symlink("alias", filepath.Join(mount, "..data")))
+	s2 := source(t, mount, "config.json")
+	if _, err := s2.Load(t.Context()); err == nil {
+		t.Fatal("expected symlink generation rejected as non-directory")
+	}
+}

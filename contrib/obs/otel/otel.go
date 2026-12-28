@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -289,6 +290,20 @@ func (p *Provider) WrapRoundTripper(base http.RoundTripper) http.RoundTripper {
 	return &roundTripper{base: base, tracer: p.tracer, propagator: p.propagator}
 }
 
+func sanitizeRoundTripError(err error) error {
+	recorded := err
+	for {
+		urlErr, ok := errors.AsType[*url.Error](recorded)
+		if !ok || urlErr == nil {
+			return recorded
+		}
+		if urlErr.Err == nil {
+			return errors.New("http request failed")
+		}
+		recorded = urlErr.Err
+	}
+}
+
 func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx, span := rt.tracer.Start(req.Context(), req.Method,
 		trace.WithSpanKind(trace.SpanKindClient),
@@ -301,8 +316,9 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	resp, err := rt.base.RoundTrip(clone)
 	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
+		recorded := sanitizeRoundTripError(err)
+		span.RecordError(recorded)
+		span.SetStatus(codes.Error, recorded.Error())
 		return nil, err
 	}
 	span.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))

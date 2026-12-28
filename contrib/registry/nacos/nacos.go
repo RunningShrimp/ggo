@@ -4,6 +4,7 @@
 package nacosregistry
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RunningShrimp/ggo/core/host"
@@ -176,8 +178,9 @@ type Registry struct {
 	cfg      config
 	mu       sync.Mutex
 	client   namingClient
+	watchErr error
 	stopped  bool
-	watchers []*nacosWatcher
+	watchers map[*nacosWatcher]struct{}
 }
 
 // New constructs a validated Nacos Registry/Discovery adapter.
@@ -196,7 +199,12 @@ func New(opts ...Option) (*Registry, error) {
 			return nil, err
 		}
 	}
-	return &Registry{cfg: cfg, client: cfg.client, stopDone: make(chan struct{})}, nil
+	return &Registry{
+		cfg:      cfg,
+		client:   cfg.client,
+		stopDone: make(chan struct{}),
+		watchers: make(map[*nacosWatcher]struct{}),
+	}, nil
 }
 
 func (r *Registry) Name() string { return r.cfg.name }
@@ -220,10 +228,14 @@ func (r *Registry) OnStop(ctx context.Context) error {
 					r.stopErr = errors.Join(r.stopErr, errors.New("nacosregistry: shutdown panic"))
 				}
 			}()
-			for _, w := range watchers {
+			for w := range watchers {
 				r.stopErr = errors.Join(r.stopErr, w.Stop())
 			}
 			r.workers.Wait()
+			r.mu.Lock()
+			watchErr := r.watchErr
+			r.mu.Unlock()
+			r.stopErr = errors.Join(r.stopErr, watchErr)
 			if cl != nil {
 				cl.CloseClient()
 			}
@@ -238,6 +250,16 @@ func (r *Registry) OnStop(ctx context.Context) error {
 	}
 }
 
+func (r *Registry) beginOp() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped {
+		return false
+	}
+	r.workers.Add(1)
+	return true
+}
+
 func (r *Registry) Register(ctx context.Context, inst spi.ServiceInstance) error {
 	params, err := buildRegisterParams(inst, r.cfg)
 	if err != nil {
@@ -247,6 +269,10 @@ func (r *Registry) Register(ctx context.Context, inst spi.ServiceInstance) error
 	if err != nil {
 		return err
 	}
+	if !r.beginOp() {
+		return errors.New("nacosregistry: registry stopped")
+	}
+	defer r.workers.Done()
 	for i, p := range params {
 		if err = ctx.Err(); err == nil {
 			var ok bool
@@ -273,6 +299,10 @@ func (r *Registry) Deregister(ctx context.Context, inst spi.ServiceInstance) err
 	if err != nil {
 		return err
 	}
+	if !r.beginOp() {
+		return errors.New("nacosregistry: registry stopped")
+	}
+	defer r.workers.Done()
 	return deregister(cl, params)
 }
 
@@ -298,6 +328,14 @@ func (r *Registry) Instances(ctx context.Context, service string) ([]spi.Service
 	if err != nil {
 		return nil, err
 	}
+	if !r.beginOp() {
+		return nil, errors.New("nacosregistry: registry stopped")
+	}
+	defer r.workers.Done()
+	return r.selectInstances(cl, service)
+}
+
+func (r *Registry) selectInstances(cl namingClient, service string) ([]spi.ServiceInstance, error) {
 	list, err := cl.SelectInstances(vo.SelectInstancesParam{
 		ServiceName: service,
 		GroupName:   r.cfg.group,
@@ -314,11 +352,19 @@ func (r *Registry) Instances(ctx context.Context, service string) ([]spi.Service
 }
 
 func (r *Registry) Watch(ctx context.Context, service string) (spi.Watcher, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cl, err := r.ensureClient(ctx)
 	if err != nil {
 		return nil, err
 	}
+	if !r.beginOp() {
+		return nil, errors.New("nacosregistry: registry stopped")
+	}
+	defer r.workers.Done()
 	w := &nacosWatcher{
+		r:       r,
 		cl:      cl,
 		service: service,
 		ch:      make(chan []spi.ServiceInstance, 8),
@@ -340,7 +386,10 @@ func (r *Registry) Watch(ctx context.Context, service string) (spi.Watcher, erro
 				}
 				out = append(out, convertInstance(m, r.cfg.group, r.cfg.namespace))
 			}
+			w.mu.Lock()
+			w.pushed.Store(true)
 			w.push(out)
+			w.mu.Unlock()
 		},
 	}
 
@@ -348,8 +397,12 @@ func (r *Registry) Watch(ctx context.Context, service string) (spi.Watcher, erro
 	if err := cl.Subscribe(w.param); err != nil {
 		return nil, fmt.Errorf("nacosregistry: subscribe %s: %w", service, err)
 	}
-	if initial, err := r.Instances(ctx, service); err == nil {
-		w.push(initial)
+	if initial, err := r.selectInstances(cl, service); err == nil {
+		w.mu.Lock()
+		if !w.pushed.Load() {
+			w.push(initial)
+		}
+		w.mu.Unlock()
 	}
 
 	r.mu.Lock()
@@ -357,7 +410,7 @@ func (r *Registry) Watch(ctx context.Context, service string) (spi.Watcher, erro
 		r.mu.Unlock()
 		return nil, errors.Join(errors.New("nacosregistry: stopped during watch"), w.Stop())
 	}
-	r.watchers = append(r.watchers, w)
+	r.watchers[w] = struct{}{}
 	r.workers.Go(func() {
 		select {
 		case <-ctx.Done():
@@ -370,11 +423,14 @@ func (r *Registry) Watch(ctx context.Context, service string) (spi.Watcher, erro
 }
 
 type nacosWatcher struct {
+	r       *Registry
 	cl      namingClient
 	service string
 	param   *vo.SubscribeParam
 	ch      chan []spi.ServiceInstance
 	done    chan struct{}
+	mu      sync.Mutex
+	pushed  atomic.Bool
 	once    sync.Once
 	stopErr error
 }
@@ -408,6 +464,14 @@ func (w *nacosWatcher) Next() ([]spi.ServiceInstance, error) {
 
 func (w *nacosWatcher) Stop() error {
 	w.once.Do(func() {
+		defer func() {
+			if w.r != nil {
+				w.r.mu.Lock()
+				delete(w.r.watchers, w)
+				w.r.watchErr = errors.Join(w.r.watchErr, w.stopErr)
+				w.r.mu.Unlock()
+			}
+		}()
 		defer func() {
 			if recover() != nil {
 				w.stopErr = fmt.Errorf("nacosregistry: unsubscribe %s panic", w.service)
@@ -464,6 +528,9 @@ func buildRegisterParams(inst spi.ServiceInstance, defaults config) ([]vo.Regist
 	}
 	if inst.Version != "" {
 		meta["version"] = inst.Version
+	}
+	if inst.ID != "" {
+		meta["ggo.instance_id"] = inst.ID
 	}
 	meta["namespace"] = ns
 	meta["group"] = group
@@ -528,7 +595,7 @@ func convertInstance(m model.Instance, defaultGroup, defaultNamespace string) sp
 		}
 	}
 	return spi.ServiceInstance{
-		ID:        m.InstanceId,
+		ID:        cmp.Or(meta["ggo.instance_id"], m.InstanceId),
 		Name:      m.ServiceName,
 		Namespace: ns,
 		Group:     group,
@@ -584,7 +651,17 @@ func parseAllEndpoints(endpoints []string) ([]parsedEndpoint, error) {
 	return parsed, nil
 }
 
+func timeoutMs(d time.Duration) uint64 {
+	if ms := d.Milliseconds(); ms >= 1 {
+		return uint64(ms)
+	}
+	return 1
+}
+
 func (r *Registry) ensureClient(ctx context.Context) (namingClient, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	r.mu.Lock()
 	if r.stopped {
 		r.mu.Unlock()
@@ -605,7 +682,7 @@ func (r *Registry) ensureClient(ctx context.Context) (namingClient, error) {
 		factory = func() (namingClient, error) {
 			cc := constant.ClientConfig{
 				NamespaceId:         r.cfg.namespace,
-				TimeoutMs:           uint64(r.cfg.initTimeout.Milliseconds()),
+				TimeoutMs:           timeoutMs(r.cfg.initTimeout),
 				NotLoadCacheAtStart: true,
 			}
 			if r.cfg.clientConfig != nil {

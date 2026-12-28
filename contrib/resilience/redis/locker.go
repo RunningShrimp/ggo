@@ -70,7 +70,7 @@ func WithLockPrefix(prefix string) LockerOption {
 	}
 }
 
-// WithLockWatchdog enables renewal until the acquisition context ends or Release runs.
+// WithLockWatchdog enables renewal until Release runs or the lease is lost.
 func WithLockWatchdog(enabled bool) LockerOption {
 	return func(c *lockerCfg) error {
 		c.watchdog = enabled
@@ -174,7 +174,7 @@ func (c *lockerCfg) Acquire(ctx context.Context, key string, ttl time.Duration) 
 		if interval == 0 {
 			interval = ttl / 3
 		}
-		watchCtx, cancel := context.WithCancel(ctx)
+		watchCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		h.cancel = cancel
 		h.wg.Go(func() { h.watch(watchCtx, interval) })
 	}
@@ -285,7 +285,6 @@ func (h *lease) Release(ctx context.Context) (err error) {
 	defer cancel()
 	n, err := h.cfg.client.Eval(cleanup, releaseLua, []string{h.redisKey}, h.value).Int64()
 	if err != nil {
-		h.closing = true
 		return fmt.Errorf("redislimit: release: %w", err)
 	}
 	if n != 1 {
@@ -297,10 +296,14 @@ func (h *lease) Release(ctx context.Context) (err error) {
 
 func (h *lease) watch(ctx context.Context, interval time.Duration) {
 	defer func() {
-		if recover() != nil {
-			h.mu.Lock()
+		rec := recover()
+		h.mu.Lock()
+		unexpected := rec != nil || (!h.closing && !h.released && !h.isLost() && ctx.Err() == nil)
+		if unexpected {
 			h.finish(ErrLeaseLost)
+			return
 		}
+		h.mu.Unlock()
 	}()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()

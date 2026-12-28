@@ -247,6 +247,7 @@ type Verifier struct {
 	lastRefresh time.Time
 
 	lifeMu   sync.Mutex
+	stopped  bool
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 	stopOnce sync.Once
@@ -340,6 +341,9 @@ func (v *Verifier) OnStart(ctx context.Context) error {
 	}
 	v.lifeMu.Lock()
 	defer v.lifeMu.Unlock()
+	if v.stopped {
+		return errors.New("oidc: verifier stopped")
+	}
 	if v.cancel != nil {
 		return nil
 	}
@@ -374,6 +378,7 @@ func (v *Verifier) OnStop(ctx context.Context) error {
 	}
 	v.stopOnce.Do(func() {
 		v.lifeMu.Lock()
+		v.stopped = true
 		cancel := v.cancel
 		v.cancel = nil
 		v.lifeMu.Unlock()
@@ -648,12 +653,24 @@ func (v *Verifier) fetchJWKS(ctx context.Context) (map[string]keyEntry, error) {
 		return nil, fmt.Errorf("oidc: decode jwks: %w", err)
 	}
 	keys := make(map[string]keyEntry, len(doc.Keys))
+	keyless := 0
 	for _, j := range doc.Keys {
 		entry, ok := parseJWK(j)
 		if !ok {
 			continue
 		}
-		keys[j.Kid] = entry
+		if j.Kid != "" {
+			if _, dup := keys[j.Kid]; dup {
+				return nil, fmt.Errorf("oidc: jwks contains duplicate kid %q", j.Kid)
+			}
+			keys[j.Kid] = entry
+			continue
+		}
+		keyless++
+		if keyless > 1 {
+			return nil, errors.New("oidc: jwks contains multiple keyless signing keys")
+		}
+		keys[""] = entry
 	}
 	if len(keys) == 0 {
 		return nil, errors.New("oidc: jwks contains no usable signing keys")

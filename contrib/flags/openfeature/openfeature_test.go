@@ -278,3 +278,52 @@ func TestOpenFeatureEvaluator_StopCancelsPendingStart(t *testing.T) {
 		t.Fatalf("canceled start: %v stops=%d", startErr, p.stops.Load())
 	}
 }
+
+type shutdownCtxProbe struct {
+	provider
+	gotDeadline atomic.Bool
+	gotErr      atomic.Bool
+}
+
+func (p *shutdownCtxProbe) InitWithContext(_ context.Context, ec openfeature.EvaluationContext) error {
+	return p.Init(ec)
+}
+
+func (p *shutdownCtxProbe) ShutdownWithContext(ctx context.Context) error {
+	_, ok := ctx.Deadline()
+	p.gotDeadline.Store(ok)
+	p.gotErr.Store(ctx.Err() != nil)
+	p.Shutdown()
+	return nil
+}
+
+func TestOpenFeatureEvaluator_ShutdownUsesBoundedLiveContext(t *testing.T) {
+	p := &shutdownCtxProbe{}
+	e, err := New(WithProvider(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.OnStart(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	// Even with a canceled OnStop ctx, api.Shutdown receives a live bounded context.
+	_ = e.OnStop(canceled)
+	<-e.stopped
+	if !p.gotDeadline.Load() || p.gotErr.Load() {
+		t.Fatalf("ShutdownWithContext got deadline=%v errNonNil=%v", p.gotDeadline.Load(), p.gotErr.Load())
+	}
+
+	p2 := &shutdownCtxProbe{provider: provider{initErr: errors.New("boom")}}
+	e2, err := New(WithProvider(p2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e2.OnStart(t.Context()); err == nil {
+		t.Fatal("expected init failure")
+	}
+	if !p2.gotDeadline.Load() || p2.gotErr.Load() {
+		t.Fatalf("OnStart failure ShutdownWithContext got deadline=%v errNonNil=%v", p2.gotDeadline.Load(), p2.gotErr.Load())
+	}
+}

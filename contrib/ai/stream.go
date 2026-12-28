@@ -22,11 +22,54 @@ type firstWriter struct {
 }
 
 // A provider may echo request content. Callers can still classify failures
-// with errors.Is/As without exposing that content in the default message.
-type streamFailure struct{ cause error }
+// with errors.Is without exposing raw provider strings via Error() or Unwrap()
+// unless WithCapturePrompts(true) is enabled.
+type streamFailure struct {
+	cause   error
+	capture bool
+}
 
 func (e *streamFailure) Error() string { return "aiobs: stream failed" }
-func (e *streamFailure) Unwrap() error { return e.cause }
+func (e *streamFailure) Unwrap() error {
+	if e.capture {
+		return e.cause
+	}
+	return nil
+}
+func (e *streamFailure) Is(target error) bool { return errors.Is(e.cause, target) }
+func (e *streamFailure) As(target any) bool {
+	if e.capture {
+		return false
+	}
+	if p, ok := target.(**contract.Error); ok {
+		if ce, ok := errors.AsType[*contract.Error](e.cause); ok && ce != nil &&
+			!errors.Is(e.cause, context.DeadlineExceeded) && !errors.Is(e.cause, context.Canceled) {
+			*p = contract.NewError(ce.Kind(), ce.Kind().DefaultCode(), "stream failed")
+			return true
+		}
+	}
+	return false
+}
+
+type statusStreamFailure struct {
+	streamFailure
+	status int
+}
+
+func (e *statusStreamFailure) HTTPStatus() int { return e.status }
+
+func newStreamFailure(err error, capture bool) error {
+	base := streamFailure{cause: err, capture: capture}
+	if !capture {
+		if st, ok := errors.AsType[interface {
+			error
+			HTTPStatus() int
+		}](err); ok && st.HTTPStatus() >= 100 && st.HTTPStatus() <= 599 {
+			return &statusStreamFailure{streamFailure: base, status: st.HTTPStatus()}
+		}
+	}
+	return &base
+}
 
 func (w *firstWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
@@ -67,7 +110,7 @@ func (i *Instrumentor) StreamToSSE(ctx context.Context, w http.ResponseWriter, m
 		timer.Stop()
 		cancel(nil)
 		if err != nil && err != context.Canceled && err != context.DeadlineExceeded {
-			err = &streamFailure{cause: err}
+			err = newStreamFailure(err, i.cfg.capture)
 		}
 		var u Usage
 		if snapshot != nil {

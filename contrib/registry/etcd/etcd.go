@@ -139,6 +139,9 @@ func (r *Registry) Register(ctx context.Context, inst spi.ServiceInstance) error
 	if !segment(inst.Name) || !segment(inst.ID) || len(inst.Endpoints) == 0 {
 		return errors.New("etcdregistry: service, ID and endpoints required")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	data, err := json.Marshal(inst)
 	if err != nil {
 		return fmt.Errorf("etcdregistry: encode instance: %w", err)
@@ -149,11 +152,11 @@ func (r *Registry) Register(ctx context.Context, inst spi.ServiceInstance) error
 		r.mu.Unlock()
 		return errors.New("etcdregistry: stopped or duplicate registration")
 	}
-	run, cancel := context.WithCancel(ctx)
+	run, cancel := context.WithCancel(r.life)
 	e := &registration{cancel: cancel, done: make(chan struct{})}
 	r.entries[key] = e
 	r.mu.Unlock()
-	id, ch, err := r.attach(run, key, string(data))
+	id, ch, err := r.attach(ctx, run, key, string(data))
 	if err != nil {
 		r.finish(key, e, id)
 		return errors.Join(err, e.err)
@@ -162,9 +165,10 @@ func (r *Registry) Register(ctx context.Context, inst spi.ServiceInstance) error
 	return nil
 }
 
-// Only the Grant/Put exchange has an RPC timeout. KeepAlive must outlive it.
-func (r *Registry) attach(ctx context.Context, key, value string) (clientv3.LeaseID, <-chan *clientv3.LeaseKeepAliveResponse, error) {
-	init, cancel := context.WithTimeout(ctx, r.cfg.timeout)
+// Only the Grant/Put exchange is bounded by rpcCtx (and init timeout).
+// KeepAlive uses lifeCtx so it outlives the caller's Register RPC context.
+func (r *Registry) attach(rpcCtx, lifeCtx context.Context, key, value string) (clientv3.LeaseID, <-chan *clientv3.LeaseKeepAliveResponse, error) {
+	init, cancel := context.WithTimeout(rpcCtx, r.cfg.timeout)
 	defer cancel()
 	grant, err := r.Client().Grant(init, int64(math.Ceil(r.cfg.ttl.Seconds())))
 	if err != nil {
@@ -173,7 +177,7 @@ func (r *Registry) attach(ctx context.Context, key, value string) (clientv3.Leas
 	if _, err = r.Client().Put(init, key, value, clientv3.WithLease(grant.ID)); err != nil {
 		return grant.ID, nil, fmt.Errorf("etcdregistry: put: %w", err)
 	}
-	ch, err := r.Client().KeepAlive(ctx, grant.ID)
+	ch, err := r.Client().KeepAlive(lifeCtx, grant.ID)
 	if err != nil {
 		return grant.ID, nil, fmt.Errorf("etcdregistry: keep alive: %w", err)
 	}
@@ -207,7 +211,7 @@ func (r *Registry) maintain(ctx context.Context, key, value string, e *registrat
 				return
 			case <-time.After(delay):
 			}
-			next, renew, err := r.attach(ctx, key, value)
+			next, renew, err := r.attach(ctx, ctx, key, value)
 			if err == nil {
 				id, ch = next, renew
 				e.failed.Store(false)

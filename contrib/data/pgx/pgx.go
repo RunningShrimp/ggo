@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/RunningShrimp/ggo/core/host"
 	"github.com/RunningShrimp/ggo/core/spi"
@@ -17,7 +18,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const defaultName = "pgx"
+const (
+	defaultName     = "pgx"
+	rollbackTimeout = 5 * time.Second
+)
 
 // ErrWrongPool is returned when a context carries a transaction from another Manager/pool.
 var ErrWrongPool = errors.New("pgxdata: transaction belongs to a different pool")
@@ -55,9 +59,11 @@ func (a pgxPoolAdapter) BeginTx(ctx context.Context, txOptions pgx.TxOptions) (p
 type txKey struct{}
 
 type txEntry struct {
-	owner *Manager
-	tx    pgxTx
-	depth int
+	owner     *Manager
+	tx        pgxTx
+	depth     int
+	isolation sql.IsolationLevel
+	readOnly  bool
 }
 
 // Option configures a pgx Manager.
@@ -235,6 +241,12 @@ func (m *Manager) WithinTx(ctx context.Context, fn func(ctx context.Context) err
 		if entry.owner != m {
 			return ErrWrongPool
 		}
+		if resolved.Isolation != sql.LevelDefault && isoRank(resolved.Isolation) > isoRank(entry.isolation) {
+			return fmt.Errorf("pgxdata: nested transaction requires stricter isolation %s than outer %s", resolved.Isolation, entry.isolation)
+		}
+		if resolved.ReadOnly && !entry.readOnly {
+			return errors.New("pgxdata: nested read-only transaction incompatible with read-write outer transaction")
+		}
 		if !resolved.Savepoint {
 			return fn(ctx)
 		}
@@ -253,13 +265,20 @@ func (m *Manager) WithinTx(ctx context.Context, fn func(ctx context.Context) err
 	if err != nil {
 		return fmt.Errorf("pgxdata: begin tx: %w", err)
 	}
-	txCtx := context.WithValue(ctx, txKey{}, txEntry{owner: m, tx: tx, depth: 1})
+	txCtx := context.WithValue(ctx, txKey{}, txEntry{
+		owner:     m,
+		tx:        tx,
+		depth:     1,
+		isolation: resolved.Isolation,
+		readOnly:  resolved.ReadOnly,
+	})
 
 	var runErr error
 	panicked := true
 	defer func() {
 		if panicked {
-			rbCtx := context.WithoutCancel(ctx)
+			rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+			defer cancel()
 			_ = tx.Rollback(rbCtx)
 		}
 	}()
@@ -267,7 +286,9 @@ func (m *Manager) WithinTx(ctx context.Context, fn func(ctx context.Context) err
 	panicked = false
 
 	if runErr != nil {
-		rbErr := tx.Rollback(context.WithoutCancel(ctx))
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
+		rbErr := tx.Rollback(rbCtx)
 		if rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
 			return errors.Join(runErr, fmt.Errorf("pgxdata: rollback: %w", rbErr))
 		}
@@ -285,23 +306,31 @@ func (m *Manager) withSavepoint(ctx context.Context, entry txEntry, fn func(cont
 	if _, err := entry.tx.Exec(ctx, "SAVEPOINT "+spName); err != nil {
 		return fmt.Errorf("pgxdata: create savepoint %s: %w", spName, err)
 	}
-	spCtx := context.WithValue(ctx, txKey{}, txEntry{owner: m, tx: entry.tx, depth: nextDepth})
+	spCtx := context.WithValue(ctx, txKey{}, txEntry{
+		owner:     m,
+		tx:        entry.tx,
+		depth:     nextDepth,
+		isolation: entry.isolation,
+		readOnly:  entry.readOnly,
+	})
 
 	panicked := true
 	defer func() {
 		if panicked {
-			bg := context.WithoutCancel(ctx)
-			_, _ = entry.tx.Exec(bg, "ROLLBACK TO SAVEPOINT "+spName)
-			_, _ = entry.tx.Exec(bg, "RELEASE SAVEPOINT "+spName)
+			rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+			defer cancel()
+			_, _ = entry.tx.Exec(rbCtx, "ROLLBACK TO SAVEPOINT "+spName)
+			_, _ = entry.tx.Exec(rbCtx, "RELEASE SAVEPOINT "+spName)
 		}
 	}()
 	err := fn(spCtx)
 	panicked = false
 
 	if err != nil {
-		bg := context.WithoutCancel(ctx)
-		_, rbErr := entry.tx.Exec(bg, "ROLLBACK TO SAVEPOINT "+spName)
-		_, relErr := entry.tx.Exec(bg, "RELEASE SAVEPOINT "+spName)
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
+		_, rbErr := entry.tx.Exec(rbCtx, "ROLLBACK TO SAVEPOINT "+spName)
+		_, relErr := entry.tx.Exec(rbCtx, "RELEASE SAVEPOINT "+spName)
 		return errors.Join(err, rbErr, relErr)
 	}
 	if _, relErr := entry.tx.Exec(ctx, "RELEASE SAVEPOINT "+spName); relErr != nil {
@@ -354,6 +383,21 @@ func (m *Manager) ensurePool(ctx context.Context) (poolIface, error) {
 	m.realPool = realPool
 	m.pool = newPool
 	return m.pool, nil
+}
+
+func isoRank(level sql.IsolationLevel) int {
+	switch level {
+	case sql.LevelReadUncommitted:
+		return 1
+	case sql.LevelDefault, sql.LevelReadCommitted:
+		return 2
+	case sql.LevelRepeatableRead:
+		return 3
+	case sql.LevelSerializable, sql.LevelLinearizable:
+		return 4
+	default:
+		return int(level)
+	}
 }
 
 func mapIsoLevel(level sql.IsolationLevel) pgx.TxIsoLevel {

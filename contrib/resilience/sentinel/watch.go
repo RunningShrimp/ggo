@@ -35,7 +35,7 @@ func (l *Limiter) OnStart(ctx context.Context) error {
 		l.mu.Unlock()
 		return ctx.Err()
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	watchCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	done := make(chan struct{})
 	l.cancel, l.done = cancel, done
 	l.mu.Unlock()
@@ -46,7 +46,11 @@ func (l *Limiter) OnStart(ctx context.Context) error {
 	}
 	var events <-chan spi.ConfigEvent
 	if err == nil {
-		events, err = l.cfg.source.Watch(ctx)
+		stopInit := context.AfterFunc(ctx, cancel)
+		events, err = l.cfg.source.Watch(watchCtx)
+		if !stopInit() {
+			err = errors.Join(err, ctx.Err())
+		}
 	}
 	if err != nil || events == nil {
 		cancel()
@@ -62,7 +66,7 @@ func (l *Limiter) OnStart(ctx context.Context) error {
 		}
 		return nil
 	}
-	go l.watch(ctx, events, done)
+	go l.watch(watchCtx, events, done)
 	return nil
 }
 

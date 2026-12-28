@@ -74,10 +74,14 @@ func (b *builder) object(t reflect.Type, plan inputPlan) schema {
 				continue
 			}
 			source := plan[name].source
-			if source == "query" && f.Type.Kind() == reflect.Slice {
+			if source == "query" && f.Type == reflect.TypeFor[[]string]() {
 				plan[name] = binding{source: source, list: true}
 			}
-			props[name] = b.of(f.Type)
+			ft := f.Type
+			if (source == "query" || source == "path") && ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			props[name] = b.of(ft)
 			if source == "path" || slices.Contains(strings.Split(f.Tag.Get("validate"), ","), "required") ||
 				(plan == nil || source == "json") && f.Type.Kind() != reflect.Pointer && !strings.Contains(opts, "omitempty") && !strings.Contains(opts, "omitzero") {
 				required = append(required, name)

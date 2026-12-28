@@ -308,6 +308,9 @@ func TestSPIMiddlewareCrossTransportParity(t *testing.T) {
 			if m.Transport != "mq" || m.Operation != "events" || m.IdempotencyKey != "id" || m.TraceParent != "parent" || m.Metadata["x-test"] != "ok" {
 				t.Errorf("meta %+v", m)
 			}
+			if _, exists := m.Metadata[":authority"]; exists {
+				t.Errorf("expected :-prefixed metadata stripped, got %+v", m.Metadata)
+			}
 			order += "a"
 			defer func() { order += "z" }()
 			return next(ctx, m, in)
@@ -316,7 +319,7 @@ func TestSPIMiddlewareCrossTransportParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.dispatch(t.Context(), newFakeConn(), "events", &nats.Msg{Header: nats.Header{"Traceparent": {"parent"}, HeaderIdempotencyKey: {"id"}, "X-Test": {"ok"}}, Data: []byte("42")}, func(_ context.Context, m spi.Message) error { order += string(m.Payload); return stop })
+	b.dispatch(t.Context(), newFakeConn(), "events", &nats.Msg{Header: nats.Header{"Traceparent": {"parent"}, HeaderIdempotencyKey: {"id"}, "X-Test": {"ok"}, ":authority": {"spoof"}}, Data: []byte("42")}, func(_ context.Context, m spi.Message) error { order += string(m.Payload); return stop })
 	if order != "a42z" || !errors.Is(poison, stop) {
 		t.Fatalf("%s %v", order, poison)
 	}

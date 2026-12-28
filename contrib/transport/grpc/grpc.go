@@ -139,8 +139,17 @@ func WithMethodPolicy(fullMethod string, policy MethodPolicy) Option {
 		if fullMethod == "" {
 			return errors.New("grpctransport: fullMethod must be non-empty")
 		}
+		if policy.Policy == contract.PolicyUnset || policy.Policy > contract.PolicyRequirePerm {
+			return fmt.Errorf("grpctransport: invalid auth policy %d for %s", policy.Policy, fullMethod)
+		}
+		if policy.Policy == contract.PolicyRequirePerm && strings.TrimSpace(policy.Perm) == "" {
+			return fmt.Errorf("grpctransport: empty perm for PolicyRequirePerm on %s", fullMethod)
+		}
 		if c.policies == nil {
 			c.policies = make(map[string]MethodPolicy)
+		}
+		if _, dup := c.policies[fullMethod]; dup {
+			return fmt.Errorf("grpctransport: duplicate method policy for %s", fullMethod)
 		}
 		c.policies[fullMethod] = policy
 		return nil
@@ -175,8 +184,9 @@ func UnaryInvokerMiddleware(mws ...spi.Middleware) grpc.UnaryServerInterceptor {
 		md, _ := metadata.FromIncomingContext(ctx)
 		fields := make(map[string]string, len(md))
 		for k, v := range md {
-			if len(v) > 0 {
-				fields[strings.ToLower(k)] = v[0]
+			lk := strings.ToLower(k)
+			if len(v) > 0 && !strings.HasPrefix(lk, ":") {
+				fields[lk] = v[0]
 			}
 		}
 		m := &spi.CallMeta{Transport: "grpc", Operation: info.FullMethod, Metadata: fields, TraceParent: fields["traceparent"], IdempotencyKey: fields["idempotency-key"]}
@@ -230,6 +240,12 @@ func New(opts ...Option) (*Transport, error) {
 		}
 		if err := opt(&cfg); err != nil {
 			return nil, err
+		}
+	}
+
+	for method, policy := range cfg.policies {
+		if policy.Policy != contract.PolicyPublic && cfg.verifier == nil {
+			return nil, fmt.Errorf("grpctransport: protected method %s requires verifier", method)
 		}
 	}
 
@@ -401,8 +417,20 @@ func recoveryInterceptor(logger *slog.Logger) grpc.UnaryServerInterceptor {
 	}
 }
 
+func mapGRPCError(err error, mapper contract.ErrorMapper) error {
+	if st, isStatus := status.FromError(err); isStatus {
+		switch st.Code() {
+		case codes.Internal, codes.Unknown, codes.DataLoss:
+			return status.Error(st.Code(), internalErrorMessage)
+		}
+		return err
+	}
+	return ToGRPCStatus(err, mapper).Err()
+}
+
 func authInterceptor(policies map[string]MethodPolicy, verifier Verifier, mapper contract.ErrorMapper) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		ctx = contract.ClearPrincipal(ctx)
 		policy, ok := policies[info.FullMethod]
 		if !ok || policy.Policy == contract.PolicyUnset {
 			return nil, status.Error(codes.PermissionDenied, "auth policy unset")
@@ -431,10 +459,7 @@ func errorMappingInterceptor(mapper contract.ErrorMapper) grpc.UnaryServerInterc
 		if err == nil {
 			return resp, nil
 		}
-		if _, isStatus := status.FromError(err); isStatus {
-			return nil, err
-		}
-		return nil, ToGRPCStatus(err, mapper).Err()
+		return nil, mapGRPCError(err, mapper)
 	}
 }
 
@@ -460,17 +485,17 @@ func streamRecoveryInterceptor(logger *slog.Logger) grpc.StreamServerInterceptor
 
 func streamAuthInterceptor(policies map[string]MethodPolicy, verifier Verifier, mapper contract.ErrorMapper) grpc.StreamServerInterceptor {
 	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		ctx := contract.ClearPrincipal(ss.Context())
 		policy, ok := policies[info.FullMethod]
 		if !ok || policy.Policy == contract.PolicyUnset {
 			return status.Error(codes.PermissionDenied, "auth policy unset")
 		}
 		if policy.Policy == contract.PolicyPublic {
-			return handler(srv, ss)
+			return handler(srv, wrappedServerStream{ServerStream: ss, ctx: ctx})
 		}
 		if verifier == nil {
 			return status.Error(codes.Unauthenticated, "auth verifier not configured")
 		}
-		ctx := ss.Context()
 		md, _ := metadata.FromIncomingContext(ctx)
 		p, err := verifier(ctx, md)
 		if err != nil {
@@ -489,9 +514,6 @@ func streamErrorMappingInterceptor(mapper contract.ErrorMapper) grpc.StreamServe
 		if err == nil {
 			return nil
 		}
-		if _, isStatus := status.FromError(err); isStatus {
-			return err
-		}
-		return ToGRPCStatus(err, mapper).Err()
+		return mapGRPCError(err, mapper)
 	}
 }

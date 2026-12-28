@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -300,5 +301,39 @@ func TestTraceIDPopulatedOnRootSpanLogAndError(t *testing.T) {
 				t.Fatalf("span=%q handler=%q access=%q JSON=%q", want, inside, access, body.Error.ID)
 			}
 		})
+	}
+}
+
+type failingRT struct{ err error }
+
+func (f failingRT) RoundTrip(*http.Request) (*http.Response, error) { return nil, f.err }
+
+func TestWrapRoundTripperSanitizesURLError(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	p, err := otelobs.NewProvider(t.Context(), otelobs.WithSpanProcessor(rec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.OnStop(t.Context()) })
+	rawErr := &url.Error{Op: "Get", URL: "https://alice:secretpass@api.example.com/pay?api_key=tok123", Err: context.DeadlineExceeded}
+	rt := p.WrapRoundTripper(failingRT{err: rawErr})
+	req := httptest.NewRequest(http.MethodGet, "https://alice:secretpass@api.example.com/pay?api_key=tok123", nil)
+	if _, got := rt.RoundTrip(req); got != rawErr {
+		t.Fatalf("expected original error returned to caller, got %v", got)
+	}
+	spans := rec.Ended()
+	if len(spans) != 1 {
+		t.Fatalf("expected 1 span, got %d", len(spans))
+	}
+	desc := spans[0].Status().Description
+	if strings.Contains(desc, "secretpass") || strings.Contains(desc, "tok123") {
+		t.Fatalf("span status leaked URL credentials/query: %q", desc)
+	}
+	for _, ev := range spans[0].Events() {
+		for _, a := range ev.Attributes {
+			if strings.Contains(a.Value.AsString(), "secretpass") || strings.Contains(a.Value.AsString(), "tok123") {
+				t.Fatalf("span event leaked URL credentials/query: %s=%s", a.Key, a.Value.AsString())
+			}
+		}
 	}
 }

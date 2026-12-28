@@ -14,6 +14,9 @@ type subscription struct{ cancel context.CancelFunc }
 
 func NewResolverBuilder(b *client.GRPCResolverBuilder) resolver.Builder { return resolverBuilder{b} }
 func (r resolverBuilder) Build(t resolver.Target, cc resolver.ClientConn, _ resolver.BuildOptions) (resolver.Resolver, error) {
+	if r.GRPCResolverBuilder == nil {
+		return nil, errors.New("grpc: resolver builder must not be nil")
+	}
 	ctx, stop := context.WithCancel(context.Background())
 	fail := func(e error) {
 		if ctx.Err() != nil {
@@ -26,6 +29,9 @@ func (r resolverBuilder) Build(t resolver.Target, cc resolver.ClientConn, _ reso
 		cc.ReportError(e)
 	}
 	err := r.Subscribe(ctx, t.Endpoint(), func(nodes []client.Node) {
+		if ctx.Err() != nil {
+			return
+		}
 		var state resolver.State
 		for _, n := range nodes {
 			u, e := url.Parse(n.Endpoint)

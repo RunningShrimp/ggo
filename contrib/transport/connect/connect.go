@@ -123,13 +123,13 @@ func (a *Adapter) authorize(ctx context.Context, procedure string, h http.Header
 	}
 	ctx = contract.ClearPrincipal(ctx)
 	if policy.Policy != contract.PolicyPublic {
-		cred := contract.Credentials{Scheme: "bearer", Metadata: make(map[string][]string, len(h)), RemoteAddr: addr, TLS: state}
+		cred := contract.Credentials{Metadata: make(map[string][]string, len(h)), RemoteAddr: addr, TLS: state}
 		for key, values := range h {
 			k := strings.ToLower(key)
 			cred.Metadata[k] = append(cred.Metadata[k], values...)
 		}
-		if scheme, token, ok := strings.Cut(cred.Get("authorization"), " "); ok && strings.EqualFold(scheme, "bearer") {
-			cred.Token = strings.TrimSpace(token)
+		if scheme, token, ok := strings.Cut(cred.Get("authorization"), " "); ok && scheme != "" {
+			cred.Scheme, cred.Token = strings.ToLower(scheme), strings.TrimSpace(token)
 		}
 		p, err := a.auth.Authenticate(ctx, cred)
 		if err != nil {
@@ -150,6 +150,11 @@ type streamingWriter struct{ http.ResponseWriter }
 func (w streamingWriter) Flush()                      { _ = http.NewResponseController(w.ResponseWriter).Flush() }
 func (w streamingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+func isStreamingContentType(ct string) bool {
+	ct = strings.ToLower(ct)
+	return strings.HasPrefix(ct, "application/connect+") || strings.HasPrefix(ct, "application/grpc")
+}
+
 func (a *Adapter) Mount(srv *httpx.Server, pattern string, h http.Handler, opts ...httpx.EndpointOption) error {
 	if srv == nil || contract.IsNil(h) || !strings.HasPrefix(pattern, "/") || !strings.HasSuffix(pattern, "/") {
 		return errors.New("connect: invalid mount")
@@ -160,13 +165,21 @@ func (a *Adapter) Mount(srv *httpx.Server, pattern string, h http.Handler, opts 
 		ctx, err := a.authorize(r.Context(), r.URL.Path, r.Header, r.RemoteAddr, r.TLS)
 		if err != nil {
 			if !writer.IsSupported(r) {
-				w.WriteHeader(http.StatusForbidden)
+				if ToConnectError(err, a.mapper).Code() == connect.CodeUnauthenticated {
+					w.WriteHeader(http.StatusUnauthorized)
+				} else {
+					w.WriteHeader(http.StatusForbidden)
+				}
 				return
 			}
 			if e := writer.Write(w, r, ToConnectError(err, a.mapper)); e != nil {
 				a.log.WarnContext(ctx, "connect: failed to write rejection", "error", e)
 			}
 			return
+		}
+		// Cap non-streaming bodies to a.max+5 without capping total multi-message streams.
+		if r.Body != nil && r.Body != http.NoBody && !isStreamingContentType(r.Header.Get("Content-Type")) {
+			r.Body = http.MaxBytesReader(w, r.Body, a.max+5)
 		}
 		h.ServeHTTP(streamingWriter{w}, r.WithContext(ctx))
 	})
@@ -191,7 +204,10 @@ func (i interceptor) invoke(ctx context.Context, op string, h http.Header, peer 
 	}
 	m := &spi.CallMeta{Transport: "connect", Operation: op, Metadata: make(map[string]string, len(h)), IdempotencyKey: h.Get("Idempotency-Key"), TraceParent: h.Get("Traceparent")}
 	for k := range h {
-		m.Metadata[strings.ToLower(k)] = h.Get(k)
+		lk := strings.ToLower(k)
+		if !strings.HasPrefix(lk, ":") {
+			m.Metadata[lk] = h.Get(k)
+		}
 	}
 	m.Principal, m.HasPrincipal = contract.PrincipalFromContext(ctx)
 	resp, err = spi.Chain(base, i.a.middleware...)(ctx, m, msg)

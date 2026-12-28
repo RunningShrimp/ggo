@@ -352,3 +352,54 @@ func TestWatermillDrainBeforeServe(t *testing.T) {
 		t.Fatal("accepted new subscription after drain")
 	}
 }
+
+func TestWatermillSubscribeLateCancelDoesNotSendToDLQ(t *testing.T) {
+	p := new(pubProbe)
+	wm := message.NewMessage("late", []byte("ok"))
+	in := make(chan *message.Message, 1)
+	in <- wm
+	close(in)
+	b, err := New(WithSubscriber(&subProbe{input: in}), WithDLQPublisher(p, "dead"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := b.Subscribe(ctx, "orders", func(context.Context, spi.Message) error {
+		cancel()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-wm.Acked():
+	default:
+		t.Fatal("succeeded message was not acked after late cancel")
+	}
+	if p.sent != nil {
+		t.Fatalf("succeeded message sent to DLQ: %+v", p.sent)
+	}
+}
+
+func TestWatermillRejectWithCanceledCtxNacksWithoutDLQ(t *testing.T) {
+	p := new(pubProbe)
+	wm := message.NewMessage("canceled", []byte("data"))
+	b, err := New(WithPublisher(p), WithDLQPublisher(p, "dead"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	d := &delivery{b: b, raw: wm, msg: FromWatermillMessage("orders", wm)}
+	if err := d.reject(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-wm.Nacked():
+	default:
+		t.Fatal("expected Nack on canceled non-terminal reject")
+	}
+	if p.sent != nil {
+		t.Fatalf("non-terminal canceled message sent to DLQ: %+v", p.sent)
+	}
+}

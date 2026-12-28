@@ -624,9 +624,19 @@ func (b *schemaBuilder) schemaOf(t reflect.Type) map[string]any {
 		if t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 {
 			return map[string]any{"type": "string", "format": "byte"}
 		}
+		if t.Kind() == reflect.Slice && t.Name() != "" {
+			return b.typeRef(t, false, "array", func() map[string]any {
+				return map[string]any{"type": "array", "items": b.schemaOf(t.Elem())}
+			})
+		}
 		return map[string]any{"type": "array", "items": b.schemaOf(t.Elem())}
 	case reflect.Map:
 		if t.Key().Kind() == reflect.String {
+			if t.Name() != "" {
+				return b.typeRef(t, false, "object", func() map[string]any {
+					return map[string]any{"type": "object", "additionalProperties": b.schemaOf(t.Elem())}
+				})
+			}
 			return map[string]any{"type": "object", "additionalProperties": b.schemaOf(t.Elem())}
 		}
 		return map[string]any{"type": "object"}
@@ -657,12 +667,18 @@ func makeNullable(s map[string]any) map[string]any {
 
 func (b *schemaBuilder) structRef(t reflect.Type, filterReqTags bool) map[string]any {
 	reqOnly := filterReqTags && hasAnyNonBodyTag(t, map[reflect.Type]bool{})
+	return b.typeRef(t, reqOnly, "object", func() map[string]any {
+		return b.buildStructObject(t, filterReqTags)
+	})
+}
+
+func (b *schemaBuilder) typeRef(t reflect.Type, reqOnly bool, placeholderType string, build func() map[string]any) map[string]any {
 	key := schemaKey{typ: t, reqOnly: reqOnly}
 	name := b.schemaName(key)
 	if _, exists := b.schemas[name]; !exists {
 		// Pre-register placeholder to break self-referential cycles.
-		b.schemas[name] = map[string]any{"type": "object"}
-		b.schemas[name] = b.buildStructObject(t, filterReqTags)
+		b.schemas[name] = map[string]any{"type": placeholderType}
+		b.schemas[name] = build()
 	}
 	return map[string]any{"$ref": "#/components/schemas/" + name}
 }
@@ -733,7 +749,7 @@ func (b *schemaBuilder) collectFields(t reflect.Type, filterReqTags bool, props 
 		}
 		props[name] = b.schemaOf(f.Type)
 		hasOmitempty := strings.Contains(opts, "omitempty") || strings.Contains(opts, "omitzero")
-		valRequired := strings.Contains(f.Tag.Get("validate"), "required")
+		valRequired := slices.Contains(strings.Split(f.Tag.Get("validate"), ","), "required")
 		if valRequired || (!hasOmitempty && f.Type.Kind() != reflect.Pointer) {
 			*required = append(*required, name)
 		}

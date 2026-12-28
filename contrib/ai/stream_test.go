@@ -348,3 +348,46 @@ func TestAIStreamToSSEFlushCancelsLiveProviderHTTP(t *testing.T) {
 	}
 	producer.Wait()
 }
+
+func TestAIStreamToSSEUnwrapRespectsCapturePrompts(t *testing.T) {
+	raw := "secret-provider-payload-xyz"
+	for _, capture := range []bool{false, true} {
+		t.Run(fmt.Sprintf("capture=%v", capture), func(t *testing.T) {
+			i := basic(t, aiobs.WithCapturePrompts(capture))
+			providerErr := fmt.Errorf("upstream: %w", contract.NewError(contract.KindRateLimited, "RAW_CODE", raw))
+			err := i.StreamToSSE(t.Context(), httptest.NewRecorder(), "chat", func(context.Context) (<-chan httpx.SSEEvent, func() aiobs.Usage, error) {
+				return nil, nil, providerErr
+			})
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			// Walk errors.Unwrap chain just like httpx's causeChain.
+			var chain strings.Builder
+			for cur := err; cur != nil; cur = errors.Unwrap(cur) {
+				if chain.Len() > 0 {
+					chain.WriteString(" -> ")
+				}
+				chain.WriteString(cur.Error())
+			}
+			if !capture {
+				if strings.Contains(chain.String(), raw) || strings.Contains(chain.String(), "RAW_CODE") {
+					t.Fatalf("cause chain leaked provider error when capture=false: %q", chain.String())
+				}
+				if !errors.Is(err, providerErr) {
+					t.Fatal("lost errors.Is identity when capture=false")
+				}
+				st, ok := errors.AsType[interface {
+					error
+					HTTPStatus() int
+				}](err)
+				if !ok || st.HTTPStatus() != http.StatusTooManyRequests || strings.Contains(st.Error(), raw) {
+					t.Fatalf("expected sanitized HTTPStatus 429, got ok=%v st=%v", ok, st)
+				}
+			} else {
+				if errors.Unwrap(err) == nil || !strings.Contains(chain.String(), raw) {
+					t.Fatalf("expected full unwrap chain when capture=true, got %q", chain.String())
+				}
+			}
+		})
+	}
+}

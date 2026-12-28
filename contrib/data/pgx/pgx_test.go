@@ -208,3 +208,81 @@ func TestManagerWithName(t *testing.T) {
 		t.Fatalf("Name() = %q, want custom-pgx", m.Name())
 	}
 }
+
+func TestNestedTxRejectsStricterOptions(t *testing.T) {
+	mgr, err := New(withPool(&fakePool{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = mgr.WithinTx(t.Context(), func(ctx context.Context) error {
+		if err := mgr.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithIsolation(sql.LevelSerializable)); err == nil {
+			t.Fatal("expected stricter nested isolation rejected")
+		}
+		if err := mgr.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithReadOnly(true)); err == nil {
+			t.Fatal("expected nested read-only inside read-write rejected")
+		}
+		return mgr.WithinTx(ctx, func(context.Context) error { return nil })
+	}, spi.WithIsolation(sql.LevelReadCommitted))
+	if err != nil {
+		t.Fatalf("unexpected error for compatible nesting: %v", err)
+	}
+	// Default nested tx inside read-only outer tx must still succeed.
+	err = mgr.WithinTx(t.Context(), func(ctx context.Context) error {
+		return mgr.WithinTx(ctx, func(context.Context) error { return nil })
+	}, spi.WithReadOnly(true))
+	if err != nil {
+		t.Fatalf("unexpected error inside read-only outer tx: %v", err)
+	}
+}
+
+type deadlineCheckTx struct {
+	fakeTx
+	rbDeadlines []bool
+}
+
+func (t *deadlineCheckTx) Exec(ctx context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+	if strings.HasPrefix(sql, "ROLLBACK TO SAVEPOINT") || strings.HasPrefix(sql, "RELEASE SAVEPOINT") {
+		_, ok := ctx.Deadline()
+		t.rbDeadlines = append(t.rbDeadlines, ok)
+	}
+	return pgconn.CommandTag{}, nil
+}
+func (t *deadlineCheckTx) Rollback(ctx context.Context) error {
+	_, ok := ctx.Deadline()
+	t.rbDeadlines = append(t.rbDeadlines, ok)
+	return nil
+}
+
+type deadlinePool struct {
+	fakePool
+	tx *deadlineCheckTx
+}
+
+func (p *deadlinePool) BeginTx(context.Context, pgx.TxOptions) (pgxTx, error) {
+	p.tx = &deadlineCheckTx{}
+	return p.tx, nil
+}
+
+func TestRollbackUsesBoundedTimeout(t *testing.T) {
+	dp := &deadlinePool{}
+	mgr, err := New(withPool(dp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	_ = mgr.WithinTx(ctx, func(txCtx context.Context) error {
+		cancel()
+		_ = mgr.WithinTx(txCtx, func(context.Context) error {
+			return errors.New("sp fail")
+		}, spi.WithSavepoint(true))
+		return errors.New("tx fail")
+	})
+	if dp.tx == nil || len(dp.tx.rbDeadlines) < 3 {
+		t.Fatalf("expected bounded rollback calls, got %+v", dp.tx)
+	}
+	for i, hasDeadline := range dp.tx.rbDeadlines {
+		if !hasDeadline {
+			t.Fatalf("rollback call %d had no deadline", i)
+		}
+	}
+}

@@ -109,6 +109,7 @@ func (b *Broker) JetStream() jetstream.JetStream {
 }
 
 type jsDelivery struct {
+	b       *Broker
 	msg     spi.Message
 	raw     jetstream.Msg
 	mu      sync.Mutex
@@ -120,6 +121,14 @@ func (d *jsDelivery) Ack(ctx context.Context) error { return d.settle(ctx, nil, 
 func (d *jsDelivery) Nack(ctx context.Context, requeue bool) error {
 	if requeue {
 		return d.settle(ctx, nil, d.raw.Nak)
+	}
+	if d.b != nil && d.b.js != nil && d.b.cfg.dlqTopic != "" && d.b.cfg.dlqTopic != d.msg.Topic {
+		return d.settle(ctx, nil, func() error {
+			if _, err := d.b.js.PublishMsg(ctx, d.b.deadLetter(d.msg, errors.New("natsbroker: message rejected"))); err != nil {
+				return err
+			}
+			return d.raw.Term()
+		})
 	}
 	return d.settle(ctx, nil, d.raw.Term)
 }
@@ -196,8 +205,10 @@ func (b *Broker) consume(ctx context.Context, topic string, fn spi.Invoker, auto
 		}()
 		select {
 		case <-ctx.Done():
+			_ = raw.Nak()
 			return
 		case <-b.serveEnd:
+			_ = raw.Nak()
 			return
 		default:
 		}
@@ -237,7 +248,7 @@ func (b *Broker) consume(ctx context.Context, topic string, fn spi.Invoker, auto
 
 func (b *Broker) dispatchJS(ctx context.Context, raw jetstream.Msg, fn spi.Invoker, auto bool) error {
 	msg := fromNATSMsg(raw.Subject(), &nats.Msg{Header: raw.Headers(), Data: raw.Data()})
-	d := &jsDelivery{raw: raw, msg: msg}
+	d := &jsDelivery{b: b, raw: raw, msg: msg}
 	var in any = d
 	inbox := b.cfg.inbox
 	if auto {
@@ -266,24 +277,25 @@ func (b *Broker) dispatchJS(ctx context.Context, raw jetstream.Msg, fn spi.Invok
 		}
 		return nil
 	}
-	if b.cfg.onPoison != nil {
+	meta, _ := raw.Metadata()
+	exhausted := meta != nil && meta.NumDelivered >= uint64(b.cfg.stream.maxDeliver)
+	if exhausted && b.cfg.onPoison != nil {
 		b.cfg.onPoison(ctx, msg, err)
 	}
 	var publishErr error
-	settleErr := d.settle(ctx, err, func() error {
-		if b.cfg.dlqTopic != "" && b.cfg.dlqTopic != msg.Topic {
+	settleErr := d.settle(ctx, nil, func() error {
+		if b.cfg.dlqTopic != "" && b.cfg.dlqTopic != msg.Topic && exhausted {
 			// Require the DLQ stream to confirm persistence before terminating the source.
 			_, publishErr = b.js.PublishMsg(ctx, b.deadLetter(msg, err))
 			if publishErr == nil {
 				return raw.Term()
 			}
 		}
+		var delErr error
 		if auto && inbox != nil && msg.IdempotencyKey != "" {
-			if err := inbox.Delete(ctx, msg.IdempotencyKey); err != nil {
-				return err
-			}
+			delErr = inbox.Delete(ctx, msg.IdempotencyKey)
 		}
-		return raw.Nak()
+		return errors.Join(delErr, raw.Nak())
 	})
 	return errors.Join(publishErr, settleErr)
 }

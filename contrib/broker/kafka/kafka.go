@@ -74,6 +74,7 @@ type Broker struct {
 	idle     chan struct{}
 	workers  chan struct{}
 	once     sync.Once
+	stopDone chan struct{}
 	closeErr error
 }
 
@@ -103,7 +104,7 @@ func New(opts ...Option) (*Broker, error) {
 		}
 		c.producer = cl
 	}
-	b := &Broker{cfg: c, idle: make(chan struct{}), workers: make(chan struct{}, c.limit)}
+	b := &Broker{cfg: c, idle: make(chan struct{}), stopDone: make(chan struct{}), workers: make(chan struct{}, c.limit)}
 	b.pulls, b.stop = context.WithCancel(context.Background())
 	return b, nil
 }
@@ -156,15 +157,30 @@ func (b *Broker) Drain(ctx context.Context) error { return b.OnStop(ctx) }
 func (b *Broker) OnStop(ctx context.Context) error {
 	b.once.Do(func() {
 		b.signal()
-		select {
-		case <-b.idle:
-		case <-ctx.Done():
-			b.closeErr = ctx.Err()
-		}
-		b.closeErr = errors.Join(b.closeErr, b.Client().Flush(ctx))
-		b.Client().Close()
+		go func() {
+			defer close(b.stopDone)
+			defer func() {
+				if rec := recover(); rec != nil {
+					b.cfg.log.ErrorContext(context.WithoutCancel(ctx), "kafka: shutdown panic", "panic", rec)
+				}
+			}()
+			<-b.idle
+			flushCtx := ctx
+			var cancel context.CancelFunc
+			if _, ok := flushCtx.Deadline(); !ok || flushCtx.Err() != nil {
+				flushCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+			}
+			b.closeErr = b.Client().Flush(flushCtx)
+			b.Client().Close()
+		}()
 	})
-	return b.closeErr
+	select {
+	case <-b.stopDone:
+		return b.closeErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (b *Broker) Publish(ctx context.Context, m spi.Message) error {
@@ -296,13 +312,35 @@ func (b *Broker) SubscribeDelivery(ctx context.Context, topic string, fn func(co
 			return nil
 		}
 		if err = fs.Err(); err != nil {
-			return fmt.Errorf("kafka: fetch: %w", err)
+			if fatalErr := b.checkFetchErrors(ctx, fs); fatalErr != nil {
+				return fatalErr
+			}
+			if fs.NumRecords() == 0 {
+				cl.AllowRebalance()
+				select {
+				case <-pull.Done():
+					return nil
+				case <-time.After(100 * time.Millisecond):
+				}
+				continue
+			}
 		}
 		err = b.process(ctx, cl, fs, fn, min(b.cfg.limit, o.Concurrency, o.Prefetch))
 		cl.AllowRebalance()
 		if err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (b *Broker) checkFetchErrors(ctx context.Context, fs kgo.Fetches) error {
+	for _, fe := range fs.Errors() {
+		if errors.Is(fe.Err, kgo.ErrClientClosed) {
+			return fmt.Errorf("kafka: fetch: %w", fe.Err)
+		}
+		b.cfg.log.WarnContext(ctx, "kafka: transient fetch error",
+			"topic", fe.Topic, "partition", fe.Partition, "error", fe.Err)
 	}
 	return nil
 }
@@ -386,7 +424,10 @@ func (b *Broker) handle(ctx context.Context, r *kgo.Record, fn func(context.Cont
 		if err == nil && state == acked {
 			return nil
 		}
-		if err == nil && state == retry && attempt < 2 {
+		if err == nil && state == rejected && b.cfg.dlq == "" {
+			return nil
+		}
+		if ctx.Err() == nil && (state == retry || (err != nil && state == 0)) && attempt < 2 {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()

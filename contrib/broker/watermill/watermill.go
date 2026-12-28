@@ -204,6 +204,10 @@ func (d *delivery) reject(ctx context.Context, terminal bool) (err error) {
 	if !d.settled.CompareAndSwap(false, true) {
 		return nil
 	}
+	if !terminal && ctx.Err() != nil {
+		d.raw.Nack()
+		return nil
+	}
 	defer func() {
 		if rec := recover(); rec != nil {
 			d.raw.Nack()
@@ -235,7 +239,7 @@ func (b *Broker) Subscribe(ctx context.Context, topic string, fn func(context.Co
 		if err := fn(ctx, d.Message()); err != nil {
 			return err
 		}
-		return d.Ack(ctx)
+		return d.Ack(context.WithoutCancel(ctx))
 	})
 }
 

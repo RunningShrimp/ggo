@@ -155,3 +155,43 @@ func TestInvalidConfiguration(t *testing.T) {
 		t.Fatal("missing snapshot accepted")
 	}
 }
+
+func TestWatchSurvivesStartupContextCancel(t *testing.T) {
+	src := &source{initial: `[{"resource":"orders","threshold":5}]`, events: make(chan spi.ConfigEvent, 1)}
+	l := limiter(t, WithRuleSource(src))
+	startCtx, cancel := context.WithCancel(t.Context())
+	if err := l.OnStart(startCtx); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if src.ctx.Err() != nil {
+		t.Fatalf("watch context canceled when OnStart context ended: %v", src.ctx.Err())
+	}
+	src.events <- snapshot(`[{"resource":"orders","threshold":0}]`)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		ok, _, err := l.Allow(t.Context(), "orders")
+		if err == nil && !ok {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("rule update was not applied after startup context canceled")
+}
+
+func TestReloadRulesDoesNotLeakKnownKeysOnFailure(t *testing.T) {
+	l := limiter(t, WithRules([]*flow.Rule{{Resource: "seed", Threshold: 1}}))
+	if err := l.ReloadRules([]*flow.Rule{{Resource: "bad", Threshold: -1}}); err == nil {
+		t.Fatal("expected invalid rule rejected")
+	}
+	tooMany := make([]*flow.Rule, maxResources)
+	for i := range tooMany {
+		tooMany[i] = &flow.Rule{Resource: string(rune('A'+i%26)) + string(rune('0'+i/26)), Threshold: 1}
+	}
+	if err := l.ReloadRules(tooMany); err == nil {
+		t.Fatal("expected resource limit error")
+	}
+	if len(l.known) != 1 || !l.known["seed"] {
+		t.Fatalf("unexpected known keys: %v", l.known)
+	}
+}

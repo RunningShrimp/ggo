@@ -171,16 +171,7 @@ func (l *Limiter) ReloadRules(rules []*flow.Rule) error {
 
 	// The SDK silently skips unsupported rules. Confirm each installation;
 	// restore all affected keys on a partial failure before admitting traffic.
-	for k, v := range next {
-		l.known[k] = true
-		name := l.prefix + k
-		_, err := flow.LoadRulesOfResource(name, v.rules)
-		if err == nil && len(flow.GetRulesOfResource(name)) == len(v.rules) {
-			continue
-		}
-		if err == nil {
-			err = errors.New("sentinel: incomplete rule installation")
-		}
+	rollbackInstalled := func(err error) error {
 		for key := range next {
 			var old []*flow.Rule
 			if prev := l.active[key]; prev != nil {
@@ -191,12 +182,33 @@ func (l *Limiter) ReloadRules(rules []*flow.Rule) error {
 		}
 		return err
 	}
+	for k, v := range next {
+		name := l.prefix + k
+		_, err := flow.LoadRulesOfResource(name, v.rules)
+		if err == nil && len(flow.GetRulesOfResource(name)) == len(v.rules) {
+			continue
+		}
+		if err == nil {
+			err = errors.New("sentinel: incomplete rule installation")
+		}
+		return rollbackInstalled(err)
+	}
+	var cleared []string
 	for k := range l.active {
 		if next[k] == nil {
 			if err := flow.ClearRulesOfResource(l.prefix + k); err != nil {
-				return err
+				cleared = append(cleared, k)
+				for _, ck := range cleared {
+					_, rollback := flow.LoadRulesOfResource(l.prefix+ck, l.active[ck].rules)
+					err = errors.Join(err, rollback)
+				}
+				return rollbackInstalled(err)
 			}
+			cleared = append(cleared, k)
 		}
+	}
+	for k := range next {
+		l.known[k] = true
 	}
 	l.active = next
 	return nil

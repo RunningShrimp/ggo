@@ -182,3 +182,65 @@ func TestKoanfSharedProviderSingleRelease(t *testing.T) {
 	wg.Wait()
 	assertReleased(t, p)
 }
+
+func TestKoanfFailedWatchDoesNotDestroySource(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+	failWatch := true
+	fp := &flakyWatchProvider{fail: &failWatch}
+	s := source(t, cfg.WithProvider(fp, nil), cfg.WithWatch(true))
+	if _, err := s.Watch(t.Context()); err == nil {
+		t.Fatal("expected watch setup error")
+	}
+	if _, err := s.Load(t.Context()); err != nil {
+		t.Fatalf("source was destroyed by failed Watch: %v", err)
+	}
+	failWatch = false
+	ch, err := s.Watch(t.Context())
+	if err != nil {
+		t.Fatalf("retry Watch failed: %v", err)
+	}
+	fp.trigger(42, nil)
+	select {
+	case ev := <-ch:
+		if !strings.Contains(string(ev.Data), "42") {
+			t.Fatalf("unexpected event data: %s", ev.Data)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing update event on retried Watch")
+	}
+	if err := s.OnStop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type flakyWatchProvider struct {
+	provider
+	fail *bool
+}
+
+func (p *flakyWatchProvider) Watch(fn func(any, error)) error {
+	if *p.fail {
+		return errors.New("temporary watch failure")
+	}
+	return p.provider.Watch(fn)
+}
+
+func TestKoanfOnStopPreservesCallerDeadline(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+	gate := make(chan struct{})
+	defer close(gate)
+	p := &cleanupProvider{onClose: func() error { <-gate; return nil }}
+	s := source(t, cfg.WithProvider(p, nil))
+	ctx, cancel := context.WithTimeout(t.Context(), 1200*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.OnStop(ctx) }()
+	select {
+	case err := <-done:
+		t.Fatalf("OnStop ignored longer caller deadline and returned early: %v", err)
+	case <-time.After(1100 * time.Millisecond):
+	}
+	if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline exceeded, got %v", err)
+	}
+}

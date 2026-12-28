@@ -416,3 +416,57 @@ func TestWatchCallbackPanicKeepsSnapshotAndCloses(t *testing.T) {
 		t.Fatal("client leaked")
 	}
 }
+
+func TestConfigOnStopWaitsForActiveLoadAndChecksContext(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	fc := &fakeConfigClient{
+		content: `{"version":1,"maxItems":10}`,
+		getHook: func() {
+			close(entered)
+			<-release
+		},
+	}
+	s, err := New(WithDataID("app.json"), withClient(fc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Load(t.Context())
+		done <- err
+	}()
+	<-entered
+	stopCtx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := s.OnStop(stopCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected OnStop timeout while Load active, got %v", err)
+	}
+	fc.mu.Lock()
+	closed := fc.closed
+	fc.mu.Unlock()
+	if closed {
+		t.Fatal("CloseClient called while active Load still running")
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.OnStop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fc.mu.Lock()
+	if !fc.closed {
+		t.Fatal("client not closed after Load finished")
+	}
+	fc.mu.Unlock()
+
+	canceled, cancelCtx := context.WithCancel(t.Context())
+	cancelCtx()
+	if _, err := s.Watch(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled Watch error, got %v", err)
+	}
+	if timeoutMs(500*time.Microsecond) != 1 {
+		t.Fatalf("expected sub-millisecond timeout clamped to 1ms, got %d", timeoutMs(500*time.Microsecond))
+	}
+}

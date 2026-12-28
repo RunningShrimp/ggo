@@ -415,3 +415,92 @@ func TestSPIMiddlewareCrossTransportParity(t *testing.T) {
 		t.Fatalf("%s %v", order, err)
 	}
 }
+
+func TestGRPCErrorMappingSanitizesNonPublicStatusCodes(t *testing.T) {
+	u := errorMappingInterceptor(nil)
+	s := streamErrorMappingInterceptor(nil)
+	for _, code := range []codes.Code{codes.Internal, codes.Unknown, codes.DataLoss} {
+		rawErr := status.Error(code, "SELECT * FROM secrets; stack trace")
+		_, gotU := u(t.Context(), nil, &grpc.UnaryServerInfo{}, func(context.Context, any) (any, error) { return nil, rawErr })
+		if status.Code(gotU) != code || status.Convert(gotU).Message() != internalErrorMessage {
+			t.Fatalf("unary %v not sanitized: %v", code, gotU)
+		}
+		gotS := s(nil, wrappedServerStream{ctx: t.Context()}, &grpc.StreamServerInfo{}, func(any, grpc.ServerStream) error { return rawErr })
+		if status.Code(gotS) != code || status.Convert(gotS).Message() != internalErrorMessage {
+			t.Fatalf("stream %v not sanitized: %v", code, gotS)
+		}
+	}
+	pubErr := status.Error(codes.NotFound, "order missing")
+	_, gotPub := u(t.Context(), nil, &grpc.UnaryServerInfo{}, func(context.Context, any) (any, error) { return nil, pubErr })
+	if status.Code(gotPub) != codes.NotFound || status.Convert(gotPub).Message() != "order missing" {
+		t.Fatalf("public status altered: %v", gotPub)
+	}
+}
+
+func TestGRPCAuthClearsPrincipalOnPublicAndUnsetPaths(t *testing.T) {
+	spoofed := contract.ContextWithPrincipal(t.Context(), contract.Principal{Subject: "spoofed"})
+	policies := map[string]MethodPolicy{"/svc/Pub": {Policy: contract.PolicyPublic}}
+	var sawPrincipal bool
+	_, err := authInterceptor(policies, nil, nil)(spoofed, nil, &grpc.UnaryServerInfo{FullMethod: "/svc/Pub"}, func(ctx context.Context, _ any) (any, error) {
+		_, sawPrincipal = contract.PrincipalFromContext(ctx)
+		return "ok", nil
+	})
+	if err != nil || sawPrincipal {
+		t.Fatalf("unary public leaked principal: err=%v saw=%v", err, sawPrincipal)
+	}
+	sawPrincipal = false
+	err = streamAuthInterceptor(policies, nil, nil)(nil, wrappedServerStream{ctx: spoofed}, &grpc.StreamServerInfo{FullMethod: "/svc/Pub"}, func(_ any, ss grpc.ServerStream) error {
+		_, sawPrincipal = contract.PrincipalFromContext(ss.Context())
+		return nil
+	})
+	if err != nil || sawPrincipal {
+		t.Fatalf("stream public leaked principal: err=%v saw=%v", err, sawPrincipal)
+	}
+}
+
+func TestGRPCMethodPolicyValidationAndVerifierFailFast(t *testing.T) {
+	cases := []struct {
+		name string
+		opts []Option
+	}{
+		{"empty perm", []Option{WithMethodPolicy("/svc/A", MethodPolicy{Policy: contract.PolicyRequirePerm})}},
+		{"whitespace perm", []Option{WithMethodPolicy("/svc/A", MethodPolicy{Policy: contract.PolicyRequirePerm, Perm: "  "})}},
+		{"unset policy", []Option{WithMethodPolicy("/svc/A", MethodPolicy{Policy: contract.PolicyUnset})}},
+		{"out of range policy", []Option{WithMethodPolicy("/svc/A", MethodPolicy{Policy: contract.PolicyRequirePerm + 1})}},
+		{"duplicate method", []Option{
+			WithMethodPolicy("/svc/A", MethodPolicy{Policy: contract.PolicyPublic}),
+			WithMethodPolicy("/svc/A", MethodPolicy{Policy: contract.PolicyPublic}),
+		}},
+		{"require auth without verifier", []Option{WithMethodPolicy("/svc/A", MethodPolicy{Policy: contract.PolicyRequireAuth})}},
+		{"require perm without verifier", []Option{WithMethodPolicy("/svc/A", MethodPolicy{Policy: contract.PolicyRequirePerm, Perm: "x"})}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := New(tc.opts...); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestGRPCUnaryInvokerMiddlewareStripsPseudoHeaders(t *testing.T) {
+	var gotMeta map[string]string
+	it := UnaryInvokerMiddleware(func(next spi.Invoker) spi.Invoker {
+		return func(ctx context.Context, m *spi.CallMeta, in any) (any, error) {
+			gotMeta = m.Metadata
+			return next(ctx, m, in)
+		}
+	})
+	md := metadata.MD{":method": {"POST"}, ":path": {"/spoof"}, "x-ok": {"yes"}}
+	ctx := metadata.NewIncomingContext(t.Context(), md)
+	_, _ = it(ctx, nil, &grpc.UnaryServerInfo{FullMethod: "/svc/Echo"}, func(context.Context, any) (any, error) { return nil, nil })
+	if _, ok := gotMeta[":method"]; ok {
+		t.Fatalf("pseudo-header :method leaked: %+v", gotMeta)
+	}
+	if _, ok := gotMeta[":path"]; ok {
+		t.Fatalf("pseudo-header :path leaked: %+v", gotMeta)
+	}
+	if gotMeta["x-ok"] != "yes" {
+		t.Fatalf("expected normal header x-ok, got %+v", gotMeta)
+	}
+}

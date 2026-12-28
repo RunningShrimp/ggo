@@ -69,16 +69,33 @@ func (s *Source) Watch(ctx context.Context) (<-chan spi.ConfigEvent, error) {
 	changed, failed := make(chan struct{}, 1), make(chan error, 1)
 	box := &mailbox{changed: changed, failed: failed}
 	out := make(chan spi.ConfigEvent, 1)
-	context.AfterFunc(watchCtx, func() {
+	abortSetup := func(started []any, timedOut bool) {
 		box.mu.Lock()
 		box.changed, box.failed = nil, nil
 		close(out)
 		box.mu.Unlock()
-		if err := s.OnStop(context.WithoutCancel(ctx)); err != nil {
-			s.report(err)
+		cancel()
+		s.mu.Lock()
+		if !s.stopped {
+			s.cancel = nil
 		}
-	})
+		if timedOut {
+			s.pendingWatch = true
+		}
+		s.mu.Unlock()
+		if timedOut {
+			return
+		}
+		for _, p := range started {
+			if u, ok := p.(interface{ Unwatch() error }); ok {
+				if err := cleanup("Unwatch", u.Unwatch); err != nil {
+					s.report(err)
+				}
+			}
+		}
+	}
 	count := 0
+	var started []any
 	for _, p := range providers {
 		if w, ok := p.(watcher); ok {
 			count++
@@ -107,18 +124,29 @@ func (s *Source) Watch(ctx context.Context) (<-chan spi.ConfigEvent, error) {
 			}
 			stop()
 			if err != nil {
-				cancel()
-				if errors.Is(err, context.DeadlineExceeded) {
+				timedOut := errors.Is(err, context.DeadlineExceeded)
+				if timedOut {
 					s.report(err)
 				}
+				abortSetup(started, timedOut)
 				return nil, fmt.Errorf("koanf: watch provider: %w", err)
 			}
+			started = append(started, p)
 		}
 	}
 	if count == 0 {
-		cancel()
+		abortSetup(nil, false)
 		return nil, errors.New("koanf: no watchable provider")
 	}
+	context.AfterFunc(watchCtx, func() {
+		box.mu.Lock()
+		box.changed, box.failed = nil, nil
+		close(out)
+		box.mu.Unlock()
+		if err := s.OnStop(context.WithoutCancel(ctx)); err != nil {
+			s.report(err)
+		}
+	})
 	box.notify(nil, nil) // Close the load/subscribe race.
 	s.wg.Go(func() {
 		defer cancel()

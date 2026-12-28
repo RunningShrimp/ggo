@@ -377,3 +377,47 @@ func TestEndpointMetadata(t *testing.T) {
 		t.Fatalf("paths %+v", doc.Paths)
 	}
 }
+
+type RecursiveTree map[string]RecursiveTree
+type RecursiveList []RecursiveList
+
+func TestRecursiveMapSliceAndExactRequiredToken(t *testing.T) {
+	type req struct {
+		Tree RecursiveTree `json:"tree"`
+		List RecursiveList `json:"list"`
+		Must string        `json:"must,omitempty" validate:"omitempty,required"`
+	}
+	s, err := httpx.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpx.Post(s, "/rec", func(context.Context, req) (RecursiveTree, error) {
+		return nil, nil
+	}, httpx.Public())
+	if err := s.Build(); err != nil {
+		t.Fatal(err)
+	}
+	h, err := openapi.NewHandler(openapi.WithServer(s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(h.SpecJSON(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
+	reqSchema := schemas["req"].(map[string]any)
+	reqList, _ := reqSchema["required"].([]any)
+	var hasMust bool
+	for _, r := range reqList {
+		if r == "must" {
+			hasMust = true
+		}
+	}
+	if !hasMust {
+		t.Fatalf("expected must in required fields: %+v", reqList)
+	}
+	if schemas["RecursiveTree"] == nil || schemas["RecursiveList"] == nil {
+		t.Fatalf("missing recursive named schemas: %+v", schemas)
+	}
+}

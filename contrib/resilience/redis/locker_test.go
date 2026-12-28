@@ -239,8 +239,11 @@ func TestRedisLocker_WatchdogLossAndRetry(t *testing.T) {
 				time.Sleep(2600 * time.Millisecond)
 				synctest.Wait()
 				if tc == "cancel" {
-					if c.renews != 0 {
-						t.Fatal("renewed with canceled acquisition context")
+					if c.renews == 0 {
+						t.Fatal("watchdog stopped when acquisition context was canceled")
+					}
+					if err := h.Release(t.Context()); err != nil {
+						t.Fatal(err)
 					}
 					return
 				}
@@ -359,11 +362,14 @@ func TestRedisLocker_RetryReleaseAfterError(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.err = nil
-	if !errors.Is(h.Renew(t.Context()), ErrLeaseLost) {
-		t.Fatal("renewed after release started")
+	if err := h.Renew(t.Context()); err != nil {
+		t.Fatalf("expected renew to succeed after transient release error, got %v", err)
 	}
 	if err := h.Release(t.Context()); err != nil || c.value != "" {
 		t.Fatalf("retry: %v %q", err, c.value)
+	}
+	if !errors.Is(h.Renew(t.Context()), ErrLeaseLost) {
+		t.Fatal("renewed after confirmed release")
 	}
 }
 

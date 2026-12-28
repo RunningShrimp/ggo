@@ -205,9 +205,16 @@ func New(opts ...Option) (*Limiter, error) {
 	if cfg.client == nil && cfg.addr == "" {
 		return nil, errors.New("redislimit: either client or addr is required")
 	}
-	emission := int64(math.Round(1e6 / cfg.rate))
-	if emission < 1 {
-		emission = 1
+	rawEmission := math.Round(1e6 / cfg.rate)
+	if rawEmission < 1 {
+		rawEmission = 1
+	}
+	if math.IsNaN(rawEmission) || math.IsInf(rawEmission, 0) || rawEmission >= 0x1p63 {
+		return nil, errors.New("redislimit: rate too low (emission interval overflows int64)")
+	}
+	emission := int64(rawEmission)
+	if int64(cfg.burst) > math.MaxInt64/emission {
+		return nil, errors.New("redislimit: rate and burst overflow int64")
 	}
 	return &Limiter{
 		cfg:            cfg,

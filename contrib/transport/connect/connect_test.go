@@ -261,3 +261,116 @@ func TestConnectMountedTransportLifecycle(t *testing.T) {
 		return s
 	})
 }
+
+func TestConnectErrorContextAndPassthrough(t *testing.T) {
+	if ce := ToConnectError(context.Canceled, nil); ce.Code() != connect.CodeCanceled {
+		t.Fatalf("Canceled: got %v", ce)
+	}
+	if ce := ToConnectError(context.DeadlineExceeded, nil); ce.Code() != connect.CodeDeadlineExceeded {
+		t.Fatalf("DeadlineExceeded: got %v", ce)
+	}
+	pub := connect.NewError(connect.CodeNotFound, errors.New("item missing"))
+	if ce := ToConnectError(pub, nil); ce.Code() != connect.CodeNotFound || ce.Message() != "item missing" {
+		t.Fatalf("public connect error not preserved: %v", ce)
+	}
+	for _, code := range []connect.Code{connect.CodeInternal, connect.CodeUnknown, connect.CodeDataLoss} {
+		raw := connect.NewError(code, errors.New("secret sql"))
+		ce := ToConnectError(raw, nil)
+		if ce.Code() != connect.CodeInternal || ce.Message() != "internal server error" {
+			t.Fatalf("non-public %v leaked: %v", code, ce)
+		}
+	}
+}
+
+type captureSchemeAuth struct{ scheme, token string }
+
+func (a *captureSchemeAuth) Authenticate(_ context.Context, c contract.Credentials) (contract.Principal, error) {
+	a.scheme, a.token = c.Scheme, c.Token
+	return contract.Principal{Subject: "u"}, nil
+}
+
+func TestConnectAuthorizeParsesActualScheme(t *testing.T) {
+	ca := &captureSchemeAuth{}
+	a := adapter(t, WithAuthenticator(ca), WithProcedurePolicy(proc, ProcedurePolicy{Policy: contract.PolicyRequireAuth}))
+	h := http.Header{}
+	h.Set("Authorization", "Basic dXNlcjpwYXNz")
+	if _, err := a.authorize(t.Context(), proc, h, "127.0.0.1:1234", nil); err != nil {
+		t.Fatal(err)
+	}
+	if ca.scheme != "basic" || ca.token != "dXNlcjpwYXNz" {
+		t.Fatalf("got scheme=%q token=%q", ca.scheme, ca.token)
+	}
+	h.Del("Authorization")
+	if _, err := a.authorize(t.Context(), proc, h, "127.0.0.1:1234", nil); err != nil {
+		t.Fatal(err)
+	}
+	if ca.scheme != "" || ca.token != "" {
+		t.Fatalf("expected empty scheme/token without header, got %q/%q", ca.scheme, ca.token)
+	}
+}
+
+func TestConnectNonConnectUnauthenticatedReturns401(t *testing.T) {
+	a := adapter(t, WithAuthenticator(&auth{}), WithProcedurePolicy(proc, ProcedurePolicy{Policy: contract.PolicyRequireAuth}))
+	s, _ := httpx.New()
+	if err := a.Mount(s, "/demo.Echo/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("handler reached")
+	})); err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, proc, nil)
+	s.ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on non-Connect unauthenticated request, got %d", rr.Code)
+	}
+}
+
+func TestConnectMetadataStripsPseudoHeaders(t *testing.T) {
+	var gotMeta map[string]string
+	a := adapter(t, WithProcedurePolicy(proc, ProcedurePolicy{Policy: contract.PolicyPublic}), WithMiddleware(func(next spi.Invoker) spi.Invoker {
+		return func(ctx context.Context, m *spi.CallMeta, msg any) (any, error) {
+			gotMeta = m.Metadata
+			return next(ctx, m, msg)
+		}
+	}))
+	i := interceptor{a}
+	h := http.Header{}
+	h[":path"] = []string{"/spoof"}
+	h[":method"] = []string{"GET"}
+	h.Set("X-Valid", "ok")
+	_, err := i.invoke(t.Context(), proc, h, connect.Peer{}, nil, func(context.Context, *spi.CallMeta, any) (any, error) {
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := gotMeta[":path"]; ok {
+		t.Fatalf("pseudo-header :path leaked: %+v", gotMeta)
+	}
+	if _, ok := gotMeta[":method"]; ok {
+		t.Fatalf("pseudo-header :method leaked: %+v", gotMeta)
+	}
+	if gotMeta["x-valid"] != "ok" {
+		t.Fatalf("missing x-valid: %+v", gotMeta)
+	}
+}
+
+func TestConnectMountRespectsSmallMaxRecvBytes(t *testing.T) {
+	a := adapter(t, WithProcedurePolicy(proc, ProcedurePolicy{Policy: contract.PolicyPublic}), WithMaxRecvBytes(32))
+	s, _ := httpx.New()
+	if err := a.Mount(s, "/demo.Echo/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var buf [256]byte
+		_, err := r.Body.Read(buf[:])
+		var maxErr *http.MaxBytesError
+		if !errors.As(err, &maxErr) || maxErr.Limit != 37 {
+			t.Errorf("expected MaxBytesError limit 37, got %v", err)
+		}
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+	})); err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, proc, strings.NewReader(strings.Repeat("x", 100)))
+	req.Header.Set("Content-Type", "application/json")
+	s.ServeHTTP(rr, req)
+}

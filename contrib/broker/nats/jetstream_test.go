@@ -91,11 +91,15 @@ func TestCloudEventsRoundTrip(t *testing.T) {
 type probeMsg struct {
 	jetstream.Msg
 	ack, nak, term atomic.Int32
+	delivered      uint64
 }
 
 func (m *probeMsg) Ack() error  { m.ack.Add(1); return nil }
 func (m *probeMsg) Nak() error  { m.nak.Add(1); return nil }
 func (m *probeMsg) Term() error { m.term.Add(1); return nil }
+func (m *probeMsg) Metadata() (*jetstream.MsgMetadata, error) {
+	return &jetstream.MsgMetadata{NumDelivered: m.delivered}, nil
+}
 
 func TestDeliverySettlesOnce(t *testing.T) {
 	for _, action := range []string{"ack", "nak", "term"} {
@@ -206,7 +210,7 @@ func TestNATSJetStreamPoisonMessageTerminatedToDLQ(t *testing.T) {
 				t.Fatal(err)
 			}
 			b.js = js
-			raw := new(probeMsg)
+			raw := &probeMsg{delivered: 5}
 			err = b.dispatchJS(t.Context(), raw, func(ctx context.Context, m *spi.CallMeta, v any) (any, error) {
 				if tc.panic {
 					panic("poison")
@@ -284,7 +288,7 @@ func TestJetStreamAlreadySettledCannotBeSentToDLQ(t *testing.T) {
 	}
 	js := new(probeJS)
 	b.js = js
-	raw := new(probeMsg)
+	raw := &probeMsg{delivered: 5}
 	cause := errors.New("post-ack handler error")
 	err = b.dispatchJS(t.Context(), raw, func(ctx context.Context, _ *spi.CallMeta, v any) (any, error) {
 		if err := v.(spi.Delivery).Ack(ctx); err != nil {
@@ -292,8 +296,115 @@ func TestJetStreamAlreadySettledCannotBeSentToDLQ(t *testing.T) {
 		}
 		return nil, cause
 	}, false)
-	if !errors.Is(err, cause) || js.dlq != nil || raw.ack.Load() != 1 {
+	if err != nil || js.dlq != nil || raw.ack.Load() != 1 {
 		t.Fatalf("err=%v dlq=%+v ack=%d", err, js.dlq, raw.ack.Load())
+	}
+}
+
+func TestJetStreamExplicitNackAndReturnErrDoesNotCrashConsumer(t *testing.T) {
+	b, err := New(WithJetStream(WithStream("orders", "orders"), WithMaxDeliver(3)), WithDLQTopic("orders.dead"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := new(probeJS)
+	b.js = js
+	raw := &probeMsg{delivered: 1}
+	err = b.dispatchJS(t.Context(), raw, func(ctx context.Context, _ *spi.CallMeta, v any) (any, error) {
+		if nackErr := v.(spi.Delivery).Nack(ctx, true); nackErr != nil {
+			t.Fatal(nackErr)
+		}
+		return nil, errors.New("transient failure")
+	}, false)
+	if err != nil || js.dlq != nil || raw.nak.Load() != 1 || raw.term.Load() != 0 {
+		t.Fatalf("err=%v dlq=%+v nak=%d term=%d", err, js.dlq, raw.nak.Load(), raw.term.Load())
+	}
+}
+
+func TestJetStreamRetriesUntilMaxDeliverBeforeDLQ(t *testing.T) {
+	b, err := New(WithJetStream(WithStream("orders", "orders"), WithMaxDeliver(3)), WithDLQTopic("orders.dead"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := new(probeJS)
+	b.js = js
+	for _, delivered := range []uint64{1, 2} {
+		raw := &probeMsg{delivered: delivered}
+		err = b.dispatchJS(t.Context(), raw, func(context.Context, *spi.CallMeta, any) (any, error) {
+			return nil, errors.New("transient")
+		}, false)
+		if err != nil || js.dlq != nil || raw.nak.Load() != 1 || raw.term.Load() != 0 {
+			t.Fatalf("delivered=%d: err=%v dlq=%+v nak=%d term=%d", delivered, err, js.dlq, raw.nak.Load(), raw.term.Load())
+		}
+	}
+	final := &probeMsg{delivered: 3}
+	err = b.dispatchJS(t.Context(), final, func(context.Context, *spi.CallMeta, any) (any, error) {
+		return nil, errors.New("permanent")
+	}, false)
+	if err != nil || js.dlq == nil || final.term.Load() != 1 || final.nak.Load() != 0 {
+		t.Fatalf("final: err=%v dlq=%+v term=%d nak=%d", err, js.dlq, final.term.Load(), final.nak.Load())
+	}
+	// Explicit non-requeue Nack routes to DLQ + Term even before maxDeliver.
+	js.dlq = nil
+	rejected := &probeMsg{delivered: 1}
+	err = b.dispatchJS(t.Context(), rejected, func(ctx context.Context, _ *spi.CallMeta, v any) (any, error) {
+		return nil, v.(spi.Delivery).Nack(ctx, false)
+	}, false)
+	if err != nil || js.dlq == nil || rejected.term.Load() != 1 || rejected.nak.Load() != 0 {
+		t.Fatalf("explicit reject: err=%v dlq=%+v term=%d nak=%d", err, js.dlq, rejected.term.Load(), rejected.nak.Load())
+	}
+}
+
+type failDeleteInbox struct{ err error }
+
+func (f failDeleteInbox) MarkSeen(context.Context, string) (bool, error) { return false, nil }
+func (f failDeleteInbox) Delete(context.Context, string) error           { return f.err }
+
+func TestJetStreamInboxDeleteErrorStillNaks(t *testing.T) {
+	delErr := errors.New("inbox delete failed")
+	b, err := New(WithJetStream(WithStream("orders", "orders")), WithInbox(failDeleteInbox{err: delErr}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := &probeMsg{delivered: 1}
+	err = b.dispatchJS(t.Context(), raw, func(context.Context, *spi.CallMeta, any) (any, error) {
+		return nil, errors.New("retry")
+	}, true)
+	if !errors.Is(err, delErr) || raw.nak.Load() != 1 {
+		t.Fatalf("err=%v nak=%d", err, raw.nak.Load())
+	}
+}
+
+type handlerCaptureConsumer struct {
+	jetstream.Consumer
+	onMsg chan jetstream.MessageHandler
+}
+
+func (c handlerCaptureConsumer) Consume(h jetstream.MessageHandler, _ ...jetstream.PullConsumeOpt) (jetstream.ConsumeContext, error) {
+	c.onMsg <- h
+	return workerProbe{make(chan struct{})}, nil
+}
+
+func TestJetStreamCanceledConsumeNaksDroppedMessage(t *testing.T) {
+	onMsg := make(chan jetstream.MessageHandler, 1)
+	b, err := New(withConn(newFakeConn()), WithJetStream(WithStream("orders", "orders")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.js = &probeJS{consumer: handlerCaptureConsumer{onMsg: onMsg}}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- b.SubscribeDelivery(ctx, "orders", func(context.Context, spi.Delivery) error { return nil })
+	}()
+	h := <-onMsg
+	cancel()
+	raw := &probeMsg{delivered: 1}
+	h(raw)
+	if raw.nak.Load() != 1 {
+		t.Fatalf("expected dropped message to be nacked, got nak=%d", raw.nak.Load())
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 

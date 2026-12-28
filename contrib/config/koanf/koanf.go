@@ -72,15 +72,16 @@ func (p ProviderPair) valid() bool {
 }
 
 type Source struct {
-	cfg     config
-	reads   sync.Mutex
-	mu      sync.Mutex
-	stopped bool
-	done    chan struct{}
-	stopErr error
-	last    string
-	cancel  func()
-	wg      sync.WaitGroup
+	cfg          config
+	reads        sync.Mutex
+	mu           sync.Mutex
+	stopped      bool
+	done         chan struct{}
+	stopErr      error
+	last         string
+	cancel       func()
+	pendingWatch bool
+	wg           sync.WaitGroup
 }
 
 func New(opts ...Option) (*Source, error) {
@@ -233,8 +234,8 @@ func (s *Source) shutdown() {
 		return
 	}
 	s.stopped = true
-	watching := s.cancel != nil
-	if watching {
+	watching := s.cancel != nil || s.pendingWatch
+	if s.cancel != nil {
 		s.cancel()
 	}
 	providers := s.providers()
@@ -266,8 +267,11 @@ func (s *Source) shutdown() {
 }
 func (s *Source) OnStop(ctx context.Context) error {
 	s.shutdown()
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Second)
+		defer cancel()
+	}
 	select {
 	case <-s.done:
 		return s.stopErr

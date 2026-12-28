@@ -450,3 +450,128 @@ func TestWatchCancellationPanicStillClosesClient(t *testing.T) {
 		t.Fatal("client leaked")
 	}
 }
+
+func TestWatcherRemovedOnStopAndStaleInitialDoesNotOverwritePush(t *testing.T) {
+	fc := &fakeNamingClient{
+		regOK:   true,
+		deregOK: true,
+		instances: []model.Instance{
+			{Ip: "10.0.0.1", Port: 8080, Weight: 1, Healthy: true, Enable: true},
+		},
+	}
+	reg, err := New(WithClient(fc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := reg.Watch(t.Context(), "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.mu.Lock()
+	nBefore := len(reg.watchers)
+	reg.mu.Unlock()
+	if nBefore != 1 {
+		t.Fatalf("expected 1 watcher tracked, got %d", nBefore)
+	}
+	if err := w.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	reg.mu.Lock()
+	nAfter := len(reg.watchers)
+	reg.mu.Unlock()
+	if nAfter != 0 {
+		t.Fatalf("expected watcher removed on Stop, got %d", nAfter)
+	}
+
+	// Simulate SubscribeCallback firing before initial SelectInstances completes.
+	sc := &pushDuringSubscribeClient{
+		pushed: model.Instance{Ip: "10.0.0.2", Port: 8080, Weight: 1, Healthy: true, Enable: true},
+		stale:  model.Instance{Ip: "10.0.0.1", Port: 8080, Weight: 1, Healthy: true, Enable: true},
+	}
+	reg2, err := New(WithClient(sc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2, err := reg2.Watch(t.Context(), "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w2.Stop() }()
+	snap, err := w2.Next()
+	if err != nil || len(snap) != 1 || snap[0].Endpoints[0] != "http://10.0.0.2:8080" {
+		t.Fatalf("stale initial overwrote pushed snapshot: %+v err=%v", snap, err)
+	}
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := reg.Watch(canceled, "svc"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled Watch error, got %v", err)
+	}
+	if timeoutMs(500*time.Microsecond) != 1 {
+		t.Fatalf("expected sub-millisecond timeout clamped to 1ms, got %d", timeoutMs(500*time.Microsecond))
+	}
+}
+
+type pushDuringSubscribeClient struct {
+	fakeNamingClient
+	pushed model.Instance
+	stale  model.Instance
+}
+
+func (c *pushDuringSubscribeClient) Subscribe(param *vo.SubscribeParam) error {
+	param.SubscribeCallback([]model.Instance{c.pushed}, nil)
+	return nil
+}
+
+func (c *pushDuringSubscribeClient) SelectInstances(vo.SelectInstancesParam) ([]model.Instance, error) {
+	return []model.Instance{c.stale}, nil
+}
+
+type blockingRPCClient struct {
+	fakeNamingClient
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *blockingRPCClient) SelectInstances(vo.SelectInstancesParam) ([]model.Instance, error) {
+	close(c.entered)
+	<-c.release
+	return nil, nil
+}
+
+func TestRegistryOnStopWaitsForActiveRPCBeforeClose(t *testing.T) {
+	fc := &blockingRPCClient{entered: make(chan struct{}), release: make(chan struct{})}
+	reg, err := New(WithClient(fc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := reg.Instances(t.Context(), "svc")
+		done <- err
+	}()
+	<-fc.entered
+	stopCtx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := reg.OnStop(stopCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected OnStop timeout while RPC active, got %v", err)
+	}
+	fc.mu.Lock()
+	closed := fc.closed
+	fc.mu.Unlock()
+	if closed {
+		t.Fatal("CloseClient called while active RPC still running")
+	}
+	close(fc.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.OnStop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	if !fc.closed {
+		t.Fatal("client not closed after RPC finished")
+	}
+}

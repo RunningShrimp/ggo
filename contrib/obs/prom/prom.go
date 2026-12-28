@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RunningShrimp/ggo/core/httpx"
 	"github.com/RunningShrimp/ggo/core/spi"
@@ -173,7 +174,7 @@ func (m *Metrics) ObserveRequest(ctx context.Context, method, route string, stat
 	m.requests.WithLabelValues(nm, nr, ns).Inc() // ggo:allow GGO007: nm/nr/ns are strictly bounded by allowlist/RoutePattern/100-599
 	obs := m.duration.WithLabelValues(nm, nr)    // ggo:allow GGO007: nm/nr are strictly bounded by allowlist/RoutePattern
 	if m.traceExtractor != nil && ctx != nil {
-		if tid, _ := m.traceExtractor(ctx); tid != "" && len(tid) <= maxTraceIDLen {
+		if tid, _ := m.traceExtractor(ctx); tid != "" && len(tid) <= maxTraceIDLen && utf8.ValidString(tid) {
 			if eo, ok := obs.(prometheus.ExemplarObserver); ok {
 				eo.ObserveWithExemplar(seconds, prometheus.Labels{"trace_id": tid})
 				return nil

@@ -72,7 +72,10 @@ func NewEnterpriseHostSuite(opts ...Option) (suite host.Suite, err error) {
 		return nil, err
 	}
 	ctx := context.Background()
-	trace, err := otelobs.NewProvider(ctx, append(c.tracing, otelobs.WithServiceName(c.name))...)
+	traceOpts := make([]otelobs.Option, 0, len(c.tracing)+1)
+	traceOpts = append(traceOpts, otelobs.WithServiceName(c.name))
+	traceOpts = append(traceOpts, c.tracing...)
+	trace, err := otelobs.NewProvider(ctx, traceOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -96,12 +99,15 @@ func NewEnterpriseHostSuite(opts ...Option) (suite host.Suite, err error) {
 	if err != nil {
 		return nil, err
 	}
-	c.http = append(c.http, httpx.WithMiddleware(trace.Middleware()), httpx.WithPostAuthMiddleware(metrics.Middleware()))
+	httpOpts := make([]httpx.Option, 0, len(c.http)+2)
+	httpOpts = append(httpOpts, httpx.WithMiddleware(trace.Middleware()))
+	httpOpts = append(httpOpts, c.http...)
+	httpOpts = append(httpOpts, httpx.WithPostAuthMiddleware(metrics.Middleware()))
 	suite, err = base.EnterpriseSuite(
 		base.WithServiceName(c.name), base.WithLogger(log),
 		base.WithComponents(trace, verifier), base.WithAuthenticator(verifier),
 		base.WithLimiter(limiter), base.WithTraceExtractor(extract),
-		base.WithAdminTransport(admin), base.WithHTTP(c.register, c.http...),
+		base.WithAdminTransport(admin), base.WithHTTP(c.register, httpOpts...),
 	)
 	if err != nil {
 		return nil, err

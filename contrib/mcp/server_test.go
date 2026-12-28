@@ -27,7 +27,7 @@ import (
 type tokenAuth struct{}
 
 func (tokenAuth) Authenticate(ctx context.Context, c contract.Credentials) (contract.Principal, error) {
-	if _, ok := contract.PrincipalFromContext(ctx); ok || c.Scheme != "Bearer" || (c.Token != "owner" && c.Token != "reader") {
+	if _, ok := contract.PrincipalFromContext(ctx); ok || !strings.EqualFold(c.Scheme, "bearer") || (c.Token != "owner" && c.Token != "reader") {
 		return contract.Principal{}, errors.New("private verifier details")
 	}
 	p := contract.Principal{Subject: "validated", Tenant: "acme"}
@@ -478,5 +478,43 @@ func TestSchemaSnapshotAndNamedAuth(t *testing.T) {
 	runtime.AgentCardHandler().ServeHTTP(w, httptest.NewRequest("POST", "/.well-known/agent.json", nil))
 	if w.Code != 405 || w.Header().Get("Allow") != "GET" {
 		t.Fatal("card should be read-only")
+	}
+}
+
+func TestQueryPointerSchemaAndExtractTimeout(t *testing.T) {
+	type req struct {
+		Opt *string `query:"opt"`
+	}
+	s, err := httpx.New(httpx.WithAuthVerifier(contract.AuthenticatorToHTTP(tokenAuth{}, "Bearer")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpx.Get(s, "/opt", func(context.Context, req) (string, error) { return "ok", nil }, httpx.RequireAuth(), httpx.WithExposeMCPTool("opt", "optional query"))
+	runtime, err := rt.NewServer(rt.WithServer(s), rt.WithCallTimeout(30*time.Millisecond), rt.WithAuthExtractor(func(ctx context.Context, _ *http.Request) (contract.Credentials, error) {
+		<-ctx.Done()
+		return contract.Credentials{}, ctx.Err()
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Mount("/mcp", runtime.Handler(), httpx.Public())
+	server := httptest.NewServer(s)
+	t.Cleanup(server.Close)
+	c := session(t, server, "", "")
+	tools, err := c.ListTools(t.Context(), nil)
+	if err != nil || len(tools.Tools) != 1 {
+		t.Fatal(tools, err)
+	}
+	rawSchema, _ := json.Marshal(tools.Tools[0].InputSchema)
+	if strings.Contains(string(rawSchema), `"null"`) {
+		t.Fatalf("query pointer schema must omit null: %s", rawSchema)
+	}
+	out, err := c.CallTool(t.Context(), &mcp.CallToolParams{Name: "opt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawOut, _ := json.Marshal(out)
+	if !out.IsError || !strings.Contains(string(rawOut), `"status":504`) {
+		t.Fatalf("expected 504 when extractor times out, got %s", rawOut)
 	}
 }

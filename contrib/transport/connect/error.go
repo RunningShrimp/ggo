@@ -34,7 +34,23 @@ func ToConnectError(err error, mapper contract.ErrorMapper) *connect.Error {
 	if err == nil {
 		return nil
 	}
-	e, _ := contract.ResolveError(err, mapper)
+	if ce, hasCE := errors.AsType[*contract.Error](err); !hasCE || ce == nil {
+		if connErr, ok := errors.AsType[*connect.Error](err); ok && connErr != nil {
+			switch connErr.Code() {
+			case connect.CodeInternal, connect.CodeUnknown, connect.CodeDataLoss:
+				return connect.NewError(connect.CodeInternal, errors.New("internal server error"))
+			default:
+				return connErr
+			}
+		}
+	}
+	e, st := contract.ResolveError(err, mapper)
+	if st == 499 && e.Code() == "REQUEST_CANCELED" {
+		return connect.NewError(connect.CodeCanceled, errors.New("request canceled"))
+	}
+	if st == 504 && e.Code() == "GATEWAY_TIMEOUT" {
+		return connect.NewError(connect.CodeDeadlineExceeded, errors.New("deadline exceeded"))
+	}
 	if !e.Kind().Public() {
 		return connect.NewError(connect.CodeInternal, errors.New("internal server error"))
 	}

@@ -681,6 +681,9 @@ func (b *Broker) ensureConn(ctx context.Context) (connIface, error) {
 func (b *Broker) invoke(ctx context.Context, msg spi.Message, fn spi.Invoker, req any) error {
 	fields := make(map[string]string, len(msg.Headers))
 	for k, v := range msg.Headers {
+		if strings.HasPrefix(k, ":") {
+			continue
+		}
 		fields[strings.ToLower(k)] = v
 	}
 	m := &spi.CallMeta{Transport: "mq", Operation: msg.Topic, Metadata: fields, IdempotencyKey: msg.IdempotencyKey, TraceParent: fields["traceparent"]}

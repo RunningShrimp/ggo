@@ -139,3 +139,22 @@ func TestWithGoCollectorsAndRegistry(t *testing.T) {
 		t.Fatalf("missing custom counter:\n%s", rec.Body.String())
 	}
 }
+
+func TestObserveRequestSkipsInvalidUTF8TraceID(t *testing.T) {
+	m, err := promobs.NewMetrics(promobs.WithTraceExtractor(func(context.Context) (string, string) {
+		return "\xff\xfe", ""
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ObserveRequest(t.Context(), http.MethodGet, "/ok", 200, 0.01); err != nil {
+		t.Fatalf("ObserveRequest failed: %v", err)
+	}
+	scrape := httptest.NewRecorder()
+	sreq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	sreq.Header.Set("Accept", "application/openmetrics-text; version=1.0.0; charset=utf-8")
+	m.Handler().ServeHTTP(scrape, sreq)
+	if strings.Contains(scrape.Body.String(), "trace_id=") {
+		t.Fatalf("invalid UTF-8 trace_id emitted as exemplar:\n%s", scrape.Body.String())
+	}
+}

@@ -37,6 +37,9 @@ func (c *config) handler(name string, plan inputPlan, invoke spi.Invoker) mcp.To
 		}
 		headers, err := c.headers(ctx, r)
 		if err != nil {
+			if ctx.Err() != nil {
+				return failure(504), nil
+			}
 			return failure(401), nil
 		}
 		body, err := plan.bind(raw, headers)

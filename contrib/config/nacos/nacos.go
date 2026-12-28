@@ -269,11 +269,28 @@ func (s *Source) OnStop(ctx context.Context) error {
 	}
 }
 
+func (s *Source) beginOp() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return false
+	}
+	s.workers.Add(1)
+	return true
+}
+
 func (s *Source) Load(ctx context.Context) (spi.ConfigEvent, error) {
+	if err := ctx.Err(); err != nil {
+		return spi.ConfigEvent{}, err
+	}
 	cl, err := s.ensureClient(ctx)
 	if err != nil {
 		return spi.ConfigEvent{}, err
 	}
+	if !s.beginOp() {
+		return spi.ConfigEvent{}, errors.New("nacosconfig: source stopped")
+	}
+	defer s.workers.Done()
 	raw, err := cl.GetConfig(s.baseParam())
 	if err != nil {
 		return spi.ConfigEvent{}, fmt.Errorf("nacosconfig: get config %s/%s: %w", s.cfg.group, s.cfg.dataID, err)
@@ -301,6 +318,9 @@ func (s *Source) Load(ctx context.Context) (spi.ConfigEvent, error) {
 // Watch subscribes to Nacos changes first and then re-reads the current config
 // to close the listen/read race gap.
 func (s *Source) Watch(ctx context.Context) (<-chan spi.ConfigEvent, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cl, err := s.ensureClient(ctx)
 	if err != nil {
 		return nil, err
@@ -465,7 +485,17 @@ func (s *Source) reportError(err error) {
 	}
 }
 
+func timeoutMs(d time.Duration) uint64 {
+	if ms := d.Milliseconds(); ms >= 1 {
+		return uint64(ms)
+	}
+	return 1
+}
+
 func (s *Source) ensureClient(ctx context.Context) (configClient, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	if s.stopped {
 		s.mu.Unlock()
@@ -486,7 +516,7 @@ func (s *Source) ensureClient(ctx context.Context) (configClient, error) {
 		factory = func() (configClient, error) {
 			cc := constant.ClientConfig{
 				NamespaceId:         s.cfg.namespace,
-				TimeoutMs:           uint64(s.cfg.initTimeout.Milliseconds()),
+				TimeoutMs:           timeoutMs(s.cfg.initTimeout),
 				NotLoadCacheAtStart: true,
 			}
 			if s.cfg.clientConfig != nil {

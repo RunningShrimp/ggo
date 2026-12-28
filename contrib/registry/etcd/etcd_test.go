@@ -75,6 +75,10 @@ func (m *memoryEtcd) Revoke(_ context.Context, id clientv3.LeaseID) (*clientv3.L
 	defer m.mu.Unlock()
 	if id == m.id {
 		m.value = ""
+		m.rev++
+		if m.watch != nil {
+			m.watch <- clientv3.WatchResponse{Header: &pb.ResponseHeader{Revision: m.rev}}
+		}
 	}
 	return &clientv3.LeaseRevokeResponse{}, nil
 }
@@ -216,5 +220,26 @@ func TestEtcdOptionsAndKeys(t *testing.T) {
 	}
 	if err := r.Register(t.Context(), spi.ServiceInstance{Name: "svc", ID: "a/b", Endpoints: []string{"http://a:80"}}); err == nil {
 		t.Fatal("invalid id accepted")
+	}
+}
+
+func TestEtcdRegisterKeepAliveOutlivesCallerContext(t *testing.T) {
+	r, m := testRegistry(t)
+	regCtx, cancel := context.WithCancel(t.Context())
+	inst := spi.ServiceInstance{Name: "orders", ID: "one", Endpoints: []string{"http://a:80"}}
+	if err := r.Register(regCtx, inst); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	time.Sleep(30 * time.Millisecond)
+	rows, err := r.Instances(t.Context(), "orders")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("keepalive stopped when Register ctx canceled: rows=%+v err=%v", rows, err)
+	}
+	m.mu.Lock()
+	val := m.value
+	m.mu.Unlock()
+	if val == "" {
+		t.Fatal("lease revoked after Register ctx canceled")
 	}
 }

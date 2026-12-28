@@ -271,3 +271,78 @@ func TestKafkaDLQBeforeOffsetCommit(t *testing.T) {
 		t.Fatalf("missing DLQ message: %+v", got)
 	}
 }
+
+func TestKafkaSubscribeRetriesTransientError(t *testing.T) {
+	c := cluster(t, 1, "retry-orders")
+	b := newBroker(t, WithBrokers(c.ListenAddrs()...), WithConsumerGroup("retry-grp"))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := b.Publish(ctx, spi.Message{Topic: "retry-orders", ID: "m1"}); err != nil {
+		t.Fatal(err)
+	}
+	var attempts atomic.Int32
+	sub, stop := context.WithCancel(ctx)
+	defer stop()
+	err := b.Subscribe(sub, "retry-orders", func(_ context.Context, _ spi.Message) error {
+		if attempts.Add(1) < 3 {
+			return errors.New("transient error")
+		}
+		stop()
+		return nil
+	})
+	if err != nil || attempts.Load() != 3 {
+		t.Fatalf("attempts=%d err=%v", attempts.Load(), err)
+	}
+}
+
+func TestKafkaOnStopDoesNotCloseProducerWhileHandlerActive(t *testing.T) {
+	c := cluster(t, 1, "stop-orders")
+	b := newBroker(t, WithBrokers(c.ListenAddrs()...), WithConsumerGroup("stop-grp"))
+	if err := b.Publish(t.Context(), spi.Message{Topic: "stop-orders", ID: "m1"}); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	subDone := make(chan error, 1)
+	go func() {
+		subDone <- b.Subscribe(t.Context(), "stop-orders", func(_ context.Context, _ spi.Message) error {
+			close(started)
+			<-release
+			return nil
+		})
+	}()
+	<-started
+	shortCtx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := b.OnStop(shortCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline exceeded while handler active, got %v", err)
+	}
+	if b.Client().Context().Err() != nil {
+		t.Fatal("producer closed while active handler still running")
+	}
+	close(release)
+	if err := <-subDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := b.OnStop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if b.Client().Context().Err() == nil {
+		t.Fatal("producer not closed after handler finished")
+	}
+}
+
+func TestKafkaCheckFetchErrorsAllowsTransient(t *testing.T) {
+	b, err := New(WithBrokers("localhost:9092"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	transient := kgo.Fetches{{Topics: []kgo.FetchTopic{{Topic: "orders", Partitions: []kgo.FetchPartition{{Partition: 0, Err: errors.New("leader not available")}}}}}}
+	if err := b.checkFetchErrors(t.Context(), transient); err != nil {
+		t.Fatalf("transient fetch error aborted consumer: %v", err)
+	}
+	fatal := kgo.Fetches{{Topics: []kgo.FetchTopic{{Topic: "orders", Partitions: []kgo.FetchPartition{{Partition: 0, Err: kgo.ErrClientClosed}}}}}}
+	if err := b.checkFetchErrors(t.Context(), fatal); !errors.Is(err, kgo.ErrClientClosed) {
+		t.Fatalf("expected fatal ErrClientClosed, got %v", err)
+	}
+}

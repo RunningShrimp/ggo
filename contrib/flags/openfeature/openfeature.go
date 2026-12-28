@@ -106,7 +106,9 @@ func (e *Evaluator) OnStart(ctx context.Context) error {
 	detach := context.AfterFunc(e.life, cancel)
 	defer detach()
 	if err := api.SetProviderAndWait(initCtx, e.provider, domain); err != nil {
-		return errors.Join(err, api.Shutdown(ctx))
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer shutdownCancel()
+		return errors.Join(err, api.Shutdown(shutdownCtx))
 	}
 	e.api = api
 	e.mu.Lock()
@@ -137,7 +139,9 @@ func (e *Evaluator) OnStop(ctx context.Context) error {
 			api := e.api
 			e.start.Unlock()
 			if api != nil {
-				e.stopErr = api.Shutdown(ctx)
+				shutdownCtx, shutdownCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer shutdownCancel()
+				e.stopErr = api.Shutdown(shutdownCtx)
 			}
 		})
 	}

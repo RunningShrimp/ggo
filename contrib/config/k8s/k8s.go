@@ -128,6 +128,13 @@ func (c config) snapshot() ([]byte, error) {
 	if !filepath.IsLocal(name) || name == "." || filepath.Base(name) != name {
 		return nil, errors.New("k8sconfig: generation must be a direct subdirectory")
 	}
+	dirInfo, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !dirInfo.IsDir() {
+		return nil, errors.New("k8sconfig: generation must be a real directory")
+	}
 	mount, err := filepath.EvalSymlinks(c.dir)
 	if err != nil {
 		return nil, err
@@ -208,6 +215,11 @@ func (s *Source) Watch(ctx context.Context) (<-chan spi.ConfigEvent, error) {
 	if err := w.Add(s.cfg.dir); err != nil {
 		return nil, errors.Join(err, w.Close())
 	}
+	if relDir := filepath.Dir(s.cfg.file); relDir != "." {
+		if err := w.Add(filepath.Join(s.cfg.dir, relDir)); err != nil {
+			return nil, errors.Join(err, w.Close())
+		}
+	}
 	out := make(chan spi.ConfigEvent, 1)
 	watchCtx, cancel := context.WithCancel(ctx)
 	s.cancel = cancel
@@ -221,6 +233,11 @@ func (s *Source) watch(ctx context.Context, w *fsnotify.Watcher, out chan spi.Co
 	defer close(out)
 	defer w.Close()
 	defer s.cancel()
+	defer func() {
+		if rec := recover(); rec != nil {
+			slog.Error("k8sconfig: watch panic", "panic", rec)
+		}
+	}()
 	data := filepath.Join(s.cfg.dir, "..data")
 	file := filepath.Join(s.cfg.dir, s.cfg.file)
 	link, _ := os.Lstat(data)

@@ -3,6 +3,7 @@ package redislimit
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -197,5 +198,14 @@ func TestLimiterNativeClient(t *testing.T) {
 	}
 	if l.Client() != nil {
 		t.Fatal("closed client exposed")
+	}
+}
+
+func TestNewRejectsEmissionAndBurstOverflow(t *testing.T) {
+	if _, err := New(WithRate(1e-20), WithBurst(1), withClient(&fakeRedis{})); err == nil {
+		t.Fatal("expected error for extreme low rate overflowing int64")
+	}
+	if _, err := New(WithRate(1), WithBurst(math.MaxInt), withClient(&fakeRedis{})); err == nil {
+		t.Fatal("expected error for huge burst overflowing int64")
 	}
 }

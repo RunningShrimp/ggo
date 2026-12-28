@@ -8,7 +8,9 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health"
 	pb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/resolver"
 	"net"
+	"net/url"
 	"testing"
 	"time"
 )
@@ -82,4 +84,15 @@ func TestGRPCResolverAdapterIntegration(t *testing.T) {
 	check(pb.HealthCheckResponse_SERVING)
 	disc.updates <- serve(pb.HealthCheckResponse_NOT_SERVING)
 	check(pb.HealthCheckResponse_NOT_SERVING)
+}
+
+func TestGRPCResolverBuilderNilReturnsError(t *testing.T) {
+	b := NewResolverBuilder(nil)
+	if _, err := b.Build(resolverTarget("orders"), nil, resolver.BuildOptions{}); err == nil {
+		t.Fatal("expected error when GRPCResolverBuilder is nil")
+	}
+}
+
+func resolverTarget(endpoint string) resolver.Target {
+	return resolver.Target{URL: url.URL{Scheme: "ggo", Path: "/" + endpoint}}
 }
