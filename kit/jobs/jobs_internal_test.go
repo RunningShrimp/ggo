@@ -34,3 +34,29 @@ func TestLoopRecoversEscapedPanic(t *testing.T) {
 		t.Fatal("p.done was not closed after loop panic")
 	}
 }
+
+func TestRetryBackoffWakesOnDrainCtxCancel(t *testing.T) {
+	p, err := NewPool(WithConcurrency(1), WithQueueSize(2), WithRetryBaseDelay(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Register("flaky", func(context.Context, Job) error { return context.DeadlineExceeded }); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.run(context.Background(), Job{Type: "flaky", MaxRetries: 2})
+	}()
+	time.Sleep(25 * time.Millisecond)
+	start := time.Now()
+	p.drainCancel()
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("retry backoff ignored drainCtx cancellation")
+	}
+	if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
+		t.Fatalf("retry backoff waited %v after drainCtx cancel", elapsed)
+	}
+}

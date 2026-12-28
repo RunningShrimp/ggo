@@ -54,7 +54,15 @@ func TestAuthAndResilienceErrorCodecJSON(t *testing.T) {
 				t.Fatalf("invalid JSON: %q (%v)", w.Body.String(), err)
 			}
 			e := response.Error
-			if w.Code != tc.kind.HTTPStatus() || !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") || w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("Retry-After") != tc.retry || e["code"] != tc.kind.DefaultCode() || e["message"] == "" || e["request_id"] != "rid" || e["trace_id"] != "tid" || strings.Contains(w.Body.String(), "private") {
+			if w.Code != tc.kind.HTTPStatus() ||
+				!strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") ||
+				w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+				w.Header().Get("Retry-After") != tc.retry ||
+				e["code"] != tc.kind.DefaultCode() ||
+				e["message"] == "" ||
+				e["request_id"] != "rid" ||
+				e["trace_id"] != "tid" ||
+				strings.Contains(w.Body.String(), "private") {
 				t.Fatalf("error response %d %v %v", w.Code, w.Header(), e)
 			}
 		})

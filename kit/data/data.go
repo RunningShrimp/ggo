@@ -15,14 +15,20 @@ import (
 	"github.com/RunningShrimp/ggo/kit/data/sqltx"
 )
 
+// TxManagerOption configures a sqlTxManager returned by NewTxManager.
 type TxManagerOption func(*sqlTxManager) error
 
+// WithDB sets the *sql.DB connection pool managed by the TxManager.
 func WithDB(db *sql.DB) TxManagerOption {
 	return contract.CheckedOption(db != nil, "data: nil db", func(m *sqlTxManager) { m.db = db })
 }
+
+// WithCommitTimeout sets the detached timeout used for rollback operations.
 func WithCommitTimeout(d time.Duration) TxManagerOption {
 	return contract.CheckedOption(d > 0, "data: timeout <= 0", func(m *sqlTxManager) { m.timeout = d })
 }
+
+// NewTxManager constructs a spi.TxManager backed by database/sql.
 func NewTxManager(opts ...TxManagerOption) (spi.TxManager, error) {
 	m := &sqlTxManager{timeout: 5 * time.Second}
 	if err := contract.ApplyOptions(m, opts, "data: nil option"); err != nil {
@@ -33,6 +39,8 @@ func NewTxManager(opts ...TxManagerOption) (spi.TxManager, error) {
 	}
 	return m, nil
 }
+
+type txOptsKey struct{}
 
 type sqlTxManager struct {
 	db      *sql.DB
@@ -46,6 +54,9 @@ func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(context.Context) er
 	if ctx == nil {
 		return errors.New("data: nil context")
 	}
+	if fn == nil {
+		return errors.New("data: nil tx func")
+	}
 	var o spi.TxOptions
 	if err := contract.ApplyOptions(&o, opts, "data: nil TxOption"); err != nil {
 		return err
@@ -55,34 +66,70 @@ func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(context.Context) er
 			return errors.New("data: cross-pool nested tx")
 		}
 		if !o.Savepoint {
+			if err := checkNestedTxOptions(ctx, o); err != nil {
+				return err
+			}
 			return fn(ctx)
 		}
 		sp := fmt.Sprintf("ggo_sp_%d", m.spSeq.Add(1))
 		if _, err := cur.ExecContext(ctx, "SAVEPOINT "+sp); err != nil {
 			return fmt.Errorf("data: savepoint: %w", err)
 		}
-		return m.guard(ctx, func(c context.Context) error {
-			if _, e := cur.ExecContext(c, "ROLLBACK TO SAVEPOINT "+sp); e != nil {
+		return m.guard(
+			ctx,
+			func(c context.Context) error {
+				if _, e := cur.ExecContext(c, "ROLLBACK TO SAVEPOINT "+sp); e != nil {
+					return e
+				}
+				_, e := cur.ExecContext(c, "RELEASE SAVEPOINT "+sp)
 				return e
-			}
-			_, e := cur.ExecContext(c, "RELEASE SAVEPOINT "+sp)
-			return e
-		},
-			func() error { _, e := cur.ExecContext(ctx, "RELEASE SAVEPOINT "+sp); return e },
-			func() error { return fn(ctx) })
+			},
+			func() error {
+				_, e := cur.ExecContext(ctx, "RELEASE SAVEPOINT "+sp)
+				return e
+			},
+			func() error { return fn(ctx) },
+		)
 	}
 	tx, err := m.db.BeginTx(ctx, &sql.TxOptions{Isolation: o.Isolation, ReadOnly: o.ReadOnly})
 	if err != nil {
 		return fmt.Errorf("data: begin: %w", err)
 	}
-	return m.guard(ctx, func(context.Context) error { return tx.Rollback() },
+	txCtx := context.WithValue(sqltx.WithTx(ctx, m.db, tx), txOptsKey{}, o)
+	return m.guard(
+		ctx,
+		func(context.Context) error { return tx.Rollback() },
 		func() error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			return tx.Commit()
 		},
-		func() error { return fn(sqltx.WithTx(ctx, m.db, tx)) })
+		func() error { return fn(txCtx) },
+	)
+}
+
+func checkNestedTxOptions(ctx context.Context, inner spi.TxOptions) error {
+	outer, hasOuter := ctx.Value(txOptsKey{}).(spi.TxOptions)
+	if !hasOuter {
+		if inner.Isolation != sql.LevelDefault {
+			return fmt.Errorf("data: nested tx isolation %s requires savepoint", inner.Isolation)
+		}
+		if inner.ReadOnly {
+			return errors.New("data: nested read-only tx requires savepoint")
+		}
+		return nil
+	}
+	if inner.Isolation != sql.LevelDefault && inner.Isolation != outer.Isolation {
+		return fmt.Errorf(
+			"data: nested tx isolation %s incompatible with outer %s",
+			inner.Isolation, outer.Isolation,
+		)
+	}
+	if inner.ReadOnly && !outer.ReadOnly {
+		return errors.New("data: nested read-only tx incompatible with read-write outer tx")
+	}
+	return nil
 }
 
 func (m *sqlTxManager) guard(ctx context.Context, rb func(context.Context) error, commit, fn func() error) error {
@@ -114,38 +161,56 @@ func (m *sqlTxManager) rollbackTx(ctx context.Context, op func(context.Context) 
 	return op(rbCtx)
 }
 
+// DBOption configures a host-managed DB pool.
 type DBOption func(*dbCfg) error
+
 type dbCfg struct {
 	name, driver, dsn              string
 	maxOpen, maxIdle               int
 	maxLifetime, maxIdleTime, ping time.Duration
 }
 
+// WithDBName sets the component name reported to host.Host.
 func WithDBName(v string) DBOption {
 	return contract.CheckedOption(v != "", "data: empty name", func(c *dbCfg) { c.name = v })
 }
+
+// WithDriver sets the database/sql driver name.
 func WithDriver(v string) DBOption {
 	return contract.CheckedOption(v != "", "data: empty driver", func(c *dbCfg) { c.driver = v })
 }
+
+// WithDSN sets the database/sql data source name.
 func WithDSN(v string) DBOption {
 	return contract.CheckedOption(v != "", "data: empty dsn", func(c *dbCfg) { c.dsn = v })
 }
+
+// WithMaxOpenConns sets the maximum number of open connections (> 0).
 func WithMaxOpenConns(n int) DBOption {
 	return contract.CheckedOption(n > 0, "data: maxOpen <= 0", func(c *dbCfg) { c.maxOpen = n })
 }
+
+// WithMaxIdleConns sets the maximum number of idle connections (>= 0).
 func WithMaxIdleConns(n int) DBOption {
-	return contract.CheckedOption(n > 0, "data: maxIdle <= 0", func(c *dbCfg) { c.maxIdle = n })
+	return contract.CheckedOption(n >= 0, "data: maxIdle < 0", func(c *dbCfg) { c.maxIdle = n })
 }
+
+// WithConnMaxLifetime sets the maximum lifetime of a pooled connection (> 0).
 func WithConnMaxLifetime(d time.Duration) DBOption {
 	return contract.CheckedOption(d > 0, "data: lifetime <= 0", func(c *dbCfg) { c.maxLifetime = d })
 }
+
+// WithConnMaxIdleTime sets the maximum idle duration for a pooled connection (> 0).
 func WithConnMaxIdleTime(d time.Duration) DBOption {
 	return contract.CheckedOption(d > 0, "data: idleTime <= 0", func(c *dbCfg) { c.maxIdleTime = d })
 }
+
+// WithPingTimeout sets the timeout applied to Health and initial startup ping.
 func WithPingTimeout(d time.Duration) DBOption {
 	return contract.CheckedOption(d > 0, "data: pingTimeout <= 0", func(c *dbCfg) { c.ping = d })
 }
 
+// DB wraps a bounded *sql.DB implementing host lifecycle and health interfaces.
 type DB struct {
 	name        string
 	db          *sql.DB
@@ -159,13 +224,29 @@ var (
 	_ host.HealthChecker = (*DB)(nil)
 )
 
+// NewDB opens, configures, and pings a bounded *sql.DB pool.
 func NewDB(ctx context.Context, opts ...DBOption) (*DB, error) {
 	c := dbCfg{name: "db", ping: 2 * time.Second}
 	if err := contract.ApplyOptions(&c, opts, "data: nil option"); err != nil {
 		return nil, err
 	}
-	if ctx == nil || c.driver == "" || c.dsn == "" || c.maxOpen <= 0 || c.maxIdle <= 0 || c.maxIdle > c.maxOpen || c.maxLifetime <= 0 || c.maxIdleTime <= 0 {
-		return nil, errors.New("data: invalid DB config")
+	switch {
+	case ctx == nil:
+		return nil, errors.New("data: nil context")
+	case c.driver == "":
+		return nil, errors.New("data: driver required")
+	case c.dsn == "":
+		return nil, errors.New("data: dsn required")
+	case c.maxOpen <= 0:
+		return nil, errors.New("data: maxOpen must be > 0")
+	case c.maxIdle < 0:
+		return nil, errors.New("data: maxIdle must be >= 0")
+	case c.maxIdle > c.maxOpen:
+		return nil, fmt.Errorf("data: maxIdle (%d) exceeds maxOpen (%d)", c.maxIdle, c.maxOpen)
+	case c.maxLifetime <= 0:
+		return nil, errors.New("data: connMaxLifetime must be > 0")
+	case c.maxIdleTime <= 0:
+		return nil, errors.New("data: connMaxIdleTime must be > 0")
 	}
 	db, err := sql.Open(c.driver, c.dsn)
 	if err != nil {
@@ -175,18 +256,31 @@ func NewDB(ctx context.Context, opts ...DBOption) (*DB, error) {
 	db.SetMaxIdleConns(c.maxIdle)
 	db.SetConnMaxLifetime(c.maxLifetime)
 	db.SetConnMaxIdleTime(c.maxIdleTime)
-	d := &DB{c.name, db, c.ping}
+	d := &DB{name: c.name, db: db, pingTimeout: c.ping}
 	if err := d.Health(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("data: ping %s: %w", c.name, err)
 	}
 	return d, nil
 }
-func (d *DB) Name() string                      { return d.name }
-func (d *DB) SQL() *sql.DB                      { return d.db }
+
+// Name returns the configured component name.
+func (d *DB) Name() string { return d.name }
+
+// SQL returns the underlying *sql.DB connection pool.
+func (d *DB) SQL() *sql.DB { return d.db }
+
+// OnStart verifies database reachability via Health.
 func (d *DB) OnStart(ctx context.Context) error { return d.Health(ctx) }
-func (d *DB) OnStop(context.Context) error      { return d.db.Close() }
+
+// OnStop closes the underlying *sql.DB connection pool.
+func (d *DB) OnStop(context.Context) error { return d.db.Close() }
+
+// Health pings the database within the configured ping timeout.
 func (d *DB) Health(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("data: nil context")
+	}
 	pCtx, cancel := context.WithTimeout(ctx, d.pingTimeout)
 	defer cancel()
 	return d.db.PingContext(pCtx)

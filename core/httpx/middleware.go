@@ -24,7 +24,10 @@ func chainMiddleware(h http.Handler, mws []Middleware) http.Handler {
 	return h
 }
 
-var statusWriterPool = sync.Pool{New: func() any { return new(statusWriter) }}
+var (
+	statusWriterPool = sync.Pool{New: func() any { return new(statusWriter) }}
+	securityHeaders  = [3]string{"nosniff", "DENY", "no-referrer"}
+)
 
 type statusWriter struct {
 	http.ResponseWriter
@@ -36,6 +39,7 @@ type statusWriter struct {
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (w *statusWriter) Committed() bool             { return w.committed }
 func (w *statusWriter) Flush()                      { _ = w.FlushError() }
+
 func (w *statusWriter) FlushError() error {
 	err := http.NewResponseController(w.ResponseWriter).Flush()
 	if !errors.Is(err, http.ErrNotSupported) && !w.committed {
@@ -90,34 +94,32 @@ func causeChain(err error) string {
 }
 
 func (s *Server) basePipeline(next http.Handler) http.Handler {
-	pre := chainMiddleware(s.syncTraceMw(next), s.preAuthMws)
+	var pre http.Handler
 	if s.traceExtractor != nil && len(s.preAuthMws) > 0 {
 		mws := make([]Middleware, 0, len(s.preAuthMws)*2)
 		for _, mw := range s.preAuthMws {
 			mws = append(mws, mw, s.syncTraceMw)
 		}
 		pre = chainMiddleware(next, mws)
+	} else {
+		pre = chainMiddleware(s.syncTraceMw(next), s.preAuthMws)
 	}
 	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		// Keep the three values in one allocation, with independent append capacity.
-		security := []string{"nosniff", "DENY", "no-referrer"}
-		h["X-Content-Type-Options"] = security[:1:1]
-		h["X-Frame-Options"] = security[1:2:2]
-		h["Referrer-Policy"] = security[2:]
-		if r.Body != nil && r.Body != http.NoBody && s.maxBodyBytes > 0 {
+		h["X-Content-Type-Options"] = securityHeaders[0:1:1]
+		h["X-Frame-Options"] = securityHeaders[1:2:2]
+		h["Referrer-Policy"] = securityHeaders[2:3:3]
+		if r.Body != nil && r.Body != http.NoBody {
 			limit := s.maxBodyBytes
-			if ep, ok := r.Context().Value(toolKey{}).(*endpoint); ok {
-				if ep.MaxBodyBytes > 0 {
-					limit = ep.MaxBodyBytes
-				}
-			} else if s.limits != nil {
+			if s.limits != nil {
 				_, pattern := s.mux.Handler(r)
-				if n := s.limits[pattern]; n > 0 {
+				if n, ok := s.limits[pattern]; ok {
 					limit = n
 				}
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, limit)
+			if limit > 0 {
+				r.Body = http.MaxBytesReader(w, r.Body, limit)
+			}
 		}
 		pre.ServeHTTP(w, r)
 	})
@@ -135,7 +137,16 @@ func (s *Server) requestIDMw(next http.Handler) http.Handler {
 			tid, _, _ = ParseTraceparent(r.Header.Get("Traceparent"))
 		}
 		w.Header().Set("X-Request-Id", id)
-		st := &reqState{requestID: id, traceID: tid}
+		st := reqStatePool.Get().(*reqState)
+		st.mu.Lock()
+		st.requestID, st.traceID, st.routePattern, st.principal = id, tid, "", ""
+		st.mu.Unlock()
+		defer func() {
+			st.mu.Lock()
+			st.requestID, st.traceID, st.routePattern, st.principal = "", "", "", ""
+			st.mu.Unlock()
+			reqStatePool.Put(st)
+		}()
 		ctx := contract.ContextWithRequestID(r.Context(), id)
 		ctx = contract.ContextWithTraceID(ctx, tid)
 		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, reqStateKey{}, st)))
@@ -162,6 +173,7 @@ func (s *Server) syncTraceMw(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
 func (s *Server) resolveTraceID(r *http.Request) string {
 	if st := reqStateFromContext(r.Context()); st != nil {
 		st.mu.RLock()
@@ -185,7 +197,12 @@ func (s *Server) accessLogMw(next http.Handler) http.Handler {
 		start := time.Now()
 		sw := statusWriterPool.Get().(*statusWriter)
 		sw.ResponseWriter, sw.status, sw.written, sw.committed = w, http.StatusOK, 0, false
+		aborted := true
 		defer func() {
+			status := sw.status
+			if aborted && !sw.committed {
+				status = 0
+			}
 			var reqID, traceID, pat, sub string
 			if st := reqStateFromContext(r.Context()); st != nil {
 				st.mu.RLock()
@@ -196,12 +213,13 @@ func (s *Server) accessLogMw(next http.Handler) http.Handler {
 				slog.String("request_id", reqID), slog.String("trace_id", traceID),
 				slog.String("method", r.Method), slog.String("path", r.URL.Path),
 				slog.String("route", pat), slog.String("principal", sub),
-				slog.Int("status", sw.status), slog.Int("bytes", sw.written),
+				slog.Int("status", status), slog.Int("bytes", sw.written),
 				slog.Int64("duration_ms", time.Since(start).Milliseconds()))
 			sw.ResponseWriter = nil
 			statusWriterPool.Put(sw)
 		}()
 		next.ServeHTTP(sw, r)
+		aborted = false
 	})
 }
 
@@ -244,9 +262,18 @@ func (s *Server) authGate(ep *endpoint, next http.Handler) http.Handler {
 		}
 		p, err := ep.verifier.Verify(r.Context(), r)
 		if err != nil {
-			if ce, _ := contract.ResolveError(err, s.errorMapper); ce.Kind() != contract.KindUnauthenticated {
+			ce, status := contract.ResolveError(err, s.errorMapper)
+			if ce.Kind() != contract.KindUnauthenticated {
 				s.logger.WarnContext(r.Context(), "auth verifier error",
 					"request_id", RequestIDFromContext(r.Context()), "route", ep.Pattern, "cause_chain", causeChain(err))
+			}
+			if status == http.StatusGatewayTimeout {
+				s.writeError(w, r, contract.NewError(contract.KindUnavailable, "GATEWAY_TIMEOUT", "gateway timeout"), http.StatusGatewayTimeout)
+				return
+			}
+			if ce.Kind() == contract.KindUnavailable {
+				s.writeError(w, r, contract.NewError(contract.KindUnavailable, "SERVICE_UNAVAILABLE", "service unavailable"), http.StatusServiceUnavailable)
+				return
 			}
 			s.writeError(w, r, contract.NewError(contract.KindUnauthenticated, "UNAUTHENTICATED", "authentication required"), http.StatusUnauthorized)
 			return

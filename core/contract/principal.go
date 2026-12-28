@@ -3,6 +3,7 @@ package contract
 import (
 	"context"
 	"maps"
+	"reflect"
 	"slices"
 )
 
@@ -17,41 +18,69 @@ type Principal struct {
 	Claims  map[string]any
 }
 
+// HasPerm reports whether p grants perm.
 func (p Principal) HasPerm(perm string) bool { _, ok := p.Perms[perm]; return ok }
+
+// HasRole reports whether p holds role.
 func (p Principal) HasRole(role string) bool { return slices.Contains(p.Roles, role) }
 
 // Clone returns a deep copy so request handlers cannot mutate shared cached principals.
 func (p Principal) Clone() Principal {
 	p.Roles, p.Perms = slices.Clone(p.Roles), maps.Clone(p.Perms)
-	p.Claims = cloneClaims(p.Claims)
+	if p.Claims != nil {
+		p.Claims = cloneClaimValue(p.Claims, make(map[cloneKey]any)).(map[string]any)
+	}
 	return p
 }
 
-func cloneClaims(src map[string]any) map[string]any {
-	cp := maps.Clone(src)
-	for k, v := range cp {
-		cp[k] = cloneClaimValue(v)
-	}
-	return cp
+type cloneKey struct {
+	typ reflect.Type
+	ptr uintptr
+	len int
 }
 
-func cloneClaimValue(v any) any {
+func cloneClaimValue(v any, seen map[cloneKey]any) any {
 	switch tv := v.(type) {
+	case nil, bool, string, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return tv
+	case []byte:
+		return slices.Clone(tv)
 	case []string:
 		return slices.Clone(tv)
-	case []any:
-		cp := make([]any, len(tv))
-		for i, elem := range tv {
-			cp[i] = cloneClaimValue(elem)
-		}
-		return cp
 	case map[string]string:
 		return maps.Clone(tv)
-	case map[string]any:
-		return cloneClaims(tv)
-	default:
+	}
+	rv := reflect.ValueOf(v)
+	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Map {
 		return v
 	}
+	if rv.IsNil() {
+		return v
+	}
+	key := cloneKey{typ: rv.Type(), ptr: rv.Pointer(), len: rv.Len()}
+	if existing, ok := seen[key]; ok {
+		return existing
+	}
+	if rv.Kind() == reflect.Slice {
+		cp := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+		seen[key] = cp.Interface()
+		for i := range rv.Len() {
+			if elem := cloneClaimValue(rv.Index(i).Interface(), seen); elem != nil {
+				cp.Index(i).Set(reflect.ValueOf(elem))
+			}
+		}
+		return cp.Interface()
+	}
+	cp := reflect.MakeMapWithSize(rv.Type(), rv.Len())
+	seen[key] = cp.Interface()
+	for iter := rv.MapRange(); iter.Next(); {
+		if val := cloneClaimValue(iter.Value().Interface(), seen); val == nil {
+			cp.SetMapIndex(iter.Key(), reflect.Zero(rv.Type().Elem()))
+		} else {
+			cp.SetMapIndex(iter.Key(), reflect.ValueOf(val))
+		}
+	}
+	return cp.Interface()
 }
 
 // ContextWithPrincipal stores a cloned copy of p in ctx and clears any prior

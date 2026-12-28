@@ -38,16 +38,23 @@ func TestSPICloudEventsAndLeaseContracts(t *testing.T) {
 		t.Fatalf("lease %v %v %v", lease, ok, err)
 	}
 	var opts spi.SubscribeOptions
-	for _, opt := range []spi.SubscribeOption{spi.WithConsumerGroup("g"), spi.WithConcurrency(2), spi.WithPrefetch(4)} {
+	for _, opt := range []spi.SubscribeOption{spi.WithConsumerGroup("  g  "), spi.WithConcurrency(2), spi.WithPrefetch(4)} {
 		if err := opt(&opts); err != nil {
 			t.Fatal(err)
 		}
 	}
 	want := spi.SubscribeOptions{ConsumerGroup: "g", Concurrency: 2, Prefetch: 4}
-	for _, opt := range []spi.SubscribeOption{spi.WithConsumerGroup(""), spi.WithConsumerGroup(" "), spi.WithConcurrency(0), spi.WithPrefetch(-1)} {
-		if opt(&opts) == nil || opts != want {
-			t.Fatalf("invalid option %+v", opts)
-		}
+	if opts != want {
+		t.Fatalf("opts = %+v, want %+v", opts, want)
+	}
+	errGroup := spi.WithConsumerGroup(" ")(&opts)
+	errConc := spi.WithConcurrency(0)(&opts)
+	errPrefetch := spi.WithPrefetch(-1)(&opts)
+	if errGroup == nil || errConc == nil || errPrefetch == nil || opts != want {
+		t.Fatalf("invalid option accepted or mutated opts: %v %v %v %+v", errGroup, errConc, errPrefetch, opts)
+	}
+	if errGroup.Error() == errConc.Error() || errConc.Error() == errPrefetch.Error() {
+		t.Fatalf("expected distinct per-option errors, got %q %q %q", errGroup, errConc, errPrefetch)
 	}
 	addr := host.EndpointAddr{Protocol: "grpc", Addr: "localhost:9090", Metadata: map[string]string{"zone": "a"}}
 	if addr.Metadata["zone"] != "a" {

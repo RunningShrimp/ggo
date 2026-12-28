@@ -284,10 +284,77 @@ func TestErrorAndKindHelpers(t *testing.T) {
 	if ce.HTTPStatus() != http.StatusConflict {
 		t.Fatalf("HTTPStatus = %d, want 409", ce.HTTPStatus())
 	}
+	if ce.WithCode("").Code() != contract.KindConflict.DefaultCode() {
+		t.Fatalf("WithCode(\"\") = %q, want %q", ce.WithCode("").Code(), contract.KindConflict.DefaultCode())
+	}
+	if ce.GRPCCode() != "ALREADY_EXISTS" {
+		t.Fatalf("GRPCCode = %q, want ALREADY_EXISTS", ce.GRPCCode())
+	}
+	canceledCE, canceledStatus := contract.ResolveError(context.Canceled, nil)
+	if canceledStatus != 499 || canceledCE.GRPCCode() != "CANCELED" {
+		t.Fatalf("canceled = (%d, %q), want (499, CANCELED)", canceledStatus, canceledCE.GRPCCode())
+	}
 	if contract.KindForbidden.LogLevel() != slog.LevelWarn {
 		t.Fatalf("LogLevel = %v, want WARN", contract.KindForbidden.LogLevel())
 	}
 	if contract.KindNotFound.String() != "not_found" {
 		t.Fatalf("String = %q, want not_found", contract.KindNotFound.String())
+	}
+}
+
+func TestPrincipalCloneBytesTypedAndCycles(t *testing.T) {
+	cyclicMap := map[string]any{"k": "v"}
+	cyclicMap["self"] = cyclicMap
+	cyclicSlice := make([]any, 1)
+	cyclicSlice[0] = cyclicSlice
+	raw := []byte("secret")
+	nums := []int{1, 2}
+	typedMap := map[string]int{"a": 1}
+
+	orig := contract.Principal{
+		Subject: "u",
+		Claims: map[string]any{
+			"raw":  raw,
+			"nums": nums,
+			"tmap": typedMap,
+			"cmap": cyclicMap,
+			"cslc": cyclicSlice,
+		},
+	}
+	cp := orig.Clone()
+	raw[0] = 'X'
+	nums[0] = 99
+	typedMap["a"] = 99
+	cyclicMap["k"] = "mutated"
+
+	if string(cp.Claims["raw"].([]byte)) != "secret" {
+		t.Fatalf("[]byte claim aliased: %q", cp.Claims["raw"].([]byte))
+	}
+	if cp.Claims["nums"].([]int)[0] != 1 {
+		t.Fatalf("[]int claim aliased: %v", cp.Claims["nums"])
+	}
+	if cp.Claims["tmap"].(map[string]int)["a"] != 1 {
+		t.Fatalf("map[string]int claim aliased: %v", cp.Claims["tmap"])
+	}
+	if cp.Claims["cmap"].(map[string]any)["k"] != "v" {
+		t.Fatalf("cyclic map claim aliased: %v", cp.Claims["cmap"])
+	}
+	if cp.Claims["cslc"].([]any)[0] == nil {
+		t.Fatal("cyclic slice self reference lost")
+	}
+}
+
+func TestCheckedOptionNilTargetAndCredentialsCaseInsensitive(t *testing.T) {
+	opt := contract.CheckedOption(true, "bad", func(v *int) { *v = 1 })
+	if err := opt(nil); err == nil {
+		t.Fatal("expected error for nil CheckedOption target")
+	}
+	c := contract.Credentials{Metadata: map[string][]string{"X-Api-Key": {"k1"}}}
+	if got := c.Get("x-api-key"); got != "k1" {
+		t.Fatalf("Credentials.Get = %q, want k1", got)
+	}
+	adapter := contract.HTTPAuthAdapter(&stubVerifier{})
+	if _, err := adapter.Authenticate(nil, c); err == nil {
+		t.Fatal("expected error for nil ctx in HTTPAuthAdapter.Authenticate")
 	}
 }

@@ -81,6 +81,7 @@ type FieldViolation struct {
 type Error struct {
 	kind        ErrorKind
 	code        string
+	grpcCode    string
 	message     string
 	hint        string
 	cause       error
@@ -111,7 +112,11 @@ func (e *Error) update(fn func(*Error)) *Error {
 
 func (e *Error) WithHint(hint string) *Error { return e.update(func(c *Error) { c.hint = hint }) }
 func (e *Error) WithCause(err error) *Error  { return e.update(func(c *Error) { c.cause = err }) }
-func (e *Error) WithCode(code string) *Error { return e.update(func(c *Error) { c.code = code }) }
+
+// WithCode returns a copy of e with its error code set (falling back to kind.DefaultCode when empty).
+func (e *Error) WithCode(code string) *Error {
+	return e.update(func(c *Error) { c.code = cmp.Or(code, c.kind.DefaultCode()) })
+}
 func (e *Error) WithViolations(vs ...FieldViolation) *Error {
 	return e.update(func(c *Error) { c.violations = slices.Clone(vs) })
 }
@@ -129,6 +134,14 @@ func (e *Error) Message() string          { return e.safe().message }
 func (e *Error) Hint() string             { return e.safe().hint }
 func (e *Error) Fields() []FieldViolation { return slices.Clone(e.safe().violations) }
 func (e *Error) Unwrap() error            { return e.safe().cause }
+
+// GRPCCode returns the canonical gRPC status code string for e.
+func (e *Error) GRPCCode() string {
+	if e != nil && e.grpcCode != "" {
+		return e.grpcCode
+	}
+	return lookupKindMeta(e.Kind()).grpcCode
+}
 
 func (e *Error) HTTPStatus() int {
 	if e != nil && e.hasOverride {
@@ -189,7 +202,7 @@ func ResolveError(err error, mapper ErrorMapper) (*Error, int) {
 	}
 	if errors.Is(err, context.Canceled) {
 		return &Error{
-			kind: KindUnknown, code: "REQUEST_CANCELED", message: "request canceled",
+			kind: KindUnknown, code: "REQUEST_CANCELED", grpcCode: "CANCELED", message: "request canceled",
 			cause: err, status: 499, logLevel: slog.LevelInfo, hasOverride: true,
 		}, 499
 	}

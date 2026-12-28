@@ -3,6 +3,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding"
 	"encoding/json"
@@ -27,6 +28,7 @@ import (
 	"github.com/RunningShrimp/ggo/core/spi"
 )
 
+// Option configures Load, LoadLayered, and Watch.
 type Option func(*loader) error
 
 type loader struct {
@@ -38,36 +40,57 @@ type loader struct {
 	validator                           func(any) error
 }
 
+// WithFile sets the base JSON config file path.
 func WithFile(p string) Option {
 	return contract.CheckedOption(p != "", "config: empty file", func(l *loader) { l.file = p })
 }
+
+// WithRoot confines config file reads to dir via os.OpenRoot.
 func WithRoot(dir string) Option {
 	return contract.CheckedOption(dir != "", "config: empty root", func(l *loader) { l.root = dir })
 }
+
+// WithEnv selects the environment overlay file (e.g. app.<env>.json).
 func WithEnv(e string) Option {
 	return contract.CheckedOption(safeEnv.MatchString(e), "config: bad env", func(l *loader) { l.env = e })
 }
+
+// WithEnvPrefix enables environment variable overrides using the given prefix.
 func WithEnvPrefix(p string) Option {
 	return contract.CheckedOption(p != "", "config: empty prefix", func(l *loader) { l.prefix = p })
 }
+
+// WithSecretRoot confines secretfile tag reads to dir via os.OpenInRoot.
 func WithSecretRoot(d string) Option {
 	return contract.CheckedOption(d != "", "config: empty secret root", func(l *loader) { l.secretRoot = d })
 }
+
+// WithAllowMissingFile ignores os.ErrNotExist when reading the base file.
 func WithAllowMissingFile() Option {
 	return contract.CheckedOption(true, "", func(l *loader) { l.allowMissing = true })
 }
+
+// WithSource adds a single JSON spi.ConfigSource overlaid after files.
 func WithSource(s spi.ConfigSource) Option {
 	return contract.CheckedOption(!contract.IsNil(s), "config: nil source", func(l *loader) { l.src = s })
 }
+
+// WithSources appends JSON spi.ConfigSource layers overlaid after WithSource.
 func WithSources(srcs ...spi.ConfigSource) Option {
 	srcs = slices.Clone(srcs)
 	valid := len(srcs) > 0 && !slices.ContainsFunc(srcs, func(s spi.ConfigSource) bool { return contract.IsNil(s) })
-	return contract.CheckedOption(valid, "config: empty or nil sources", func(l *loader) { l.srcs = append(l.srcs, srcs...) })
+	return contract.CheckedOption(valid, "config: empty or nil sources", func(l *loader) {
+		l.srcs = append(l.srcs, srcs...)
+	})
 }
+
+// WithValidator registers a post-load validation hook executed after Validate().
 func WithValidator(fn func(any) error) Option {
 	return contract.CheckedOption(fn != nil, "config: nil validator", func(l *loader) { l.validator = fn })
 }
 
+// Load populates a struct of type T using the configured defaults, files,
+// sources, environment variables, and secret files.
 func Load[T any](opts ...Option) (*T, error) { return LoadLayered[T](opts...) }
 
 func (l *loader) loadLayers(ctx context.Context) error {
@@ -191,6 +214,7 @@ func jsonFiles(l *loader) []string {
 	return []string{l.file, strings.TrimSuffix(l.file, ext) + "." + l.env + ext}
 }
 
+// Dynamic holds the latest validated configuration snapshot for lock-free reads.
 type Dynamic[T any] struct {
 	cur       atomic.Pointer[T]
 	version   string // owned by the single watch loop
@@ -198,8 +222,10 @@ type Dynamic[T any] struct {
 	callbacks []*OnChangeFunc[T]
 }
 
+// Get returns the current configuration snapshot.
 func (d *Dynamic[T]) Get() *T { return d.cur.Load() }
 
+// OnChangeFunc applies or reverts a transition from prev to next.
 type OnChangeFunc[T any] func(prev, next *T) error
 
 // OnChange registers a reversible operation on read-only snapshots. The
@@ -243,6 +269,8 @@ func (d *Dynamic[T]) apply(next *T) error {
 	return nil
 }
 
+// Watch loads the initial configuration from src and applies strictly newer
+// valid updates received from src.Watch until ctx is canceled.
 func Watch[T any](ctx context.Context, src spi.ConfigSource, onErr func(error), opts ...Option) (*Dynamic[T], error) {
 	if ctx == nil || contract.IsNil(src) {
 		return nil, errors.New("config: Watch requires ctx and src")
@@ -326,12 +354,19 @@ func (d *Dynamic[T]) handle(ev spi.ConfigEvent, l *loader, onErr func(error)) {
 
 var contentID = regexp.MustCompile("^[[:xdigit:]]{64}$")
 
+type parsedVer struct {
+	core []uint64
+	pre  []string
+}
+
 func versionNewer(next, cur string) bool {
 	if cur == "" || next == "" {
 		return cur == ""
 	}
-	if a, b := parseVer(next), parseVer(cur); a != nil && b != nil {
-		return slices.Compare(a, b) > 0
+	if a, oka := parseVer(next); oka {
+		if b, okb := parseVer(cur); okb {
+			return compareVer(a, b) > 0
+		}
 	}
 	// SHA-256 content IDs from mounted and Koanf sources have no ordering.
 	if contentID.MatchString(next) && contentID.MatchString(cur) {
@@ -340,28 +375,85 @@ func versionNewer(next, cur string) bool {
 	return next > cur
 }
 
-func parseVer(s string) []uint64 {
-	parts := strings.Split(strings.TrimPrefix(s, "v"), ".")
-	out := make([]uint64, len(parts))
+func parseVer(s string) (parsedVer, bool) {
+	s = strings.TrimPrefix(s, "v")
+	s, _, _ = strings.Cut(s, "+") // build metadata does not affect precedence
+	coreStr, preStr, hasPre := strings.Cut(s, "-")
+	if coreStr == "" {
+		return parsedVer{}, false
+	}
+	parts := strings.Split(coreStr, ".")
+	core := make([]uint64, len(parts))
 	for i, p := range parts {
 		n, err := strconv.ParseUint(p, 10, 64)
 		if err != nil {
-			return nil
+			return parsedVer{}, false
 		}
-		out[i] = n
+		core[i] = n
 	}
-	for len(out) > 1 && out[len(out)-1] == 0 {
-		out = out[:len(out)-1]
+	for len(core) > 1 && core[len(core)-1] == 0 {
+		core = core[:len(core)-1]
 	}
-	return out
+	var pre []string
+	if hasPre {
+		if preStr == "" {
+			return parsedVer{}, false
+		}
+		pre = strings.Split(preStr, ".")
+		if slices.Contains(pre, "") {
+			return parsedVer{}, false
+		}
+	}
+	return parsedVer{core: core, pre: pre}, true
+}
+
+func compareVer(a, b parsedVer) int {
+	if c := slices.Compare(a.core, b.core); c != 0 {
+		return c
+	}
+	if len(a.pre) == 0 && len(b.pre) == 0 {
+		return 0
+	}
+	if len(a.pre) == 0 {
+		return 1 // release > pre-release
+	}
+	if len(b.pre) == 0 {
+		return -1
+	}
+	for i := range min(len(a.pre), len(b.pre)) {
+		pa, pb := a.pre[i], b.pre[i]
+		if pa == pb {
+			continue
+		}
+		na, erra := strconv.ParseUint(pa, 10, 64)
+		nb, errb := strconv.ParseUint(pb, 10, 64)
+		switch {
+		case erra == nil && errb == nil:
+			return cmp.Compare(na, nb)
+		case erra == nil:
+			return -1 // numeric < non-numeric per SemVer 2.0
+		case errb == nil:
+			return 1
+		default:
+			return cmp.Compare(pa, pb)
+		}
+	}
+	return cmp.Compare(len(a.pre), len(b.pre))
 }
 
 type visitKey struct {
 	ptr  uintptr
-	kind reflect.Kind
+	typ  reflect.Type
+	size int
+	cap  int
 }
 
+// Redact converts struct v into a map with secret, mask, and secretfile fields
+// replaced by "***REDACTED***", omitting json:"-" fields and breaking cycles.
 func Redact[T any](v *T) map[string]any {
+	if v == nil {
+		return nil
+	}
 	rv := reflect.ValueOf(v).Elem()
 	if rv.Kind() != reflect.Struct {
 		return nil
@@ -377,13 +469,26 @@ func hasTextMarshaler(v reflect.Value) bool {
 	return v.Type().Implements(tm) || (v.CanAddr() && v.Addr().Type().Implements(tm))
 }
 
+func isSecretTag(f reflect.StructField) bool {
+	return f.Tag.Get("secret") == "true" || f.Tag.Get("mask") == "true" || f.Tag.Get("secretfile") != ""
+}
+
+func isJSONIgnored(f reflect.StructField) bool {
+	return f.Tag.Get("json") == "-"
+}
+
 func redact(v reflect.Value, seen map[visitKey]bool) any {
 	kind := v.Kind()
-	if kind == reflect.Invalid || (kind == reflect.Pointer || kind == reflect.Interface || kind == reflect.Map) && v.IsNil() {
+	if kind == reflect.Invalid ||
+		(kind == reflect.Pointer || kind == reflect.Interface || kind == reflect.Map) && v.IsNil() {
 		return nil
 	}
-	if kind == reflect.Pointer || kind == reflect.Map || kind == reflect.Slice && v.Len() > 0 {
-		key := visitKey{v.Pointer(), kind}
+	if kind == reflect.Pointer || kind == reflect.Map || (kind == reflect.Slice && v.Len() > 0) {
+		key := visitKey{ptr: v.Pointer(), typ: v.Type()}
+		if kind == reflect.Slice {
+			key.size = v.Len()
+			key.cap = v.Cap()
+		}
 		if seen[key] {
 			return "<cycle>"
 		}
@@ -397,14 +502,22 @@ func redact(v reflect.Value, seen map[visitKey]bool) any {
 		if hasTextMarshaler(v) {
 			return v.Interface()
 		}
+		type fieldVal struct {
+			name string
+			val  any
+		}
 		out, exported := map[string]any{}, 0
+		var outer []fieldVal
 		for f, fv := range v.Fields() {
 			if !f.IsExported() {
 				continue
 			}
 			exported++
-			if f.Tag.Get("secret") == "true" || f.Tag.Get("mask") == "true" || f.Tag.Get("secretfile") != "" {
-				out[jsonName(f)] = "***REDACTED***"
+			if isJSONIgnored(f) {
+				continue
+			}
+			if isSecretTag(f) {
+				outer = append(outer, fieldVal{name: jsonName(f), val: "***REDACTED***"})
 				continue
 			}
 			if f.Anonymous {
@@ -412,8 +525,15 @@ func redact(v reflect.Value, seen map[visitKey]bool) any {
 					maps.Copy(out, sub)
 					continue
 				}
+				if fv.Kind() == reflect.Pointer && fv.IsNil() && fv.Type().Elem().Kind() == reflect.Struct {
+					continue
+				}
 			}
-			out[jsonName(f)] = redact(fv, seen)
+			outer = append(outer, fieldVal{name: jsonName(f), val: redact(fv, seen)})
+		}
+		// Apply direct outer fields after embedded structs so outer fields shadow embedded ones.
+		for _, item := range outer {
+			out[item.name] = item.val
 		}
 		if exported == 0 {
 			return v.Interface()
@@ -469,6 +589,18 @@ func structTarget(fv reflect.Value) (reflect.Value, bool) {
 	return fv, false
 }
 
+func lookupCaseInsensitive(node map[string]any, name string) (string, any, bool) {
+	if raw, ok := node[name]; ok {
+		return name, raw, true
+	}
+	for k, raw := range node {
+		if strings.EqualFold(k, name) {
+			return k, raw, true
+		}
+	}
+	return "", nil, false
+}
+
 func fixDurations(v reflect.Value, node map[string]any) {
 	for f, fv := range v.Fields() {
 		if !f.IsExported() {
@@ -479,12 +611,20 @@ func fixDurations(v reflect.Value, node map[string]any) {
 			fixDurations(target, node)
 			continue
 		}
-		raw := node[jsonName(f)]
-		if s, ok := raw.(string); ok && fv.Type() == reflect.TypeFor[time.Duration]() {
-			if d, err := time.ParseDuration(s); err == nil {
-				node[jsonName(f)] = int64(d)
+		key, raw, ok := lookupCaseInsensitive(node, jsonName(f))
+		if !ok {
+			continue
+		}
+		ft := fv.Type()
+		if ft == reflect.TypeFor[time.Duration]() || ft == reflect.TypeFor[*time.Duration]() {
+			if s, ok := raw.(string); ok {
+				if d, err := time.ParseDuration(s); err == nil {
+					node[key] = int64(d)
+				}
 			}
-		} else if sub, ok := raw.(map[string]any); ok && target.Kind() == reflect.Struct && !isText(target) {
+			continue
+		}
+		if sub, ok := raw.(map[string]any); ok && target.Kind() == reflect.Struct && !isText(target) {
 			fixDurations(target, sub)
 		}
 	}
@@ -509,7 +649,10 @@ func readSecret(rootDir, path string) ([]byte, error) {
 	return b, err
 }
 
-func walk(v reflect.Value, path string, hits *int, seen map[reflect.Type]bool, fn func(reflect.StructField, reflect.Value, string) error) error {
+func walk(
+	v reflect.Value, path string, hits *int, seen map[reflect.Type]bool,
+	fn func(reflect.StructField, reflect.Value, string) error,
+) error {
 	if seen[v.Type()] {
 		return nil
 	}
@@ -550,6 +693,14 @@ func isText(fv reflect.Value) bool {
 func setScalar(fv reflect.Value, s, name string) error {
 	if isText(fv) {
 		return fv.Addr().Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(s))
+	}
+	if fv.Kind() == reflect.Pointer {
+		elem := reflect.New(fv.Type().Elem())
+		if err := setScalar(elem.Elem(), s, name); err != nil {
+			return err
+		}
+		fv.Set(elem)
+		return nil
 	}
 	var value any
 	var err error

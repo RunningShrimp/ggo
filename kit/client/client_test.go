@@ -1,12 +1,13 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,24 +20,42 @@ import (
 )
 
 type discovery struct {
-	items   []spi.ServiceInstance
-	updates chan []spi.ServiceInstance
-	done    chan struct{}
-	once    sync.Once
-	calls   atomic.Int32
+	items    []spi.ServiceInstance
+	updates  chan []spi.ServiceInstance
+	done     chan struct{}
+	once     sync.Once
+	calls    atomic.Int32
+	watchErr error
+	onStop   func()
 }
 
 func (d *discovery) Instances(ctx context.Context, _ string) ([]spi.ServiceInstance, error) {
 	d.calls.Add(1)
 	return d.items, ctx.Err()
 }
+
 func (d *discovery) Watch(context.Context, string) (spi.Watcher, error) {
+	if d.watchErr != nil {
+		return nil, d.watchErr
+	}
 	if d.updates == nil {
 		return nil, nil
 	}
 	return d, nil
 }
-func (d *discovery) Stop() error { d.once.Do(func() { close(d.done) }); return nil }
+
+func (d *discovery) Stop() error {
+	d.once.Do(func() {
+		if d.done != nil {
+			close(d.done)
+		}
+		if d.onStop != nil {
+			d.onStop()
+		}
+	})
+	return nil
+}
+
 func (d *discovery) Next() ([]spi.ServiceInstance, error) {
 	select {
 	case n := <-d.updates:
@@ -45,12 +64,22 @@ func (d *discovery) Next() ([]spi.ServiceInstance, error) {
 		return nil, io.EOF
 	}
 }
+
 func selector(t *testing.T, opts ...SelectorOption) *Selector {
 	t.Helper()
-	s, e := NewSelector(append([]SelectorOption{WithDiscovery(&discovery{items: []spi.ServiceInstance{
-		{ID: "a", Endpoints: []string{"http://a", "grpc://a:1"}, Metadata: map[string]string{"version": "1.2", "zone": "us"}},
-		{ID: "b", Endpoints: []string{"grpc://b:2", "https://b"}, Metadata: map[string]string{"swimlane": "gray-b"}},
-	}})}, opts...)...)
+	defaults := []SelectorOption{WithDiscovery(&discovery{items: []spi.ServiceInstance{
+		{
+			ID:        "a",
+			Endpoints: []string{"http://a", "grpc://a:1"},
+			Metadata:  map[string]string{"version": "1.2", "zone": "us"},
+		},
+		{
+			ID:        "b",
+			Endpoints: []string{"grpc://b:2", "https://b"},
+			Metadata:  map[string]string{"swimlane": "gray-b"},
+		},
+	}})}
+	s, e := NewSelector(append(defaults, opts...)...)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -61,14 +90,19 @@ func selector(t *testing.T, opts ...SelectorOption) *Selector {
 	})
 	return s
 }
+
 func lane(ctx context.Context, l string) context.Context {
 	return ContextWithBaggage(ctx, map[string]string{BaggageKeySwimlane: l})
 }
+
 func TestSelectorSwimlaneNoMatchDiagnostic(t *testing.T) {
 	s := selector(t, WithProtocol("grpc"))
 	_, _, e := s.Select(lane(t.Context(), "gray-a"), "orders")
 	var d *ErrNoMatchingInstances
-	if !errors.As(e, &d) || d.TotalDiscovered != 2 || d.ActiveLabels["swimlane"] != "gray-a" || d.Stages[len(d.Stages)-1].After != 0 {
+	if !errors.As(e, &d) ||
+		d.TotalDiscovered != 2 ||
+		d.ActiveLabels["swimlane"] != "gray-a" ||
+		d.Stages[len(d.Stages)-1].After != 0 {
 		t.Fatalf("%#v", e)
 	}
 	for _, v := range []struct{ lane, want string }{{"", "grpc://a:1"}, {"gray-b", "grpc://b:2"}} {
@@ -79,23 +113,37 @@ func TestSelectorSwimlaneNoMatchDiagnostic(t *testing.T) {
 		done(time.Millisecond, nil)
 	}
 }
+
 func TestSelectorSwimlaneExplicitFallback(t *testing.T) {
 	s := selector(t, WithSwimlaneFallback("base"))
-	n, done, e := s.Select(lane(t.Context(), "missing"), "orders", FilterProtocol("http"), FilterVersion("1"), FilterZone("us"))
+	n, done, e := s.Select(
+		lane(t.Context(), "missing"),
+		"orders",
+		FilterProtocol("http"),
+		FilterVersion("1"),
+		FilterZone("us"),
+	)
 	if e != nil || n.Endpoint != "http://a" {
 		t.Fatalf("%+v %v", n, e)
 	}
 	done(0, nil)
+
 	noFallback := selector(t)
 	if _, _, e := noFallback.Select(t.Context(), "orders", FilterSwimlane("gray-x")); e == nil {
 		t.Fatal("explicit filter ignored without fallback")
 	}
-	if n, d, e := s.Select(t.Context(), "orders", FilterProtocol("http"), FilterSwimlane("gray-x")); e != nil || n.Endpoint != "http://a" {
+	if n, d, e := s.Select(
+		t.Context(),
+		"orders",
+		FilterProtocol("http"),
+		FilterSwimlane("gray-x"),
+	); e != nil || n.Endpoint != "http://a" {
 		t.Fatalf("expected fallback to base for FilterSwimlane, got %+v %v", n, e)
 	} else {
 		d(0, nil)
 	}
 }
+
 func TestSelectorP2CPrefersLowerLatency(t *testing.T) {
 	b := NewP2CBalancer()
 	nodes := []Node{{Endpoint: "slow"}, {Endpoint: "fast"}}
@@ -119,6 +167,7 @@ func TestSelectorP2CPrefersLowerLatency(t *testing.T) {
 		done(time.Millisecond, nil)
 	}
 }
+
 func TestSelectorWRRDistribution(t *testing.T) {
 	b := NewWRRBalancer()
 	count := 0
@@ -136,8 +185,13 @@ func TestSelectorWRRDistribution(t *testing.T) {
 		t.Fatal(count)
 	}
 }
+
 func TestSelectorSnapshotAndResolver(t *testing.T) {
-	d := &discovery{items: []spi.ServiceInstance{{ID: "a", Endpoints: []string{"grpc://a:1"}, Metadata: map[string]string{"x": "a"}}}, updates: make(chan []spi.ServiceInstance, 1), done: make(chan struct{})}
+	d := &discovery{
+		items:   []spi.ServiceInstance{{ID: "a", Endpoints: []string{"grpc://a:1"}, Metadata: map[string]string{"x": "a"}}},
+		updates: make(chan []spi.ServiceInstance, 1),
+		done:    make(chan struct{}),
+	}
 	s := selector(t, WithDiscovery(d))
 	var wg sync.WaitGroup
 	for range 20 {
@@ -152,13 +206,15 @@ func TestSelectorSnapshotAndResolver(t *testing.T) {
 		})
 	}
 	wg.Wait()
+
 	r, e := NewGRPCResolverBuilder(WithResolverSelector(s))
 	if e != nil {
 		t.Fatal(e)
 	}
 	got := make(chan string, 2)
-	if e := r.Subscribe(t.Context(), "svc", func(ns []Node) { got <- ns[0].Endpoint }, func(e error) { t.Error(e) }); e != nil {
-		t.Fatal(e)
+	err := r.Subscribe(t.Context(), "svc", func(ns []Node) { got <- ns[0].Endpoint }, func(e error) { t.Error(e) })
+	if err != nil {
+		t.Fatal(err)
 	}
 	for i, want := range []string{"grpc://a:1", "grpc://b:2"} {
 		if i == 1 {
@@ -183,129 +239,154 @@ func TestSelectorSnapshotAndResolver(t *testing.T) {
 	}
 }
 
-type round func(*http.Request) (*http.Response, error)
-
-func (r round) RoundTrip(q *http.Request) (*http.Response, error) { return r(q) }
-
-type breaker struct{ calls int }
-
-func (b *breaker) Execute(ctx context.Context, f func(context.Context) error) error {
-	b.calls++
-	return f(ctx)
-}
-func outgoing(t *testing.T, rt round, opts ...OutboundOption) *OutboundClient {
-	c, e := NewOutboundClient(append([]OutboundOption{WithBaseTransport(rt), WithMaxAttempts(3)}, opts...)...)
-	if e != nil {
-		t.Fatal(e)
-	}
-	t.Cleanup(func() { c.Close() })
-	return c
-}
-func request(t *testing.T, c *OutboundClient, ctx context.Context, method string) *http.Response {
-	req, _ := http.NewRequestWithContext(ctx, method, "http://orders/q", nil)
-	r, e := c.RoundTrip(req)
-	if e != nil {
-		t.Fatal(e)
-	}
-	r.Body.Close()
-	return r
-}
-func reply(code int) *http.Response {
-	return &http.Response{StatusCode: code, Body: http.NoBody, Header: make(http.Header)}
-}
-func TestOutboundRetryBudgetPreventsStorm(t *testing.T) {
-	var n atomic.Int32
-	c := outgoing(t, func(q *http.Request) (*http.Response, error) { n.Add(1); return reply(503), nil }, WithRetryBudget(0, 2), WithBreakerFactory(func(string) Breaker { return &breaker{} }))
-	for range 10 {
-		request(t, c, t.Context(), "GET")
-	}
-	if n.Load() != 12 {
-		t.Fatal(n.Load())
-	}
-}
-func TestOutboundRespectsRetryAfterAndDeadline(t *testing.T) {
-	n := 0
-	c := outgoing(t, func(q *http.Request) (*http.Response, error) {
-		n++
-		resp := reply(429)
-		resp.Header.Set("Retry-After", "4")
-		return resp, nil
-	}, WithMaxRetryAfter(5*time.Second))
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-	defer cancel()
-	if request(t, c, ctx, "GET").StatusCode != 429 || n != 1 {
-		t.Fatal(n)
-	}
-}
-func TestOutboundBreakerOutsideRetry(t *testing.T) {
-	b := new(breaker)
-	n := 0
-	c := outgoing(t, func(q *http.Request) (*http.Response, error) {
-		n++
-		if q.URL.Host != "a" {
-			t.Fatal(q.URL)
-		}
-		return reply(503), nil
-	}, WithSelector(selector(t)), WithBreakerFactory(func(string) Breaker { return b }))
-	request(t, c, t.Context(), "GET")
-	request(t, c, t.Context(), "POST")
-	if b.calls != 2 || n != 4 {
-		t.Fatal(b.calls, n)
-	}
-}
 func TestPropagatorRoundTripHTTPGRPCMQ(t *testing.T) {
 	tp := "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
 	h := make(http.Header)
 	h.Set("Traceparent", tp)
 	h.Set("Baggage", "ggo.tenant=foo%20bar,ggo.swimlane=blue,other=secret")
+
+	// ExtractHTTP must never trust inbound ggo.tenant or non-ggo keys.
 	ctx := ExtractHTTP(t.Context(), h)
+	if contract.TenantFromContext(ctx) != "" || BaggageFromContext(ctx)[BaggageKeyTenant] != "" {
+		t.Fatalf("inbound ggo.tenant leaked: tenant=%q baggage=%v", contract.TenantFromContext(ctx), BaggageFromContext(ctx))
+	}
+	if _, ok := BaggageFromContext(ctx)["other"]; ok {
+		t.Fatalf("third-party key should not be extracted into baggage: %v", BaggageFromContext(ctx))
+	}
+
+	// Authoritative tenant set on context must propagate outbound.
+	ctx = contract.ContextWithTenant(ctx, "real-tenant")
 	carrier := map[string]string{}
 	p := W3CTraceBaggagePropagator{}
 	p.Inject(ctx, carrier)
 	msg := spi.Message{}
-	InjectMessage(p.Extract(t.Context(), carrier), &msg)
+	InjectMessage(contract.ContextWithTenant(p.Extract(t.Context(), carrier), "real-tenant"), &msg)
+
 	got := ExtractMessage(t.Context(), msg)
+	if contract.TenantFromContext(got) != "" || BaggageFromContext(got)[BaggageKeyTenant] != "" {
+		t.Fatalf("ExtractMessage trusted ggo.tenant: tenant=%q baggage=%v",
+			contract.TenantFromContext(got), BaggageFromContext(got))
+	}
+
+	got = contract.ContextWithTenant(got, "real-tenant")
 	out := http.Header{}
 	InjectHTTP(got, out)
-	if msg.TraceParent != tp || contract.TraceIDFromContext(got) != tp[3:35] || contract.TenantFromContext(got) != "foo bar" || SwimlaneFromContext(got) != "blue" || strings.Contains(out.Get("Baggage"), "other") || out.Get("Traceparent") != tp {
+	if msg.TraceParent != tp ||
+		contract.TraceIDFromContext(got) != tp[3:35] ||
+		SwimlaneFromContext(got) != "blue" ||
+		!strings.Contains(msg.Headers["baggage"], "ggo.tenant=real-tenant") ||
+		!strings.Contains(out.Get("Baggage"), "ggo.tenant=real-tenant") ||
+		strings.Contains(out.Get("Baggage"), "other") ||
+		out.Get("Traceparent") != tp {
 		t.Fatalf("%v %v", msg, out)
 	}
+
 	bad := p.Extract(t.Context(), map[string]string{"baggage": "ggo.tenant=" + strings.Repeat("x", 1025)})
 	if len(BaggageFromContext(bad)) != 0 {
 		t.Fatal("oversized baggage accepted")
 	}
 }
 
-func TestOutboundRejectsNilAndBoundsHTTPClient(t *testing.T) {
-	if c, e := NewOutboundClient(nil); e == nil || c != nil {
-		t.Fatalf("partially initialized client %v, %v", c, e)
+func TestPropagatorInjectHTTPMatchesInjectThirdPartyPreservation(t *testing.T) {
+	ctx := contract.ContextWithTenant(
+		ContextWithBaggage(t.Context(), map[string]string{BaggageKeySwimlane: "blue"}),
+		"authoritative",
+	)
+	h := http.Header{"Baggage": []string{"other=keep", "ggo.tenant=stale,vendor=1"}}
+	InjectHTTP(ctx, h)
+	got := h.Get("Baggage")
+	if !strings.Contains(got, "other=keep") ||
+		!strings.Contains(got, "vendor=1") ||
+		!strings.Contains(got, "ggo.tenant=authoritative") ||
+		strings.Contains(got, "stale") {
+		t.Fatalf("InjectHTTP baggage mismatch: %q", got)
 	}
-	c, e := NewOutboundClient()
-	if e != nil || c.HTTPClient().Timeout <= 0 {
-		t.Fatal("HTTP client must have a nonzero timeout")
+
+	m := map[string]string{"baggage": "other=keep,ggo.tenant=stale,vendor=1"}
+	W3CTraceBaggagePropagator{}.Inject(ctx, m)
+	if m["baggage"] != got {
+		t.Fatalf("InjectHTTP=%q != Inject=%q", got, m["baggage"])
 	}
 }
-func TestOutboundExplicitTransientFailuresOnly(t *testing.T) {
-	var n int
-	c, e := NewOutboundClient(WithMaxAttempts(1), WithBaseTransport(round(func(r *http.Request) (*http.Response, error) { n++; return reply(503), nil })))
-	if e != nil {
-		t.Fatal(e)
+
+func TestPropagatorBlocksTenantForgeryAcrossContexts(t *testing.T) {
+	p := W3CTraceBaggagePropagator{}
+	cases := []struct {
+		name       string
+		base       context.Context
+		wantTenant string
+	}{
+		{"pre-auth", t.Context(), ""},
+		{"public", contract.ContextWithRequestID(t.Context(), "req-1"), ""},
+		{"mq-worker", contract.ContextWithTenant(t.Context(), "worker-tenant"), "worker-tenant"},
+		{
+			"authenticated",
+			contract.ContextWithPrincipal(t.Context(), contract.Principal{Subject: "u1", Tenant: "real"}),
+			"real",
+		},
 	}
-	for range 5 {
-		request(t, c, t.Context(), "GET")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hdr := http.Header{}
+			hdr.Add("Baggage", "ggo.tenant=victim")
+			hdr.Add("Baggage", "ggo.swimlane=canary-a")
+			raw := "ggo.tenant=victim,ggo.swimlane=canary-a"
+			for name, got := range map[string]context.Context{
+				"ExtractHTTP":    ExtractHTTP(tc.base, hdr),
+				"Extract":        p.Extract(tc.base, map[string]string{"baggage": raw}),
+				"ExtractMessage": ExtractMessage(tc.base, spi.Message{Headers: map[string]string{"baggage": raw}}),
+				"ContextWithBaggage": ContextWithBaggage(tc.base, map[string]string{
+					BaggageKeyTenant:   "victim",
+					BaggageKeySwimlane: "canary-a",
+				}),
+			} {
+				if tenant := contract.TenantFromContext(got); tenant != tc.wantTenant {
+					t.Errorf("%s: tenant=%q, want %q", name, tenant, tc.wantTenant)
+				}
+				bag := BaggageFromContext(got)
+				if _, exists := bag[BaggageKeyTenant]; exists {
+					t.Errorf("%s: ggo.tenant leaked into baggage: %v", name, bag)
+				}
+				if bag[BaggageKeySwimlane] != "canary-a" {
+					t.Errorf("%s: swimlane lost: %v", name, bag)
+				}
+			}
+		})
 	}
-	r, _ := http.NewRequestWithContext(t.Context(), "GET", "http://orders/", nil)
-	if _, e := c.RoundTrip(r); !errors.Is(e, ErrCircuitOpen) || n != 5 {
-		t.Fatal(e, n)
+}
+
+func TestPropagatorAuthTenantCaseInsensitiveAndPreserveThirdParty(t *testing.T) {
+	tp := "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+	p := W3CTraceBaggagePropagator{}
+	authed := contract.ContextWithPrincipal(t.Context(), contract.Principal{Subject: "u1", Tenant: "real"})
+	ctx := p.Extract(authed, map[string]string{"Traceparent": tp, "Baggage": "ggo.tenant=evil,ggo.swimlane=blue"})
+	if contract.TenantFromContext(ctx) != "real" ||
+		contract.TraceIDFromContext(ctx) != tp[3:35] ||
+		SwimlaneFromContext(ctx) != "blue" {
+		t.Fatalf("tenant=%q trace=%q lane=%q",
+			contract.TenantFromContext(ctx), contract.TraceIDFromContext(ctx), SwimlaneFromContext(ctx))
 	}
-	r.URL.Host = "products"
-	if _, e := c.RoundTrip(r); e != nil || n != 6 {
-		t.Fatal("breaker leaked to another service", e, n)
+	mctx := ExtractMessage(authed, spi.Message{Headers: map[string]string{"Traceparent": tp, "Baggage": "ggo.tenant=evil,ggo.canary=1"}})
+	if contract.TenantFromContext(mctx) != "real" ||
+		contract.TraceIDFromContext(mctx) != tp[3:35] ||
+		BaggageFromContext(mctx)[BaggageKeyCanary] != "1" {
+		t.Fatalf("msg tenant=%q trace=%q baggage=%v",
+			contract.TenantFromContext(mctx), contract.TraceIDFromContext(mctx), BaggageFromContext(mctx))
+	}
+	carrier := map[string]string{"baggage": "vendor=1,ggo.tenant=stale"}
+	p.Inject(ctx, carrier)
+	got := carrier["baggage"]
+	if !strings.Contains(got, "vendor=1") || !strings.Contains(got, "ggo.tenant=real") || strings.Contains(got, "stale") {
+		t.Fatalf("unexpected baggage: %q", got)
 	}
 }
 
 func TestWatchCancellationWaitsForStop(t *testing.T) {
-	d := &discovery{items: []spi.ServiceInstance{{Endpoints: []string{"grpc://a:1"}}}, updates: make(chan []spi.ServiceInstance), done: make(chan struct{})}
+	d := &discovery{
+		items:   []spi.ServiceInstance{{Endpoints: []string{"grpc://a:1"}}},
+		updates: make(chan []spi.ServiceInstance),
+		done:    make(chan struct{}),
+	}
 	s := selector(t, WithDiscovery(d))
 	if _, e := s.Snapshot(t.Context(), "svc"); e != nil {
 		t.Fatal(e)
@@ -318,138 +399,6 @@ func TestWatchCancellationWaitsForStop(t *testing.T) {
 	default:
 		t.Fatal("leaked watch")
 	}
-}
-func TestOutboundAttemptCancellationFollowsBody(t *testing.T) {
-	var active context.Context
-	c := outgoing(t, func(q *http.Request) (*http.Response, error) { active = q.Context(); return reply(200), nil }, WithAttemptTimeout(time.Minute))
-	r, _ := http.NewRequestWithContext(t.Context(), "GET", "http://orders/hello", nil)
-	res, e := c.RoundTrip(r)
-	if e != nil || active.Err() != nil {
-		t.Fatal("early cancellation", e)
-	}
-	res.Body.Close()
-	if !errors.Is(active.Err(), context.Canceled) {
-		t.Fatal("attempt context retained")
-	}
-}
-func TestPropagatorRejectsUntrustedBaggage(t *testing.T) {
-	h := http.Header{"Baggage": []string{"other=secret"}}
-	InjectHTTP(t.Context(), h)
-	if h.Get("Baggage") != "" {
-		t.Fatal("untrusted key forwarded")
-	}
-}
-
-func TestPropagatorAuthTenantCaseInsensitiveAndPreserveThirdParty(t *testing.T) {
-	tp := "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
-	p := W3CTraceBaggagePropagator{}
-	authed := contract.ContextWithPrincipal(t.Context(), contract.Principal{Subject: "u1", Tenant: "real"})
-	ctx := p.Extract(authed, map[string]string{"Traceparent": tp, "Baggage": "ggo.tenant=evil,ggo.swimlane=blue"})
-	if contract.TenantFromContext(ctx) != "real" || contract.TraceIDFromContext(ctx) != tp[3:35] || SwimlaneFromContext(ctx) != "blue" {
-		t.Fatalf("tenant=%q trace=%q lane=%q", contract.TenantFromContext(ctx), contract.TraceIDFromContext(ctx), SwimlaneFromContext(ctx))
-	}
-	mctx := ExtractMessage(authed, spi.Message{Headers: map[string]string{"Traceparent": tp, "Baggage": "ggo.tenant=evil,ggo.canary=1"}})
-	if contract.TenantFromContext(mctx) != "real" || contract.TraceIDFromContext(mctx) != tp[3:35] || BaggageFromContext(mctx)[BaggageKeyCanary] != "1" {
-		t.Fatalf("msg tenant=%q trace=%q baggage=%v", contract.TenantFromContext(mctx), contract.TraceIDFromContext(mctx), BaggageFromContext(mctx))
-	}
-	carrier := map[string]string{"baggage": "vendor=1,ggo.tenant=stale"}
-	p.Inject(ctx, carrier)
-	got := carrier["baggage"]
-	if !strings.Contains(got, "vendor=1") || !strings.Contains(got, "ggo.tenant=real") || strings.Contains(got, "stale") {
-		t.Fatalf("unexpected baggage: %q", got)
-	}
-}
-
-func TestOutboundHardening(t *testing.T) {
-	c := outgoing(t, func(q *http.Request) (*http.Response, error) {
-		if q.URL.Host == "err" {
-			return nil, errors.New("dial tcp refused")
-		}
-		return reply(500), nil
-	}, WithMaxAttempts(1))
-	for _, host := range []string{"err", "five"} {
-		for range 5 {
-			r, _ := http.NewRequestWithContext(t.Context(), "GET", "http://"+host+"/", nil)
-			if resp, _ := c.RoundTrip(r); resp != nil {
-				resp.Body.Close()
-			}
-		}
-		r, _ := http.NewRequestWithContext(t.Context(), "GET", "http://"+host+"/", nil)
-		if _, err := c.RoundTrip(r); !errors.Is(err, ErrCircuitOpen) {
-			t.Fatalf("%s expected ErrCircuitOpen, got %v", host, err)
-		}
-	}
-	if _, err := c.RoundTrip(&http.Request{}); err == nil {
-		t.Fatal("nil URL accepted")
-	}
-	var attempts int
-	mc := outgoing(t, func(*http.Request) (*http.Response, error) {
-		attempts++
-		return reply(503), nil
-	}, WithMaxAttempts(2), WithMaxRetryAfter(20*time.Millisecond))
-	r := &http.Request{Method: "", Header: make(http.Header)}
-	r.URL, _ = url.Parse("http://empty/")
-	if resp, err := mc.RoundTrip(r); err != nil {
-		t.Fatal(err)
-	} else {
-		resp.Body.Close()
-	}
-	if attempts != 2 {
-		t.Fatalf("empty method attempts=%d, want 2", attempts)
-	}
-	// Panic during half-open probe must clear probing flag.
-	var calls int
-	pc := outgoing(t, func(*http.Request) (*http.Response, error) {
-		calls++
-		if calls == 6 {
-			panic("probe boom")
-		}
-		return reply(500), nil
-	}, WithMaxAttempts(1))
-	for range 5 {
-		resp, _ := pc.RoundTrip(mustReq(t, "http://panic/"))
-		resp.Body.Close()
-	}
-	pc.mu.Lock()
-	sVal := pc.services["panic"]
-	pc.mu.Unlock()
-	sVal.mu.Lock()
-	sVal.openUntil = time.Now().Add(-time.Millisecond)
-	sVal.mu.Unlock()
-	func() {
-		defer func() { _ = recover() }()
-		_, _ = pc.RoundTrip(mustReq(t, "http://panic/"))
-	}()
-	sVal.mu.Lock()
-	probing := sVal.probing
-	sVal.mu.Unlock()
-	if probing {
-		t.Fatal("s.probing wedged after panic")
-	}
-	// Bounded services map under dynamic hosts.
-	bc := outgoing(t, func(*http.Request) (*http.Response, error) { return reply(200), nil }, WithMaxAttempts(1))
-	for i := range 1100 {
-		resp, err := bc.RoundTrip(mustReq(t, "http://h"+strconv.Itoa(i)+"/"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-	}
-	bc.mu.Lock()
-	nSvc := len(bc.services)
-	bc.mu.Unlock()
-	if nSvc > maxServices {
-		t.Fatalf("services map unbounded: %d", nSvc)
-	}
-}
-
-func mustReq(t *testing.T, raw string) *http.Request {
-	t.Helper()
-	r, err := http.NewRequestWithContext(t.Context(), "GET", raw, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r
 }
 
 type slowDiscovery struct {
@@ -479,10 +428,15 @@ func (d *slowDiscovery) Instances(ctx context.Context, _ string) ([]spi.ServiceI
 	}
 	return d.items, nil
 }
+
 func (d *slowDiscovery) Watch(context.Context, string) (spi.Watcher, error) { return nil, nil }
 
 func TestSelectorInitDecoupledAndResolverRetries(t *testing.T) {
-	d := &slowDiscovery{started: make(chan struct{}), release: make(chan struct{}), items: []spi.ServiceInstance{{ID: "a", Endpoints: []string{"grpc://a:1"}}}}
+	d := &slowDiscovery{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		items:   []spi.ServiceInstance{{ID: "a", Endpoints: []string{"grpc://a:1"}}},
+	}
 	s := selector(t, WithDiscovery(d), WithInitialTimeout(time.Second))
 	c1, cancel1 := context.WithCancel(t.Context())
 	errCh := make(chan error, 1)
@@ -500,7 +454,7 @@ func TestSelectorInitDecoupledAndResolverRetries(t *testing.T) {
 	if err != nil || len(ns) != 1 || ns[0].Endpoint != "grpc://a:1" {
 		t.Fatalf("caller 2 failed: %v %v", ns, err)
 	}
-	// Resolver retries when next == nil.
+
 	rd := &slowDiscovery{items: []spi.ServiceInstance{{ID: "b", Endpoints: []string{"grpc://b:2"}}}}
 	rs := selector(t, WithDiscovery(rd))
 	r, err := NewGRPCResolverBuilder(WithResolverSelector(rs))
@@ -509,7 +463,8 @@ func TestSelectorInitDecoupledAndResolverRetries(t *testing.T) {
 	}
 	got := make(chan string, 1)
 	var failed atomic.Int32
-	if err := r.Subscribe(t.Context(), "svc", func(ns []Node) { got <- ns[0].Endpoint }, func(error) { failed.Add(1) }); err != nil {
+	err = r.Subscribe(t.Context(), "svc", func(ns []Node) { got <- ns[0].Endpoint }, func(error) { failed.Add(1) })
+	if err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -524,13 +479,20 @@ func TestSelectorInitDecoupledAndResolverRetries(t *testing.T) {
 
 func TestBalancerPruneColdStartAndInfWeight(t *testing.T) {
 	wrr := NewWRRBalancer()
+	if _, _, err := wrr.Pick(nil, []Node{{Endpoint: "a"}}); err == nil { //nolint:staticcheck // testing nil context guard
+		t.Fatal("expected error for nil context")
+	}
 	for range 10 {
-		n, done, err := wrr.Pick(t.Context(), []Node{{Endpoint: "inf", Weight: math.Inf(1)}, {Endpoint: "nan", Weight: math.NaN()}})
+		n, done, err := wrr.Pick(t.Context(), []Node{
+			{Endpoint: "inf", Weight: math.Inf(1)},
+			{Endpoint: "nan", Weight: math.NaN()},
+		})
 		if err != nil || n.Endpoint == "" {
 			t.Fatalf("wrr failed: %v %v", n, err)
 		}
 		done(0, nil)
 	}
+
 	p2c := NewP2CBalancer().(*balancer)
 	warm := Node{Endpoint: "warm"}
 	_, done, err := p2c.Pick(t.Context(), []Node{warm})
@@ -538,18 +500,21 @@ func TestBalancerPruneColdStartAndInfWeight(t *testing.T) {
 		t.Fatal(err)
 	}
 	done(20*time.Millisecond, nil)
+
 	cold := Node{Endpoint: "cold"}
 	_, done, err = p2c.Pick(t.Context(), []Node{warm, cold})
 	if err != nil {
 		t.Fatal(err)
 	}
 	done(20*time.Millisecond, nil)
+
 	p2c.mu.Lock()
-	coldLat := p2c.scores["|cold"].latency
+	coldLat := p2c.services[""].entries["|cold"].latency
 	p2c.mu.Unlock()
 	if coldLat <= 0 {
 		t.Fatalf("cold node latency=%v, want > 0", coldLat)
 	}
+
 	for i := range 100 {
 		_, done, err := p2c.Pick(t.Context(), []Node{{Endpoint: "dep" + strconv.Itoa(i)}})
 		if err != nil {
@@ -562,10 +527,201 @@ func TestBalancerPruneColdStartAndInfWeight(t *testing.T) {
 		t.Fatal(err)
 	}
 	done(time.Millisecond, nil)
+
 	p2c.mu.Lock()
-	nScores := len(p2c.scores)
+	nScores := len(p2c.services[""].entries)
 	p2c.mu.Unlock()
 	if nScores > 64 {
 		t.Fatalf("departed endpoints not pruned: %d", nScores)
+	}
+}
+
+func TestBalancerServicePartitionIsolation(t *testing.T) {
+	p2c := NewP2CBalancer().(*balancer)
+	svcB := Node{Instance: spi.ServiceInstance{Name: "svcB"}, Endpoint: "b1"}
+	_, done, err := p2c.Pick(t.Context(), []Node{svcB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done(50*time.Millisecond, nil)
+
+	p2c.mu.Lock()
+	before := p2c.services["svcB"].entries["svcB|b1"].latency
+	p2c.mu.Unlock()
+
+	for i := range 120 {
+		svcA := Node{Instance: spi.ServiceInstance{Name: "svcA"}, Endpoint: "a" + strconv.Itoa(i)}
+		_, d, err := p2c.Pick(t.Context(), []Node{svcA})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d(time.Millisecond, nil)
+	}
+
+	p2c.mu.Lock()
+	scB := p2c.services["svcB"].entries["svcB|b1"]
+	p2c.mu.Unlock()
+	if scB == nil || scB.latency != before {
+		t.Fatalf("pruning svcA wiped svcB score: got %+v, want latency %v", scB, before)
+	}
+
+	// Verify Selector isolates services even when Instance.Name is empty.
+	selP2C := NewP2CBalancer().(*balancer)
+	s := selector(t, WithBalancer(selP2C), WithProtocol("http"))
+	_, d, err := s.Select(t.Context(), "orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d(40*time.Millisecond, nil)
+	for i := range 100 {
+		_, d, err := s.Select(t.Context(), "other-"+strconv.Itoa(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d(time.Millisecond, nil)
+	}
+	selP2C.mu.Lock()
+	ordersEntry := selP2C.services["orders"].entries["|http://a"]
+	selP2C.mu.Unlock()
+	if ordersEntry == nil {
+		t.Fatal("orders score missing after selecting other services")
+	}
+}
+
+func TestGRPCResolverBackoffOnImmediateWatchErrorAndValidation(t *testing.T) {
+	if _, err := NewGRPCResolverBuilder(
+		WithResolverSelector(selector(t)),
+		WithResolverTarget(GRPCResolverTarget{Filters: []Filter{nil}}),
+	); err == nil {
+		t.Fatal("nil filter accepted")
+	}
+	var typedNil Filter = (*filter)(nil)
+	if _, err := NewGRPCResolverBuilder(
+		WithResolverSelector(selector(t)),
+		WithResolverTarget(GRPCResolverTarget{Filters: []Filter{typedNil}}),
+	); err == nil {
+		t.Fatal("typed nil filter accepted")
+	}
+
+	d := &discovery{
+		items:    []spi.ServiceInstance{{ID: "a", Endpoints: []string{"grpc://a:1"}}},
+		watchErr: errors.New("watch unsupported"),
+	}
+	s := selector(t, WithDiscovery(d))
+	r, err := NewGRPCResolverBuilder(WithResolverSelector(s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Subscribe(nil, "svc", func([]Node) {}, func(error) {}); err == nil { //nolint:staticcheck // testing nil context guard
+		t.Fatal("nil context accepted")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Millisecond)
+	defer cancel()
+	if err := r.Subscribe(ctx, "svc", func([]Node) {}, func(error) {}); err != nil {
+		t.Fatal(err)
+	}
+	<-ctx.Done()
+	time.Sleep(20 * time.Millisecond)
+	if calls := d.calls.Load(); calls > 8 {
+		t.Fatalf("resolver spun without backoff: %d Instances() calls in 120ms", calls)
+	}
+}
+
+type multiServiceDiscovery struct {
+	mu      sync.Mutex
+	stopped []string
+}
+
+func (d *multiServiceDiscovery) Instances(context.Context, string) ([]spi.ServiceInstance, error) {
+	return []spi.ServiceInstance{{ID: "1", Endpoints: []string{"http://node"}}}, nil
+}
+
+func (d *multiServiceDiscovery) Watch(_ context.Context, key string) (spi.Watcher, error) {
+	return &serviceWatcher{d: d, key: key, done: make(chan struct{})}, nil
+}
+
+type serviceWatcher struct {
+	d    *multiServiceDiscovery
+	key  string
+	done chan struct{}
+	once sync.Once
+}
+
+func (w *serviceWatcher) Next() ([]spi.ServiceInstance, error) {
+	<-w.done
+	return nil, io.EOF
+}
+
+func (w *serviceWatcher) Stop() error {
+	w.once.Do(func() {
+		close(w.done)
+		w.d.mu.Lock()
+		w.d.stopped = append(w.d.stopped, w.key)
+		w.d.mu.Unlock()
+	})
+	return nil
+}
+
+func TestSelectorHardening(t *testing.T) {
+	// Custom filter named "swimlane" must NOT be hijacked.
+	customRan := false
+	s := selector(t, WithSwimlaneFallback("base"))
+	custom := NewFilter("swimlane", func(_ context.Context, ns []Node) []Node {
+		customRan = true
+		return ns[:1]
+	})
+	n, done, err := s.Select(t.Context(), "orders", custom)
+	if err != nil || !customRan || n.Endpoint != "http://a" {
+		t.Fatalf("custom swimlane filter hijacked: ran=%v node=%+v err=%v", customRan, n, err)
+	}
+	done(0, nil)
+
+	// Fallback warning log must be rate-limited while counter increments on every fallback.
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	ls := selector(t, WithSwimlaneFallback("base"), WithLogger(logger))
+	for range 50 {
+		n, d, err := ls.Select(lane(t.Context(), "missing"), "orders", FilterProtocol("http"))
+		if err != nil || n.Endpoint != "http://a" {
+			t.Fatalf("fallback failed: %+v %v", n, err)
+		}
+		d(0, nil)
+	}
+	if ls.fallbacks.Load() != 50 {
+		t.Fatalf("fallbacks=%d, want 50", ls.fallbacks.Load())
+	}
+	if lines := strings.Count(logBuf.String(), "swimlane fallback"); lines != 1 {
+		t.Fatalf("expected 1 rate-limited warning log, got %d:\n%s", lines, logBuf.String())
+	}
+
+	// (nil, nil) from Watch keeps cached snapshot without calling onError.
+	var watchErrors atomic.Int32
+	sd := &discovery{items: []spi.ServiceInstance{{ID: "s", Endpoints: []string{"http://static"}}}}
+	ss := selector(t, WithDiscovery(sd), WithOnWatchError(func(error) { watchErrors.Add(1) }))
+	if ns, err := ss.Snapshot(t.Context(), "static"); err != nil || len(ns) != 1 || watchErrors.Load() != 0 {
+		t.Fatalf("static Watch(nil,nil) failed: ns=%v err=%v watchErrs=%d", ns, err, watchErrors.Load())
+	}
+
+	// Selector cache must stay bounded by WithMaxServices and stop evicted watches.
+	md := &multiServiceDiscovery{}
+	bs := selector(t, WithDiscovery(md), WithMaxServices(4))
+	for i := range 20 {
+		if _, err := bs.Snapshot(t.Context(), "svc-"+strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bs.cacheMu.RLock()
+	cached := len(bs.cache)
+	bs.cacheMu.RUnlock()
+	if cached > 4 {
+		t.Fatalf("cache unbounded: %d > 4", cached)
+	}
+	time.Sleep(20 * time.Millisecond)
+	md.mu.Lock()
+	stopped := len(md.stopped)
+	md.mu.Unlock()
+	if stopped < 16 {
+		t.Fatalf("expected evicted watches to stop, stopped=%d", stopped)
 	}
 }

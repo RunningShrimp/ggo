@@ -3,10 +3,6 @@ package httpx
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
-	"io"
-	"mime"
-	"mime/multipart"
 	"net/http"
 	"sync"
 
@@ -29,6 +25,7 @@ const maxPooledBuf = 64 << 10
 var respBufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 
 func getBuf() *bytes.Buffer { return respBufPool.Get().(*bytes.Buffer) }
+
 func putBuf(b *bytes.Buffer) {
 	if b.Cap() <= maxPooledBuf {
 		b.Reset()
@@ -52,28 +49,4 @@ func (jsonResponseCodec) Encode(w http.ResponseWriter, _ *http.Request, status i
 	w.WriteHeader(status)
 	_, err := w.Write(buf.Bytes())
 	return err
-}
-
-// Stream writes a streaming response with flush backed by http.NewResponseController.
-func Stream(w http.ResponseWriter, status int, contentType string, fn func(out io.Writer, flush func() error) error) error {
-	if contentType != "" {
-		w.Header().Set("Content-Type", contentType)
-	}
-	w.WriteHeader(status)
-	return fn(w, http.NewResponseController(w).Flush)
-}
-
-// BindMultipart validates multipart/form-data Content-Type and preserves MaxBytesError as 413.
-func BindMultipart(r *http.Request, maxMemory int64) (*multipart.Form, error) {
-	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "multipart/form-data" {
-		return nil, &statusError{http.StatusBadRequest, contract.NewError(contract.KindInvalidArgument, "INVALID_MULTIPART", "expected multipart/form-data")}
-	}
-	if err := r.ParseMultipartForm(maxMemory); err != nil {
-		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) {
-			return nil, &statusError{http.StatusRequestEntityTooLarge, contract.NewError(contract.KindInvalidArgument, "PAYLOAD_TOO_LARGE", "request body too large")}
-		}
-		return nil, &statusError{http.StatusBadRequest, contract.NewError(contract.KindInvalidArgument, "INVALID_MULTIPART", "invalid multipart form")}
-	}
-	return r.MultipartForm, nil
 }

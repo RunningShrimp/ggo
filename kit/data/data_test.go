@@ -303,3 +303,70 @@ func TestTxManagerIgnoresErrTxDoneAfterCancel(t *testing.T) {
 		t.Fatalf("expected ErrTxDone surfaced when ctx active, got %v", err)
 	}
 }
+
+func TestDataNestedTxOptionsNilGuardsMaxIdleZeroAndValidationErrors(t *testing.T) {
+	newStub(t, "edges")
+	d, err := data.NewDB(
+		t.Context(),
+		data.WithDriver("ggo_mem_v5"),
+		data.WithDSN("edges"),
+		data.WithMaxOpenConns(2),
+		data.WithMaxIdleConns(0),
+		data.WithConnMaxLifetime(time.Minute),
+		data.WithConnMaxIdleTime(30*time.Second),
+	)
+	if err != nil {
+		t.Fatalf("expected WithMaxIdleConns(0) accepted, got %v", err)
+	}
+	defer func() { _ = d.OnStop(t.Context()) }()
+	//lint:ignore SA1012 intentionally verifying nil context guard
+	if err := d.Health(nil); err == nil {
+		t.Fatal("expected Health(nil) error")
+	}
+
+	// Descriptive NewDB validation errors.
+	if _, err := data.NewDB(t.Context(), data.WithDriver("ggo_mem_v5")); err == nil || !strings.Contains(err.Error(), "dsn") {
+		t.Fatalf("expected descriptive missing dsn error, got %v", err)
+	}
+	if _, err := data.NewDB(
+		t.Context(),
+		data.WithDriver("ggo_mem_v5"),
+		data.WithDSN("edges"),
+		data.WithMaxOpenConns(1),
+		data.WithMaxIdleConns(2),
+		data.WithConnMaxLifetime(time.Minute),
+		data.WithConnMaxIdleTime(30*time.Second),
+	); err == nil || !strings.Contains(err.Error(), "maxIdle") {
+		t.Fatalf("expected descriptive maxIdle error, got %v", err)
+	}
+
+	tm, err := data.NewTxManager(data.WithDB(d.SQL()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tm.WithinTx(t.Context(), nil); err == nil {
+		t.Fatal("expected nil tx func error")
+	}
+
+	// Nested incompatible ReadOnly and Isolation rejected when !Savepoint.
+	err = tm.WithinTx(t.Context(), func(ctx context.Context) error {
+		if e := tm.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithIsolation(sql.LevelSerializable)); e == nil {
+			t.Fatal("expected incompatible nested isolation rejected")
+		}
+		if e := tm.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithReadOnly(true)); e == nil {
+			t.Fatal("expected nested read-only inside read-write rejected")
+		}
+		return tm.WithinTx(ctx, func(context.Context) error { return nil })
+	}, spi.WithIsolation(sql.LevelReadCommitted))
+	if err != nil {
+		t.Fatalf("compatible nested tx failed: %v", err)
+	}
+
+	// Default nested tx inside read-only outer tx still succeeds.
+	err = tm.WithinTx(t.Context(), func(ctx context.Context) error {
+		return tm.WithinTx(ctx, func(context.Context) error { return nil })
+	}, spi.WithReadOnly(true))
+	if err != nil {
+		t.Fatalf("default nested tx inside read-only outer failed: %v", err)
+	}
+}

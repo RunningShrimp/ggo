@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/RunningShrimp/ggo/core/contract"
 )
 
 func TestWriteTimeoutZeroIsExplicitOnly(t *testing.T) {
@@ -101,5 +103,24 @@ func TestServeTLSAndCleartextHTTP2(t *testing.T) {
 				t.Fatalf("bad response %s %s", resp.Status, resp.Proto)
 			}
 		})
+	}
+}
+
+func TestWrapBuiltinClearsPrincipalAndSetsPattern(t *testing.T) {
+	var gotTenant, gotPat string
+	var gotHasPrincipal bool
+	h := wrapBuiltin("/healthz", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotTenant = contract.TenantFromContext(r.Context())
+		_, gotHasPrincipal = contract.PrincipalFromContext(r.Context())
+		gotPat = RoutePattern(r.Context())
+		w.WriteHeader(http.StatusOK)
+	}), true)
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	st := &reqState{}
+	ctx := contract.ContextWithPrincipal(req.Context(), contract.Principal{Subject: "spoof", Tenant: "stale"})
+	ctx = context.WithValue(ctx, reqStateKey{}, st)
+	h.ServeHTTP(httptest.NewRecorder(), req.WithContext(ctx))
+	if gotHasPrincipal || gotTenant != "" || gotPat != "/healthz" {
+		t.Fatalf("hasPrincipal=%v tenant=%q pat=%q", gotHasPrincipal, gotTenant, gotPat)
 	}
 }

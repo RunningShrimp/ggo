@@ -257,3 +257,168 @@ func TestPoolOnErrorPanicRetryOverflowAndDrainCancel(t *testing.T) {
 		t.Fatal("Serve did not exit after drain")
 	}
 }
+
+func TestPoolNilContextCancelSkipsQueuedAndPreservesPrincipalTenant(t *testing.T) {
+	pool, err := jobs.NewPool(jobs.WithConcurrency(1), jobs.WithQueueSize(4), jobs.WithDrainTimeout(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	//lint:ignore SA1012 intentionally verifying nil context guards
+	if err := pool.Serve(nil); err == nil {
+		t.Fatal("expected Serve(nil) error")
+	}
+	//lint:ignore SA1012 intentionally verifying nil context guards
+	if err := pool.Drain(nil); err == nil {
+		t.Fatal("expected Drain(nil) error")
+	}
+
+	// Serve cancellation stops unstarted queued jobs and cancels active job.
+	p1, err := jobs.NewPool(jobs.WithConcurrency(1), jobs.WithQueueSize(4), jobs.WithDrainTimeout(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	var queuedRan atomic.Int32
+	if err := p1.Register("first", func(ctx context.Context, _ jobs.Job) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p1.Register("second", func(context.Context, jobs.Job) error {
+		queuedRan.Add(1)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	if err := p1.Enqueue(ctx, jobs.Job{Type: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p1.Enqueue(ctx, jobs.Job{Type: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- p1.Serve(ctx) }()
+	<-started
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Serve returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Serve did not exit after cancel")
+	}
+	if queuedRan.Load() != 0 {
+		t.Fatalf("unstarted queued job ran after Serve cancel: %d", queuedRan.Load())
+	}
+
+	// Drain timeout also skips unstarted queued jobs.
+	p2, err := jobs.NewPool(jobs.WithConcurrency(1), jobs.WithQueueSize(4), jobs.WithDrainTimeout(30*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	started2 := make(chan struct{})
+	var queuedRan2 atomic.Int32
+	if err := p2.Register("first", func(ctx context.Context, _ jobs.Job) error {
+		close(started2)
+		<-ctx.Done()
+		return ctx.Err()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p2.Register("second", func(context.Context, jobs.Job) error {
+		queuedRan2.Add(1)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx2, cancel2 := context.WithCancel(t.Context())
+	defer cancel2()
+	if err := p2.Enqueue(ctx2, jobs.Job{Type: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p2.Enqueue(ctx2, jobs.Job{Type: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	done2 := make(chan error, 1)
+	go func() { done2 <- p2.Serve(ctx2) }()
+	<-started2
+	if err := p2.Drain(t.Context()); err == nil {
+		t.Fatal("expected Drain timeout error")
+	}
+	<-done2
+	if queuedRan2.Load() != 0 {
+		t.Fatalf("unstarted queued job ran after Drain timeout: %d", queuedRan2.Load())
+	}
+
+	// Enqueue preserves Principal and Tenant into handler and invoker middleware.
+	var metaHasPrincipal bool
+	var metaSubj, gotSubj, gotTenant, gotTenantOnly string
+	p3, err := jobs.NewPool(
+		jobs.WithConcurrency(1),
+		jobs.WithQueueSize(4),
+		jobs.WithDrainTimeout(time.Second),
+		jobs.WithInvokerMiddleware(func(next spi.Invoker) spi.Invoker {
+			return func(ctx context.Context, m *spi.CallMeta, in any) (any, error) {
+				if m.HasPrincipal {
+					metaHasPrincipal = true
+					metaSubj = m.Principal.Subject
+				}
+				return next(ctx, m, in)
+			}
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotCh := make(chan struct{}, 2)
+	if err := p3.Register("auth", func(ctx context.Context, _ jobs.Job) error {
+		if p, ok := contract.PrincipalFromContext(ctx); ok {
+			gotSubj = p.Subject
+		}
+		gotTenant = contract.TenantFromContext(ctx)
+		gotCh <- struct{}{}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p3.Register("tenant_only", func(ctx context.Context, _ jobs.Job) error {
+		gotTenantOnly = contract.TenantFromContext(ctx)
+		gotCh <- struct{}{}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	authCtx := contract.ContextWithPrincipal(t.Context(), contract.Principal{Subject: "alice", Tenant: "t-auth"})
+	if err := p3.Enqueue(authCtx, jobs.Job{Type: "auth"}); err != nil {
+		t.Fatal(err)
+	}
+	tenantCtx := contract.ContextWithTenant(t.Context(), "t-only")
+	if err := p3.Enqueue(tenantCtx, jobs.Job{Type: "tenant_only"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx3, cancel3 := context.WithCancel(t.Context())
+	defer cancel3()
+	done3 := make(chan error, 1)
+	go func() { done3 <- p3.Serve(ctx3) }()
+	for range 2 {
+		select {
+		case <-gotCh:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for auth/tenant jobs")
+		}
+	}
+	if err := p3.Drain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	<-done3
+	if !metaHasPrincipal || metaSubj != "alice" || gotSubj != "alice" || gotTenant != "t-auth" || gotTenantOnly != "t-only" {
+		t.Fatalf(
+			"principal/tenant mismatch: meta=%v/%q subj=%q tenant=%q tenantOnly=%q",
+			metaHasPrincipal, metaSubj, gotSubj, gotTenant, gotTenantOnly,
+		)
+	}
+}

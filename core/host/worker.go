@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -23,38 +24,72 @@ type WorkerTransport struct {
 	once       sync.Once
 	started    atomic.Bool
 }
+
+// WorkerOption configures a WorkerTransport.
 type WorkerOption func(*WorkerTransport) error
 
+// WithWorkerName sets the worker transport name.
 func WithWorkerName(name string) WorkerOption {
 	return func(w *WorkerTransport) error { w.name = name; return nil }
 }
+
+// WithWorkerRun sets the pull loop function invoked by Serve.
 func WithWorkerRun(fn func(context.Context, <-chan struct{}) error) WorkerOption {
 	return func(w *WorkerTransport) error { w.run = fn; return nil }
 }
+
+// WithDrainTimeout sets the maximum time Drain waits for Serve to exit.
 func WithDrainTimeout(d time.Duration) WorkerOption {
 	return func(w *WorkerTransport) error { w.timeout = d; return nil }
 }
+
+// WithWorkerHealth sets the optional readiness hook for the worker.
 func WithWorkerHealth(fn func(context.Context) error) WorkerOption {
 	return func(w *WorkerTransport) error { w.health = fn; return nil }
 }
+
+// NewWorkerTransport constructs a validated WorkerTransport.
 func NewWorkerTransport(opts ...WorkerOption) (*WorkerTransport, error) {
 	w := &WorkerTransport{health: noop, timeout: 10 * time.Second, stop: make(chan struct{}), done: make(chan struct{})}
 	if err := contract.ApplyOptions(w, opts, "host: nil option"); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(w.name) == "" || w.run == nil || w.timeout <= 0 || w.health == nil {
-		return nil, errors.New("host: worker requires name, run, positive timeout and non-nil hooks")
+	if strings.TrimSpace(w.name) == "" {
+		return nil, errors.New("host: worker name must be non-empty")
+	}
+	if w.run == nil {
+		return nil, errors.New("host: worker run function must not be nil")
+	}
+	if w.timeout <= 0 {
+		return nil, errors.New("host: worker drain timeout must be positive")
+	}
+	if w.health == nil {
+		return nil, errors.New("host: worker health hook must not be nil")
 	}
 	return w, nil
 }
-func (w *WorkerTransport) Name() string                     { return w.name }
-func (w *WorkerTransport) Role() TransportRole              { return RoleWorker }
+
+// Name returns the worker name.
+func (w *WorkerTransport) Name() string { return w.name }
+
+// Role returns RoleWorker.
+func (w *WorkerTransport) Role() TransportRole { return RoleWorker }
+
+// Health executes the configured worker health probe.
 func (w *WorkerTransport) Health(ctx context.Context) error { return w.health(ctx) }
+
+// Bind returns an in-process endpoint descriptor for the worker.
 func (w *WorkerTransport) Bind(context.Context) (EndpointAddr, error) {
 	return EndpointAddr{Protocol: "inproc", Addr: w.name}, nil
 }
+
 func (w *WorkerTransport) signal() { w.once.Do(func() { close(w.stop) }) }
+
+// Serve runs the worker loop until stop is closed or ctx is canceled.
 func (w *WorkerTransport) Serve(ctx context.Context) (err error) {
+	if ctx == nil {
+		return errors.New("host: nil context")
+	}
 	if !w.started.CompareAndSwap(false, true) {
 		return nil
 	}
@@ -62,12 +97,18 @@ func (w *WorkerTransport) Serve(ctx context.Context) (err error) {
 	defer context.AfterFunc(ctx, w.signal)()
 	defer func() {
 		if rec := recover(); rec != nil {
-			err = fmt.Errorf("host: worker %s panicked: %v\n%s", w.name, rec, debug.Stack())
+			slog.ErrorContext(ctx, "worker panicked", "worker", w.name, "panic", rec, "stack", string(debug.Stack()))
+			err = fmt.Errorf("host: worker %s panicked: %v", w.name, rec)
 		}
 	}()
 	return w.run(ctx, w.stop)
 }
+
+// Drain signals the worker to stop and waits up to the configured drain timeout.
 func (w *WorkerTransport) Drain(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("host: nil context")
+	}
 	w.signal()
 	if w.started.CompareAndSwap(false, true) {
 		close(w.done)

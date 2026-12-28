@@ -150,29 +150,43 @@ type Delivery interface {
 	Ack(ctx context.Context) error
 	Nack(ctx context.Context, requeue bool) error
 }
+
+// SubscribeOptions holds resolved consumer subscription settings.
 type SubscribeOptions struct {
 	ConsumerGroup         string
 	Concurrency, Prefetch int // default 1 and 16, respectively
 }
+
+// SubscribeOption configures a DeliverySubscriber subscription.
 type SubscribeOption func(*SubscribeOptions) error
 
-func subscribeOpt(valid bool, set func(*SubscribeOptions)) SubscribeOption {
+func subscribeOpt(valid bool, msg string, set func(*SubscribeOptions)) SubscribeOption {
 	return func(o *SubscribeOptions) error {
-		if o == nil || !valid {
-			return errors.New("spi: invalid subscription option")
+		if o == nil {
+			return errors.New("spi: nil SubscribeOptions")
+		}
+		if !valid {
+			return errors.New(msg)
 		}
 		set(o)
 		return nil
 	}
 }
+
+// WithConsumerGroup sets the trimmed consumer group name.
 func WithConsumerGroup(group string) SubscribeOption {
-	return subscribeOpt(strings.TrimSpace(group) != "", func(o *SubscribeOptions) { o.ConsumerGroup = group })
+	g := strings.TrimSpace(group)
+	return subscribeOpt(g != "", "spi: consumer group must be non-empty", func(o *SubscribeOptions) { o.ConsumerGroup = g })
 }
+
+// WithConcurrency sets the number of concurrent delivery handlers.
 func WithConcurrency(n int) SubscribeOption {
-	return subscribeOpt(n > 0, func(o *SubscribeOptions) { o.Concurrency = n })
+	return subscribeOpt(n > 0, "spi: concurrency must be positive", func(o *SubscribeOptions) { o.Concurrency = n })
 }
+
+// WithPrefetch sets the broker prefetch buffer size.
 func WithPrefetch(n int) SubscribeOption {
-	return subscribeOpt(n > 0, func(o *SubscribeOptions) { o.Prefetch = n })
+	return subscribeOpt(n > 0, "spi: prefetch must be positive", func(o *SubscribeOptions) { o.Prefetch = n })
 }
 
 type DeliverySubscriber interface {

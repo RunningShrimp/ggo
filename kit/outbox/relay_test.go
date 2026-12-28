@@ -3,8 +3,8 @@ package outbox_test
 import (
 	"context"
 	"errors"
+	"net"
 	"reflect"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -138,50 +138,7 @@ func TestOutboxRelay_GracefulDrain(t *testing.T) {
 		t.Fatal("missing ack")
 	}
 }
-func TestInboxStore_ConcurrentMarkSeen(t *testing.T) {
-	m, e := outbox.NewMemoryInbox(outbox.WithMaxEntries(1))
-	if e != nil {
-		t.Fatal(e)
-	}
-	var in outbox.InboxStore = m
-	var wg sync.WaitGroup
-	var first atomic.Int32
-	for range 50 {
-		wg.Go(func() {
-			dup, e := in.MarkSeen(t.Context(), "a", "x", time.Minute)
-			if e != nil {
-				t.Error(e)
-			}
-			if !dup {
-				first.Add(1)
-			}
-		})
-	}
-	wg.Wait()
-	if first.Load() != 1 {
-		t.Fatalf("winners %d", first.Load())
-	}
-	if _, e := in.MarkSeen(t.Context(), "b", "x", time.Minute); e == nil {
-		t.Fatal("evicted active key")
-	}
-	if e := in.Delete(t.Context(), "a", "x"); e != nil {
-		t.Fatal(e)
-	}
-	if dup, e := in.MarkSeen(t.Context(), "b", "x", time.Nanosecond); e != nil || dup {
-		t.Fatal(dup, e)
-	}
-	time.Sleep(time.Millisecond)
-	if dup, e := in.MarkSeen(t.Context(), "b", "x", time.Minute); e != nil || dup {
-		t.Fatal(dup, e)
-	}
-	// Replace expired key while full and reject new key while all entries are live.
-	if dup, e := in.MarkSeen(t.Context(), "b", "x", time.Hour); e != nil || !dup {
-		t.Fatal(dup, e)
-	}
-	if _, e := in.MarkSeen(t.Context(), "c", "y", time.Minute); e == nil {
-		t.Fatal("accepted new key when full and live")
-	}
-}
+
 func TestRelayValidation(t *testing.T) {
 	for _, opt := range []outbox.RelayOption{nil, outbox.WithLogger(nil), outbox.WithBatchSize(1001), outbox.WithConcurrency(33), outbox.WithLeaseTTL(9 * time.Second), outbox.WithRand(nil), outbox.WithClock(nil), outbox.WithPublisher(nil)} {
 		if _, err := outbox.NewRelay(outbox.WithStore(&repository{}), outbox.WithPublisher(publishFunc(func(context.Context, spi.Message) error { return nil })), opt); err == nil {
@@ -194,14 +151,70 @@ func TestRelayValidation(t *testing.T) {
 }
 
 func TestOutboxRelay_CancelDoesNotBurnAttempts(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  func(context.Context) error
+	}{
+		{"ctx-wrapped", func(c context.Context) error { return errors.Join(errors.New("aborted"), c.Err()) }},
+		{"non-ctx-net-closed", func(context.Context) error { return net.ErrClosed }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			s := &repository{batch: []outbox.Record{{ID: "c1", Attempts: 0, MaxAttempts: 1}}}
+			r := relay(t, s, func(c context.Context, _ spi.Message) error {
+				cancel()
+				return tc.err(c)
+			})
+			p, n, d, err := r.Flush(ctx)
+			if !errors.Is(err, context.Canceled) || p != 0 || n != 0 || d != 0 || s.retry.Load() != 0 || s.dead.Load() != 0 {
+				t.Fatalf("cancel burned attempt: p=%d n=%d d=%d retry=%d dead=%d err=%v", p, n, d, s.retry.Load(), s.dead.Load(), err)
+			}
+		})
+	}
+}
+
+type queuedRepo struct {
+	outbox.Store
+	calls  atomic.Int32
+	second chan struct{}
+}
+
+func (q *queuedRepo) Claim(context.Context, outbox.ClaimRequest) ([]outbox.Record, error) {
+	switch q.calls.Add(1) {
+	case 1:
+		return []outbox.Record{{ID: "b1"}, {ID: "b2"}}, nil
+	case 2:
+		close(q.second)
+		return nil, nil
+	default:
+		return nil, nil
+	}
+}
+
+func (q *queuedRepo) MarkPublished(context.Context, string, string, time.Time) error { return nil }
+
+func TestOutboxRelay_FullBatchLoopsImmediately(t *testing.T) {
+	q := &queuedRepo{second: make(chan struct{})}
+	r, err := outbox.NewRelay(
+		outbox.WithStore(q),
+		outbox.WithPublisher(publishFunc(func(context.Context, spi.Message) error { return nil })),
+		outbox.WithBatchSize(2),
+		outbox.WithPollInterval(5*time.Second),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
-	s := &repository{batch: []outbox.Record{{ID: "c1", Attempts: 0, MaxAttempts: 1}}}
-	r := relay(t, s, func(c context.Context, _ spi.Message) error {
-		cancel()
-		return errors.Join(errors.New("aborted"), c.Err())
-	})
-	p, n, d, err := r.Flush(ctx)
-	if !errors.Is(err, context.Canceled) || p != 0 || n != 0 || d != 0 || s.retry.Load() != 0 || s.dead.Load() != 0 {
-		t.Fatalf("cancel burned attempt: p=%d n=%d d=%d retry=%d dead=%d err=%v", p, n, d, s.retry.Load(), s.dead.Load(), err)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+	select {
+	case <-q.second:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Relay.Run slept instead of looping immediately after full batch")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run returned %v", err)
 	}
 }

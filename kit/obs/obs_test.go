@@ -291,3 +291,78 @@ func TestLoggerScrubTypesDSNsLevelAndTraceIDs(t *testing.T) {
 		t.Fatalf("request_id dropped with extractor: %s", tbuf.String())
 	}
 }
+
+func TestLoggerReflectScrubQuotedCredsNormalizationAndTypedNilWriter(t *testing.T) {
+	// WithWriter rejects typed-nil io.Writer.
+	if _, err := obs.NewLogger(obs.WithServiceName("svc"), obs.WithWriter((*bytes.Buffer)(nil))); err == nil {
+		t.Fatal("expected typed-nil writer rejected")
+	}
+
+	type nestedCred struct {
+		First    string
+		Ptr      *string
+		Next     *nestedCred
+		Pass     string `json:"password"`
+		Hidden   string `json:"-"`
+		APIKey   string `json:"api-key"`
+		Customer string `json:"customer-email"`
+	}
+	type rawHolder struct {
+		Body json.RawMessage
+		List []nestedCred
+		Dict map[string]nestedCred
+		Safe string
+	}
+	node := &nestedCred{
+		First:    "public-first",
+		Pass:     "struct-pw-secret",
+		Hidden:   "hidden-json-minus",
+		APIKey:   "struct-apikey-secret",
+		Customer: "alice@example.com",
+	}
+	node.Ptr = &node.First
+	node.Next = node
+
+	var buf bytes.Buffer
+	l, err := obs.NewLogger(
+		obs.WithServiceName("svc"),
+		obs.WithWriter(&buf),
+		obs.WithSensitiveKeys("customer_email"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Info("deep",
+		slog.String("json_pw", `{"password":"json-pw-secret"}`),
+		slog.String("single_tok", `{'token': 'single-tok-secret'}`),
+		slog.Any("raw_msg", json.RawMessage(`{"api_key":"raw-msg-secret"}`)),
+		slog.Any("node", node),
+		slog.Any("holder", rawHolder{
+			Body: json.RawMessage(`{"secret":"holder-body-secret"}`),
+			List: []nestedCred{{First: "list-ok", Pass: "list-pw-secret"}},
+			Dict: map[string]nestedCred{"k": {First: "map-ok", Pass: "map-pw-secret"}},
+			Safe: "holder-safe",
+		}),
+		slog.Any("norm_map", map[string]string{"PRIVATE-KEY": "norm-priv-secret", "Customer_Email": "bob@example.com"}),
+	)
+	out := buf.String()
+	for _, leak := range []string{
+		"json-pw-secret", "single-tok-secret", "raw-msg-secret",
+		"struct-pw-secret", "hidden-json-minus", "struct-apikey-secret",
+		"alice@example.com", "holder-body-secret", "list-pw-secret",
+		"map-pw-secret", "norm-priv-secret", "bob@example.com",
+	} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("secret %q leaked: %s", leak, out)
+		}
+	}
+	if !strings.Contains(out, "public-first") || !strings.Contains(out, "holder-safe") {
+		t.Fatalf("safe fields dropped: %s", out)
+	}
+	if !strings.Contains(out, `"Ptr":"public-first"`) {
+		t.Fatalf("false cycle on &s.FirstField: %s", out)
+	}
+	if !strings.Contains(out, `"Next":"<cycle>"`) {
+		t.Fatalf("missing cycle marker on self-pointer: %s", out)
+	}
+}

@@ -18,9 +18,9 @@ CREATE TABLE IF NOT EXISTS ggo_outbox (
     max_attempts    INTEGER     NOT NULL DEFAULT 8,
     locked_by       TEXT        NOT NULL DEFAULT '',
     locked_until    TIMESTAMP,
-    next_attempt_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    next_attempt_at TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000000Z','now')),
     last_error      TEXT        NOT NULL DEFAULT '',
-    created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at      TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000000Z','now')),
     published_at    TIMESTAMP
 );
 
@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS ggo_inbox (
     consumer        TEXT        NOT NULL,
     idempotency_key TEXT        NOT NULL,
     expires_at      TIMESTAMP NOT NULL,
-    created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at      TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000000Z','now')),
     PRIMARY KEY (consumer, idempotency_key)
 );
 

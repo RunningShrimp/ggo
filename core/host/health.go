@@ -7,6 +7,7 @@ import (
 	"maps"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RunningShrimp/ggo/core/contract"
@@ -25,13 +26,15 @@ type HealthReport struct {
 	Checks map[string]string `json:"checks,omitempty"`
 }
 
+// Clone returns a copy of r with its Checks map cloned.
 func (r HealthReport) Clone() HealthReport {
 	return HealthReport{Status: r.Status, Ready: r.Ready, Checks: maps.Clone(r.Checks)}
 }
 
 type namedProbe struct {
-	name string
-	hc   HealthChecker
+	name     string
+	hc       HealthChecker
+	inFlight atomic.Bool
 }
 
 type healthFlight struct {
@@ -42,19 +45,27 @@ type healthFlight struct {
 // HealthOption configures a HealthRunner.
 type HealthOption func(*HealthRunner) error
 
+// WithProbeTimeout sets the per-probe deadline.
 func WithProbeTimeout(d time.Duration) HealthOption {
 	return contract.CheckedOption(d > 0, "host: probe timeout must be positive", func(r *HealthRunner) { r.probeTimeout = d })
 }
+
+// WithMaxConcurrency sets the maximum number of concurrent readiness probes.
 func WithMaxConcurrency(n int) HealthOption {
 	return contract.CheckedOption(n > 0, "host: max concurrency must be positive", func(r *HealthRunner) { r.maxConcurrency = n })
 }
+
+// WithCacheWindow sets how long a completed HealthReport is reused.
 func WithCacheWindow(d time.Duration) HealthOption {
 	return contract.CheckedOption(d >= 0, "host: cache window must not be negative", func(r *HealthRunner) { r.cacheWindow = d })
 }
+
+// WithHealthLogger sets the logger used by HealthRunner.
 func WithHealthLogger(l *slog.Logger) HealthOption {
 	return contract.CheckedOption(l != nil, "host: health logger must not be nil", func(r *HealthRunner) { r.logger = l })
 }
 
+// WithHealthComponents registers HealthChecker implementations from cs.
 func WithHealthComponents(cs ...Component) HealthOption {
 	return func(r *HealthRunner) error {
 		seen := make(map[string]bool, len(r.probes))
@@ -70,7 +81,7 @@ func WithHealthComponents(cs ...Component) HealthOption {
 			}
 			if hc, ok := c.(HealthChecker); ok {
 				seen[c.Name()] = true
-				r.probes = append(r.probes, namedProbe{name: c.Name(), hc: hc})
+				r.probes = append(r.probes, &namedProbe{name: c.Name(), hc: hc})
 			}
 		}
 		return nil
@@ -80,7 +91,7 @@ func WithHealthComponents(cs ...Component) HealthOption {
 // HealthRunner runs bounded concurrent probes with singleflight, cache windowing,
 // inner panic recovery, leak-warning timeouts, and sanitized output.
 type HealthRunner struct {
-	probes         []namedProbe
+	probes         []*namedProbe
 	probeTimeout   time.Duration
 	maxConcurrency int
 	cacheWindow    time.Duration
@@ -92,6 +103,7 @@ type HealthRunner struct {
 	cachedAt time.Time
 }
 
+// NewHealthRunner constructs a HealthRunner with validated options.
 func NewHealthRunner(opts ...HealthOption) (*HealthRunner, error) {
 	r := &HealthRunner{
 		probeTimeout:   defaultProbeTimeout,
@@ -108,6 +120,9 @@ func NewHealthRunner(opts ...HealthOption) (*HealthRunner, error) {
 // Check runs or coalesces readiness probes and returns a sanitized HealthReport.
 // Both leader and followers honor ctx.Done() while probes finish in the background.
 func (r *HealthRunner) Check(ctx context.Context) HealthReport {
+	if ctx == nil {
+		return HealthReport{Status: "degraded"}
+	}
 	if len(r.probes) == 0 {
 		return HealthReport{Status: "ok", Ready: true}
 	}
@@ -185,12 +200,17 @@ func (r *HealthRunner) executeProbes(ctx context.Context) HealthReport {
 	return report
 }
 
-func (r *HealthRunner) runSingleProbe(parent context.Context, p namedProbe) bool {
+func (r *HealthRunner) runSingleProbe(parent context.Context, p *namedProbe) bool {
+	if !p.inFlight.CompareAndSwap(false, true) {
+		r.logger.WarnContext(parent, "health probe still in flight; skipping duplicate call", "component", p.name)
+		return false
+	}
 	pCtx, cancel := context.WithTimeout(parent, r.probeTimeout)
 	defer cancel()
 
 	done := make(chan bool, 1)
 	go func() {
+		defer p.inFlight.Store(false)
 		defer func() {
 			if rec := recover(); rec != nil {
 				r.logger.ErrorContext(parent, "health probe panic",

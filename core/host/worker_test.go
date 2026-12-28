@@ -42,6 +42,13 @@ func TestHostWorkerDrainDoesNotWaitForShutdownTimeout(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("worker never started")
 	}
+	deadline := time.Now().Add(time.Second)
+	for !h.Ready() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !h.Ready() {
+		t.Fatal("host never became ready")
+	}
 	cancel()
 	select {
 	case err = <-done:

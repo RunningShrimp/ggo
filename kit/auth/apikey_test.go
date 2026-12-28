@@ -1,10 +1,14 @@
 package auth_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/RunningShrimp/ggo/core/contract"
@@ -76,5 +80,96 @@ func TestRBACCustomErrorCodec(t *testing.T) {
 	}
 	if c.calls != 2 {
 		t.Errorf("custom codec called %d times", c.calls)
+	}
+}
+
+type failingCodec struct{ writeFirst bool }
+
+func (f failingCodec) EncodeError(
+	w http.ResponseWriter, _ *http.Request, _ *contract.Error, status int, _, _ string,
+) error {
+	if f.writeFirst {
+		w.WriteHeader(http.StatusTeapot)
+	}
+	return errors.New("encode failed")
+}
+
+func TestAPIKeyZeroValueConcurrencyDuplicatesAndRBACEdges(t *testing.T) {
+	// Zero-value APIKeyVerifier does not panic in Authenticate or Rotate.
+	zero := &auth.APIKeyVerifier{}
+	if _, err := zero.Authenticate(t.Context(), contract.Credentials{}); !errors.Is(err, auth.ErrUnauthenticated) {
+		t.Fatalf("zero Authenticate err = %v, want ErrUnauthenticated", err)
+	}
+	if err := zero.Rotate(auth.WithKey(auth.APIKeyEntry{Key: "rotated-zero-key-123456", Subject: "svc"})); err != nil {
+		t.Fatalf("zero Rotate failed: %v", err)
+	}
+
+	// Concurrent Rotate calls must be race-free.
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Go(func() {
+			k := "concurrent-rotate-key-" + strings.Repeat("a", 8) + string(rune('0'+(i%10)))
+			_ = zero.Rotate(auth.WithKey(auth.APIKeyEntry{Key: k, Subject: "svc"}))
+		})
+	}
+	wg.Wait()
+
+	// Reject whitespace-only header, both Key+Digest, and duplicate key/digest.
+	if _, err := auth.NewAPIKeyVerifier(
+		auth.WithHeader("   "),
+		auth.WithKey(auth.APIKeyEntry{Key: "valid-key-1234567890", Subject: "svc"}),
+	); err == nil {
+		t.Fatal("expected whitespace-only header rejected")
+	}
+	rawKey := "unique-api-key-1234567890"
+	sum := sha256.Sum256([]byte(rawKey))
+	hexDigest := hex.EncodeToString(sum[:])
+	if _, err := auth.NewAPIKeyVerifier(auth.WithKey(auth.APIKeyEntry{
+		Key:     rawKey,
+		Digest:  hexDigest,
+		Subject: "svc",
+	})); err == nil {
+		t.Fatal("expected both Key and Digest rejected")
+	}
+	if _, err := auth.NewAPIKeyVerifier(
+		auth.WithKey(auth.APIKeyEntry{Key: rawKey, Subject: "svc1"}),
+		auth.WithKey(auth.APIKeyEntry{Digest: hexDigest, Subject: "svc2"}),
+	); err == nil {
+		t.Fatal("expected duplicate key/digest rejected")
+	}
+
+	// Empty role/perm fails closed even if principal carries empty string.
+	p := contract.Principal{Subject: "u", Roles: []string{""}, Perms: map[string]struct{}{"": {}}}
+	req := httptest.NewRequest("GET", "/", nil)
+	req = req.WithContext(contract.ContextWithPrincipal(req.Context(), p))
+	for _, mw := range []func(http.Handler) http.Handler{
+		auth.RequireRole(""),
+		auth.RequireRole("   "),
+		auth.RequirePerm(""),
+		auth.RequirePerm("   "),
+	} {
+		w := httptest.NewRecorder()
+		mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Fatal("empty role/perm allowed access")
+		})).ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("empty role/perm status = %d, want 403", w.Code)
+		}
+	}
+
+	// EncodeError failing after committing headers must not call WriteHeader again.
+	wCommitted := httptest.NewRecorder()
+	auth.RequireRoleCodec("admin", failingCodec{writeFirst: true})(
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+	).ServeHTTP(wCommitted, req)
+	if wCommitted.Code != http.StatusTeapot {
+		t.Fatalf("committed status overwritten: got %d, want %d", wCommitted.Code, http.StatusTeapot)
+	}
+	wUncommitted := httptest.NewRecorder()
+	auth.RequireRoleCodec("admin", failingCodec{writeFirst: false})(
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+	).ServeHTTP(wUncommitted, req)
+	if wUncommitted.Code != http.StatusForbidden {
+		t.Fatalf("uncommitted fallback status = %d, want 403", wUncommitted.Code)
 	}
 }

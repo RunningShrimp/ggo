@@ -9,6 +9,7 @@ import (
 	"time"
 )
 
+// SSEEvent represents a single Server-Sent Event frame.
 type SSEEvent struct {
 	ID, Event, Data string
 	Retry           time.Duration
@@ -16,6 +17,9 @@ type SSEEvent struct {
 
 // WriteSSE streams one flushed frame per event until cancellation or channel close.
 func WriteSSE(ctx context.Context, w http.ResponseWriter, src <-chan SSEEvent) error {
+	if ctx == nil {
+		return errors.New("httpx: nil context")
+	}
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
@@ -82,7 +86,7 @@ func WriteSSE(ctx context.Context, w http.ResponseWriter, src <-chan SSEEvent) e
 				}
 				return err
 			}
-			if err := rc.Flush(); err != nil {
+			if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
 				if cerr := ctx.Err(); cerr != nil {
 					return cerr
 				}

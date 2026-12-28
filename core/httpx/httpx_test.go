@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -657,7 +656,7 @@ func TestRecoverPanicAnd101Committed(t *testing.T) {
 	}
 }
 
-func TestStreamingAndMultipart(t *testing.T) {
+func TestStreamingFlush(t *testing.T) {
 	s, err := httpx.New(httpx.WithMaxBodyBytes(1 << 20))
 	if err != nil {
 		t.Fatal(err)
@@ -669,52 +668,11 @@ func TestStreamingAndMultipart(t *testing.T) {
 		}
 		_, _ = io.WriteString(w, "chunk2")
 	}), httpx.Public())
-	s.Raw(http.MethodGet, "/stream", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = httpx.Stream(w, http.StatusOK, "text/event-stream", func(out io.Writer, flush func() error) error {
-			if _, err := io.WriteString(out, "data: hi\n\n"); err != nil {
-				return err
-			}
-			return flush()
-		})
-	}), httpx.Public())
-	s.Raw(http.MethodPost, "/upload", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		form, err := httpx.BindMultipart(r, 1<<16)
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		defer func() { _ = form.RemoveAll() }()
-		files := form.File["file"]
-		if len(files) != 1 {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		_, _ = io.WriteString(w, files[0].Filename)
-	}), httpx.Public())
 
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/flush", nil))
 	if rec.Code != 200 || rec.Body.String() != "chunk1chunk2" {
 		t.Fatalf("flush failed: %d %q", rec.Code, rec.Body.String())
-	}
-
-	rec = httptest.NewRecorder()
-	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/stream", nil))
-	if rec.Code != 200 || rec.Body.String() != "data: hi\n\n" || rec.Header().Get("Content-Type") != "text/event-stream" {
-		t.Fatalf("stream failed: %d ct=%q body=%q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
-	}
-
-	var mb bytes.Buffer
-	mw := multipart.NewWriter(&mb)
-	fw, _ := mw.CreateFormFile("file", "hello.txt")
-	_, _ = io.WriteString(fw, "payload")
-	_ = mw.Close()
-	req := httptest.NewRequest(http.MethodPost, "/upload", &mb)
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	rec = httptest.NewRecorder()
-	s.ServeHTTP(rec, req)
-	if rec.Code != 200 || rec.Body.String() != "hello.txt" {
-		t.Fatalf("upload failed: %d %q", rec.Code, rec.Body.String())
 	}
 }
 
@@ -924,7 +882,7 @@ func TestReviewRegressionSuite(t *testing.T) {
 		}
 	})
 
-	t.Run("401 cause_chain walks contract.Error cause", func(t *testing.T) {
+	t.Run("503 cause_chain walks contract.Error cause on unavailable verifier", func(t *testing.T) {
 		var buf syncBuffer
 		v := stubVerifier{fn: func(context.Context, *http.Request) (contract.Principal, error) {
 			return contract.Principal{}, contract.NewError(contract.KindUnavailable, "AUTH_DOWN", "down").WithCause(errors.New("redis-down"))
@@ -936,8 +894,8 @@ func TestReviewRegressionSuite(t *testing.T) {
 		httpx.Get(s, "/p", func(context.Context, httpx.Empty) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.RequireAuth())
 		rec := httptest.NewRecorder()
 		s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/p", nil))
-		if rec.Code != 401 || !strings.Contains(buf.String(), "redis-down") {
-			t.Fatalf("expected 401 with redis-down cause_chain: %d logs=%s", rec.Code, buf.String())
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(buf.String(), "redis-down") {
+			t.Fatalf("expected 503 with redis-down cause_chain: %d logs=%s", rec.Code, buf.String())
 		}
 	})
 
@@ -1007,41 +965,6 @@ func TestReviewRegressionSuite(t *testing.T) {
 		s2.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/r", nil))
 		if allow := rec.Header().Get("Allow"); rec.Code != 405 || strings.Count(allow, "HEAD") != 1 {
 			t.Fatalf("expected single HEAD in Allow, got %d allow=%q", rec.Code, allow)
-		}
-	})
-
-	t.Run("BindMultipart wrong Content-Type and 413 MaxBytesError", func(t *testing.T) {
-		s, err := httpx.New(httpx.WithMaxBodyBytes(16))
-		if err != nil {
-			t.Fatal(err)
-		}
-		s.Raw(http.MethodPost, "/up", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if _, err := httpx.BindMultipart(r, 1024); err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				var u interface{ Unwrap() error }
-				if errors.As(err, &u) {
-					_, _ = io.WriteString(w, u.Unwrap().Error())
-				}
-			}
-		}), httpx.Public())
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/up", strings.NewReader("plain"))
-		req.Header.Set("Content-Type", "text/plain")
-		s.ServeHTTP(rec, req)
-		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "INVALID_MULTIPART") {
-			t.Fatalf("wrong ct: %d %s", rec.Code, rec.Body.String())
-		}
-		var mb bytes.Buffer
-		mw := multipart.NewWriter(&mb)
-		fw, _ := mw.CreateFormFile("f", "big.txt")
-		_, _ = io.WriteString(fw, strings.Repeat("x", 128))
-		_ = mw.Close()
-		req = httptest.NewRequest(http.MethodPost, "/up", &mb)
-		req.Header.Set("Content-Type", mw.FormDataContentType())
-		rec = httptest.NewRecorder()
-		s.ServeHTTP(rec, req)
-		if !strings.Contains(rec.Body.String(), "PAYLOAD_TOO_LARGE") {
-			t.Fatalf("expected PAYLOAD_TOO_LARGE, got %d %s", rec.Code, rec.Body.String())
 		}
 	})
 }

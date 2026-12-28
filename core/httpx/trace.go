@@ -21,14 +21,21 @@ type reqState struct {
 	principal    string
 }
 
+var reqStatePool = sync.Pool{New: func() any { return new(reqState) }}
+
 func reqStateFromContext(ctx context.Context) *reqState {
+	if ctx == nil {
+		return nil
+	}
 	st, _ := ctx.Value(reqStateKey{}).(*reqState)
 	return st
 }
 
+// RequestIDFromContext returns the request ID stored in ctx.
 // Deprecated: use contract.RequestIDFromContext.
 func RequestIDFromContext(ctx context.Context) string { return contract.RequestIDFromContext(ctx) }
 
+// TraceIDFromContext returns the trace ID stored in ctx.
 // Deprecated: use contract.TraceIDFromContext.
 func TraceIDFromContext(ctx context.Context) string { return contract.TraceIDFromContext(ctx) }
 
@@ -43,10 +50,22 @@ func RoutePattern(ctx context.Context) string {
 	return ""
 }
 
+// RecordPrincipal records the authenticated principal subject for access logging
+// on mounted sub-transports that authenticate requests inside their own handler.
+func RecordPrincipal(ctx context.Context, p contract.Principal) {
+	if st := reqStateFromContext(ctx); st != nil {
+		st.mu.Lock()
+		st.principal = p.Subject
+		st.mu.Unlock()
+	}
+}
+
 func newRequestID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
+	var dst [32]byte
+	hex.Encode(dst[:], b[:])
+	return string(dst[:])
 }
 
 // ParseTraceparent parses a W3C traceparent header strictly with zero allocations.
@@ -55,7 +74,8 @@ func ParseTraceparent(h string) (traceID, spanID string, ok bool) {
 		return "", "", false
 	}
 	ver, tid, sid, flags := h[0:2], h[3:35], h[36:52], h[53:55]
-	if !isLowerHex(ver, false) || ver == "ff" || !isLowerHex(tid, true) || !isLowerHex(sid, true) || !isLowerHex(flags, false) {
+	if !isLowerHex(ver, false) || ver == "ff" ||
+		!isLowerHex(tid, true) || !isLowerHex(sid, true) || !isLowerHex(flags, false) {
 		return "", "", false
 	}
 	return tid, sid, true

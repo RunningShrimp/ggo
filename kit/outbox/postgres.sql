@@ -28,6 +28,10 @@ CREATE INDEX IF NOT EXISTS idx_ggo_outbox_due
     ON ggo_outbox (next_attempt_at, created_at)
     WHERE status IN ('pending', 'leased');
 
+CREATE INDEX IF NOT EXISTS idx_ggo_outbox_leased
+    ON ggo_outbox (status, locked_until)
+    WHERE status = 'leased';
+
 CREATE TABLE IF NOT EXISTS ggo_inbox (
     consumer        TEXT        NOT NULL,
     idempotency_key TEXT        NOT NULL,

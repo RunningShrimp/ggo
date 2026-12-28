@@ -95,6 +95,10 @@ func TestOutboxSQLStore_SQLiteTimestampFormatFencingAndInbox(t *testing.T) {
 	if err := s.MarkDeadLetter(t.Context(), "1", "o1", 3, "boom", now); err != nil {
 		t.Fatal(err)
 	}
+	future := now.Add(10 * time.Minute)
+	if err := s.Reschedule(t.Context(), "1", "o1", 2, future, "retry"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.PurgeExpired(t.Context(), time.Time{}); err == nil {
 		t.Fatal("zero PurgeExpired time accepted")
 	}
@@ -103,12 +107,25 @@ func TestOutboxSQLStore_SQLiteTimestampFormatFencingAndInbox(t *testing.T) {
 	enqTS, _ := cc.args[0][15].Value.(string)
 	pubQ := cc.queries[2]
 	dlQ := cc.queries[3]
+	rsQ := cc.queries[4]
+	rsNextTS, _ := cc.args[4][4].Value.(string)
+	rsFenceTS, _ := cc.args[4][6].Value.(string)
 	cc.mu.Unlock()
 	if enqTS != want || strings.Contains(enqTS, "m=") {
 		t.Fatalf("SQLite timestamp = %q, want %q", enqTS, want)
 	}
-	if !strings.Contains(pubQ, "locked_until >") || !strings.Contains(dlQ, "locked_until >") {
-		t.Fatalf("missing locked_until fence: pub=%q dl=%q", pubQ, dlQ)
+	if !strings.Contains(pubQ, "locked_until >") ||
+		!strings.Contains(dlQ, "locked_until >") ||
+		!strings.Contains(rsQ, "locked_until > ?7") {
+		t.Fatalf("missing locked_until fence: pub=%q dl=%q rs=%q", pubQ, dlQ, rsQ)
+	}
+	wantFuture := future.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	if rsNextTS != wantFuture || rsFenceTS == rsNextTS {
+		t.Fatalf("Reschedule fence used wrong timestamp: next=%q fence=%q", rsNextTS, rsFenceTS)
+	}
+	if !strings.Contains(outbox.SQLiteSchema(), "strftime('%Y-%m-%dT%H:%M:%f000000Z','now')") ||
+		strings.Contains(outbox.SQLiteSchema(), "CURRENT_TIMESTAMP") {
+		t.Fatalf("sqlite schema defaults do not match sqliteTimeLayout:\n%s", outbox.SQLiteSchema())
 	}
 	cc.mu.Lock()
 	cc.affErr = errors.New("rows affected failed")

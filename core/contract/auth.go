@@ -106,34 +106,47 @@ type Credentials struct {
 	TLS           *tls.ConnectionState
 }
 
+// Get returns the first metadata value for key using case-insensitive matching.
 func (c Credentials) Get(key string) string {
-	if values := c.Metadata[strings.ToLower(key)]; len(values) > 0 {
+	lk := strings.ToLower(key)
+	if values := c.Metadata[lk]; len(values) > 0 {
 		return values[0]
+	}
+	for _, k := range slices.Sorted(maps.Keys(c.Metadata)) {
+		if strings.EqualFold(k, lk) && len(c.Metadata[k]) > 0 {
+			return c.Metadata[k][0]
+		}
 	}
 	return ""
 }
 
+// Authenticator validates transport-agnostic credentials and returns a Principal.
 type Authenticator interface {
 	Authenticate(context.Context, Credentials) (Principal, error)
 }
 
 type legacyAuth struct{ AuthVerifier }
 
+// HTTPAuthAdapter wraps an HTTP AuthVerifier as a transport-agnostic Authenticator.
 func HTTPAuthAdapter(v AuthVerifier) Authenticator {
 	if IsNil(v) {
 		return nil
 	}
 	return legacyAuth{v}
 }
+
 func (v legacyAuth) Authenticate(ctx context.Context, c Credentials) (Principal, error) {
+	if ctx == nil {
+		return Principal{}, errors.New("contract: nil context")
+	}
 	r := &http.Request{
 		URL:        &url.URL{Path: "/"},
 		Header:     make(http.Header, len(c.Metadata)),
 		RemoteAddr: c.RemoteAddr,
 		TLS:        c.TLS,
 	}
-	for k, vs := range c.Metadata {
-		for _, val := range vs {
+	for _, k := range slices.Sorted(maps.Keys(c.Metadata)) {
+		for _, val := range c.Metadata[k] {
 			r.Header.Add(k, val)
 		}
 	}
@@ -148,13 +161,18 @@ type httpAuth struct {
 	scheme string
 }
 
+// AuthenticatorToHTTP wraps an Authenticator as an HTTP AuthVerifier.
 func AuthenticatorToHTTP(a Authenticator, scheme string) AuthVerifier {
 	if IsNil(a) {
 		return nil
 	}
 	return httpAuth{a, strings.ToLower(scheme)}
 }
+
 func (a httpAuth) Verify(ctx context.Context, r *http.Request) (Principal, error) {
+	if ctx == nil {
+		return Principal{}, errors.New("contract: nil context")
+	}
 	if r == nil {
 		return Principal{}, errors.New("contract: nil request")
 	}

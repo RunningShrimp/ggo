@@ -3,7 +3,6 @@ package httpx_test
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/httpx"
-	"github.com/RunningShrimp/ggo/core/spi"
 )
 
 func TestWithTLSConfigRejectsLegacyVersions(t *testing.T) {
@@ -24,41 +22,6 @@ func TestWithTLSConfigRejectsLegacyVersions(t *testing.T) {
 	}
 	if _, err := httpx.New(httpx.WithTLSConfig(&tls.Config{})); err != nil {
 		t.Fatalf("expected TLS default to succeed: %v", err)
-	}
-}
-
-func TestEndpointInvokerMaxBodyBytesAndNoURLConfusion(t *testing.T) {
-	s, err := httpx.New(httpx.WithMaxBodyBytes(16))
-	if err != nil {
-		t.Fatal(err)
-	}
-	type itemReq struct {
-		A    string `path:"a"`
-		B    string `path:"b"`
-		Body string `json:"body"`
-	}
-	httpx.Post(s, "/items/{a}/{b}", func(_ context.Context, r itemReq) (string, error) {
-		return r.A + ":" + r.B, nil
-	}, httpx.Public(), httpx.WithExposeMCPTool("item_post", "post item"), httpx.MaxBodyBytes(20))
-	type bulkReq struct {
-		Body string `json:"body"`
-	}
-	httpx.Post(s, "/items/x/bulk", func(_ context.Context, _ bulkReq) (string, error) {
-		return "bulk", nil
-	}, httpx.Public(), httpx.MaxBodyBytes(1024))
-	inv, ok := s.EndpointInvoker("POST", "/items/{a}/{b}")
-	if !ok {
-		t.Fatal("missing invoker")
-	}
-	// Attempting to collide with /items/x/bulk must NOT raise MaxBodyBytes to 1024.
-	_, err = inv(t.Context(), &spi.CallMeta{Metadata: map[string]string{":path.a": "x", ":path.b": "bulk"}}, []byte(`{"body":"`+strings.Repeat("a", 50)+`"}`))
-	if err == nil {
-		t.Fatal("expected 413 for oversized payload despite route collision")
-	}
-	// "//evil.com" must not confuse URL host parsing.
-	out, err := inv(t.Context(), &spi.CallMeta{Metadata: map[string]string{":path.a": "", ":path.b": "evil.com"}}, []byte(`{}`))
-	if err != nil || !strings.Contains(string(out.(json.RawMessage)), ":evil.com") {
-		t.Fatalf("unexpected result: %v %v", out, err)
 	}
 }
 

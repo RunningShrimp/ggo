@@ -472,3 +472,106 @@ func TestConfigNonStructEmbeddedSecretWatchAndPtrStruct(t *testing.T) {
 		t.Fatalf("ptr struct load = %+v", got)
 	}
 }
+
+func TestConfigRedactShadowingCycleJSONMinusPtrScalarsAndPreRelease(t *testing.T) {
+	// Redact(nil) is safe.
+	if got := config.Redact[validatedCfg](nil); got != nil {
+		t.Fatalf("Redact(nil) = %#v, want nil", got)
+	}
+
+	// json:"-" omitted (including when it is the only exported field),
+	// &s.FirstField is not flagged as a cycle, and outer field shadows embedded.
+	type onlyHidden struct {
+		Secret string `json:"-"`
+	}
+	if m := config.Redact(&onlyHidden{Secret: "never-leak"}); len(m) != 0 {
+		t.Fatalf("onlyHidden leaked: %#v", m)
+	}
+	type Embedded struct {
+		Shared string `json:"shared" secret:"true"`
+		Base   string `json:"base"`
+	}
+	type shadowRoot struct {
+		Shared string  `json:"shared"`
+		First  string  `json:"first"`
+		Ptr    *string `json:"ptr"`
+		Hidden string  `json:"-"`
+		Embedded
+	}
+	sr := &shadowRoot{
+		Shared:   "outer-visible",
+		First:    "hello",
+		Hidden:   "do-not-leak",
+		Embedded: Embedded{Shared: "inner-secret", Base: "from-base"},
+	}
+	sr.Ptr = &sr.First
+	rm := config.Redact(sr)
+	if _, leaked := rm["Hidden"]; leaked {
+		t.Fatalf("json:\"-\" field leaked under struct field name: %#v", rm)
+	}
+	if rm["shared"] != "outer-visible" {
+		t.Fatalf("outer field did not shadow embedded field: %#v", rm)
+	}
+	if rm["base"] != "from-base" {
+		t.Fatalf("embedded field missing: %#v", rm)
+	}
+	if rm["ptr"] != "hello" {
+		t.Fatalf("false cycle on &s.FirstField: %#v", rm)
+	}
+	type nilEmbRoot struct {
+		*Embedded
+		Keep string `json:"keep"`
+	}
+	if nm := config.Redact(&nilEmbRoot{Keep: "ok"}); len(nm) != 1 || nm["keep"] != "ok" {
+		t.Fatalf("nil embedded struct pointer should be omitted: %#v", nm)
+	}
+
+	// Pointer-to-scalar defaults/env and *time.Duration + case-insensitive JSON duration.
+	type ptrScalars struct {
+		Port    *int           `json:"port" default:"8080"`
+		Name    *string        `json:"name"`
+		Enabled *bool          `json:"enabled" default:"true"`
+		Timeout *time.Duration `json:"timeout"`
+	}
+	t.Setenv("PS_NAME", "svc-name")
+	src := &memSource{
+		name: "ps",
+		init: spi.ConfigEvent{Data: []byte(`{"TIMEOUT":"9s"}`), Format: spi.FormatJSON},
+	}
+	ps, err := config.Load[ptrScalars](config.WithSource(src), config.WithEnvPrefix("PS"))
+	if err != nil {
+		t.Fatalf("Load ptrScalars failed: %v", err)
+	}
+	if ps.Port == nil || *ps.Port != 8080 ||
+		ps.Name == nil || *ps.Name != "svc-name" ||
+		ps.Enabled == nil || !*ps.Enabled ||
+		ps.Timeout == nil || *ps.Timeout != 9*time.Second {
+		t.Fatalf("ptrScalars mismatch: %+v", ps)
+	}
+
+	// SemVer pre-release ordering: 1.0.0-alpha.2 < 1.0.0-alpha.10 < 1.0.0 < 1.10.0-rc.1.
+	ch := make(chan spi.ConfigEvent, 8)
+	verSrc := &memSource{
+		name: "semver-pre",
+		init: spi.ConfigEvent{Data: []byte(`{"max_items":1}`), Format: spi.FormatJSON, Version: "1.0.0-alpha.2"},
+		ch:   ch,
+	}
+	var rejects atomic.Int32
+	dyn, err := config.Watch[validatedCfg](t.Context(), verSrc, func(error) { rejects.Add(1) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch <- spi.ConfigEvent{Data: []byte(`{"max_items":2}`), Format: spi.FormatJSON, Version: "1.0.0-alpha.10"}
+	ch <- spi.ConfigEvent{Data: []byte(`{"max_items":3}`), Format: spi.FormatJSON, Version: "1.0.0-alpha.3"} // reject
+	ch <- spi.ConfigEvent{Data: []byte(`{"max_items":4}`), Format: spi.FormatJSON, Version: "1.0.0"}
+	ch <- spi.ConfigEvent{Data: []byte(`{"max_items":5}`), Format: spi.FormatJSON, Version: "1.0.0+build.99"} // reject
+	ch <- spi.ConfigEvent{Data: []byte(`{"max_items":6}`), Format: spi.FormatJSON, Version: "1.10.0-rc.1"}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if dyn.Get().MaxItems == 6 && rejects.Load() == 2 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("semver pre-release watch: MaxItems=%d rejects=%d, want 6 and 2", dyn.Get().MaxItems, rejects.Load())
+}

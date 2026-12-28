@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -535,5 +537,302 @@ func TestRetryNilFnCircuitOpenAndRetryStatusWithCustomPredicate(t *testing.T) {
 	resp, err := rt.RoundTrip(req)
 	if err != nil || resp.StatusCode != http.StatusOK || hits.Load() != 2 {
 		t.Fatalf("503 not retried with custom predicate: hits=%d resp=%v err=%v", hits.Load(), resp, err)
+	}
+}
+
+func TestBreakerDefaultMinRequestsNilValidationAndOrderedNotifications(t *testing.T) {
+	// WithFailureRate without WithMinRequests must default minRequests to windowSize.
+	cb, err := resilience.NewCircuitBreaker(
+		resilience.WithWindowSize(20),
+		resilience.WithFailureRate(0.5),
+		resilience.WithFailureThreshold(20),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("boom")
+	if err := cb.Execute(t.Context(), func(context.Context) error { return boom }); !errors.Is(err, boom) {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if cb.State() != "closed" {
+		t.Fatalf("single failure tripped 20-request window: state=%s", cb.State())
+	}
+	for range 10 {
+		_ = cb.Execute(t.Context(), func(context.Context) error { return nil })
+	}
+	for range 8 {
+		_ = cb.Execute(t.Context(), func(context.Context) error { return boom })
+	}
+	if cb.State() != "closed" {
+		t.Fatalf("9 failures in 19 requests tripped window: state=%s", cb.State())
+	}
+	_ = cb.Execute(t.Context(), func(context.Context) error { return boom })
+	if cb.State() != "open" {
+		t.Fatalf("expected open once 20 requests reached 50%% failure rate, state=%s", cb.State())
+	}
+
+	// nil ctx or fn must not consume half-open probe slots.
+	pb, err := resilience.NewCircuitBreaker(
+		resilience.WithFailureThreshold(1),
+		resilience.WithOpenTimeout(5*time.Millisecond),
+		resilience.WithProbeLimit(1),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = pb.Execute(t.Context(), func(context.Context) error { return boom })
+	time.Sleep(10 * time.Millisecond)
+	if err := pb.Execute(nil, func(context.Context) error { return nil }); err == nil { //nolint:staticcheck // nil ctx
+		t.Fatal("nil context accepted")
+	}
+	if err := pb.Execute(t.Context(), nil); err == nil {
+		t.Fatal("nil callback accepted")
+	}
+	if err := pb.Execute(t.Context(), func(context.Context) error { return nil }); err != nil {
+		t.Fatalf("nil call consumed probe slot: %v", err)
+	}
+
+	// Concurrent state transitions must invoke onChange serially in exact transition order.
+	var transitions []string
+	ob, err := resilience.NewCircuitBreaker(
+		resilience.WithFailureThreshold(1),
+		resilience.WithOpenTimeout(time.Millisecond),
+		resilience.WithProbeLimit(1),
+		resilience.WithOnStateChange(func(_, from, to string) {
+			transitions = append(transitions, from+"->"+to)
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := range 20 {
+		i := i
+		wg.Go(func() {
+			for range 10 {
+				time.Sleep(2 * time.Millisecond)
+				_ = ob.Execute(t.Context(), func(context.Context) error {
+					if i%2 == 0 {
+						return boom
+					}
+					return nil
+				})
+			}
+		})
+	}
+	wg.Wait()
+	if len(transitions) == 0 {
+		t.Fatal("expected state transitions")
+	}
+	for i := 1; i < len(transitions); i++ {
+		_, prevTo, _ := strings.Cut(transitions[i-1], "->")
+		curFrom, _, _ := strings.Cut(transitions[i], "->")
+		if prevTo != curFrom {
+			t.Fatalf("out-of-order transitions at %d: %v", i, transitions)
+		}
+	}
+}
+
+type trackingBody struct {
+	io.Reader
+	closed atomic.Int32
+}
+
+func (b *trackingBody) Close() error {
+	b.closed.Add(1)
+	return nil
+}
+
+func TestRetryAndOutboundHardening(t *testing.T) {
+	// baseDelay > maxDelay must return an error.
+	err := resilience.Retry(t.Context(), func(context.Context, int) error { return nil },
+		resilience.WithIdempotent(true),
+		resilience.WithBaseDelay(50*time.Millisecond),
+		resilience.WithMaxDelay(10*time.Millisecond),
+	)
+	if err == nil {
+		t.Fatal("expected baseDelay > maxDelay error")
+	}
+
+	// Non-retryable domain error must not be discarded when ctx is canceled during fn.
+	domainErr := errors.New("validation failed")
+	ctx, cancel := context.WithCancel(t.Context())
+	err = resilience.Retry(ctx, func(context.Context, int) error {
+		cancel()
+		return domainErr
+	},
+		resilience.WithIdempotent(true),
+		resilience.WithMaxAttempts(3),
+		resilience.WithBaseDelay(0),
+		resilience.WithIsRetryable(func(e error) bool { return !errors.Is(e, domainErr) }),
+	)
+	if !errors.Is(err, domainErr) {
+		t.Fatalf("domain error discarded on canceled ctx: got %v, want %v", err, domainErr)
+	}
+
+	// onRetry panic must be recovered.
+	var calls int
+	err = resilience.Retry(t.Context(), func(_ context.Context, attempt int) error {
+		calls++
+		if attempt == 1 {
+			return io.EOF
+		}
+		return nil
+	},
+		resilience.WithIdempotent(true),
+		resilience.WithMaxAttempts(2),
+		resilience.WithBaseDelay(0),
+		resilience.WithOnRetry(func(int, error, time.Duration) { panic("callback boom") }),
+	)
+	if err != nil || calls != 2 {
+		t.Fatalf("onRetry panic broke retry: calls=%d err=%v", calls, err)
+	}
+
+	// nil request / nil URL rejected.
+	plainRT, err := resilience.OutboundRoundTripper(rtFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: http.NoBody, Header: make(http.Header)}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plainRT.RoundTrip(nil); err == nil {
+		t.Fatal("nil request accepted")
+	}
+	if _, err := plainRT.RoundTrip(&http.Request{}); err == nil {
+		t.Fatal("nil URL accepted")
+	}
+
+	// HTTP 500 counts as breaker failure (without retry) and exposes HTTPStatusError (not unexported sentinel).
+	var breakerSeen []error
+	var hits atomic.Int32
+	cb500, err := resilience.NewCircuitBreaker(
+		resilience.WithFailureThreshold(1),
+		resilience.WithOpenTimeout(time.Second),
+		resilience.WithIsFailure(func(e error) bool {
+			breakerSeen = append(breakerSeen, e)
+			return e != nil
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt500, err := resilience.OutboundRoundTripper(rtFunc(func(r *http.Request) (*http.Response, error) {
+		hits.Add(1)
+		return &http.Response{StatusCode: 500, Body: http.NoBody, Header: make(http.Header), Request: r}, nil
+	}),
+		resilience.WithOutboundBreaker(cb500),
+		resilience.WithOutboundRetry(resilience.WithIdempotent(true), resilience.WithMaxAttempts(3), resilience.WithBaseDelay(0)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req500, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com", nil)
+	resp500, err := rt500.RoundTrip(req500)
+	if err != nil || resp500.StatusCode != 500 || hits.Load() != 1 || cb500.State() != "open" {
+		t.Fatalf("500 handling failed: resp=%v hits=%d state=%s err=%v", resp500, hits.Load(), cb500.State(), err)
+	}
+	resp500.Body.Close()
+	if len(breakerSeen) != 1 {
+		t.Fatalf("expected 1 breaker callback error, got %v", breakerSeen)
+	}
+	var statusErr *resilience.HTTPStatusError
+	if !errors.As(breakerSeen[0], &statusErr) || statusErr.StatusCode != 500 {
+		t.Fatalf("breaker saw unexpected error type: %#v", breakerSeen[0])
+	}
+
+	// Early ErrCircuitOpen and DeadlineExceeded must close req.Body.
+	openBody := &trackingBody{Reader: strings.NewReader("payload")}
+	openReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://example.com", openBody)
+	if _, err := rt500.RoundTrip(openReq); !errors.Is(err, resilience.ErrCircuitOpen) {
+		t.Fatalf("expected ErrCircuitOpen, got %v", err)
+	}
+	if openBody.closed.Load() != 1 {
+		t.Fatalf("req.Body not closed on ErrCircuitOpen: closed=%d", openBody.closed.Load())
+	}
+
+	// minBudget must be checked before retry attempt 2 as well as attempt 1.
+	var budgetHits atomic.Int32
+	rtBudget, err := resilience.OutboundRoundTripper(rtFunc(func(r *http.Request) (*http.Response, error) {
+		budgetHits.Add(1)
+		time.Sleep(40 * time.Millisecond)
+		return &http.Response{StatusCode: 503, Body: http.NoBody, Header: make(http.Header), Request: r}, nil
+	}),
+		resilience.WithMinRemainingBudget(50*time.Millisecond),
+		resilience.WithOutboundRetry(resilience.WithIdempotent(true), resilience.WithMaxAttempts(2), resilience.WithBaseDelay(0)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bCtx, bCancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer bCancel()
+	bReq, _ := http.NewRequestWithContext(bCtx, http.MethodGet, "http://example.com", nil)
+	if _, err := rtBudget.RoundTrip(bReq); !errors.Is(err, context.DeadlineExceeded) || budgetHits.Load() != 1 {
+		t.Fatalf("minBudget not enforced on attempt 2: hits=%d err=%v", budgetHits.Load(), err)
+	}
+	lowBody := &trackingBody{Reader: strings.NewReader("x")}
+	lowCtx, lowCancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer lowCancel()
+	lowReq, _ := http.NewRequestWithContext(lowCtx, http.MethodPost, "http://example.com", lowBody)
+	if _, err := rtBudget.RoundTrip(lowReq); !errors.Is(err, context.DeadlineExceeded) || lowBody.closed.Load() != 1 {
+		t.Fatalf("req.Body not closed on low budget: closed=%d err=%v", lowBody.closed.Load(), err)
+	}
+
+	// Transient transport errors, attempt-scoped DeadlineExceeded, empty method, and http.NoBody retry cleanly.
+	var retrySeen []error
+	for _, tc := range []struct {
+		name   string
+		method string
+		body   io.ReadCloser
+		err    error
+	}{
+		{"econnrefused", http.MethodGet, http.NoBody, syscall.ECONNREFUSED},
+		{"econnreset", http.MethodPut, http.NoBody, syscall.ECONNRESET},
+		{"eof", http.MethodDelete, nil, io.EOF},
+		{"unexpected_eof", http.MethodOptions, nil, io.ErrUnexpectedEOF},
+		{"empty_method_head_attempt_timeout", "", http.NoBody, context.DeadlineExceeded},
+		{"head_503", http.MethodHead, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			retrySeen = nil
+			var n atomic.Int32
+			rt, err := resilience.OutboundRoundTripper(rtFunc(func(r *http.Request) (*http.Response, error) {
+				if n.Add(1) == 1 {
+					if tc.err != nil {
+						return nil, tc.err
+					}
+					return &http.Response{StatusCode: 503, Body: http.NoBody, Header: make(http.Header), Request: r}, nil
+				}
+				return &http.Response{StatusCode: 200, Body: http.NoBody, Header: make(http.Header), Request: r}, nil
+			}),
+				resilience.WithAttemptTimeout(50*time.Millisecond),
+				resilience.WithOutboundRetry(
+					resilience.WithIdempotent(true),
+					resilience.WithMaxAttempts(2),
+					resilience.WithBaseDelay(0),
+					resilience.WithOnRetry(func(_ int, e error, _ time.Duration) {
+						retrySeen = append(retrySeen, e)
+						if tc.name == "head_503" {
+							panic("boom in onRetry")
+						}
+					}),
+				),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, _ := http.NewRequestWithContext(t.Context(), tc.method, "http://example.com", tc.body)
+			req.Method = tc.method
+			resp, err := rt.RoundTrip(req)
+			if err != nil || resp.StatusCode != 200 || n.Load() != 2 {
+				t.Fatalf("expected retry success: n=%d resp=%v err=%v", n.Load(), resp, err)
+			}
+			resp.Body.Close()
+			if tc.name == "head_503" {
+				var se *resilience.HTTPStatusError
+				if len(retrySeen) != 1 || !errors.As(retrySeen[0], &se) || se.StatusCode != 503 {
+					t.Fatalf("onRetry saw unexpected error: %#v", retrySeen)
+				}
+			}
+		})
 	}
 }
