@@ -2,6 +2,7 @@ package auth_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -116,5 +117,41 @@ func TestRequireRoleMiddleware(t *testing.T) {
 	h.ServeHTTP(w200, r200)
 	if w200.Code != http.StatusOK {
 		t.Fatalf("admin role status = %d, want 200", w200.Code)
+	}
+}
+
+func TestAPIKeyReviewFixes(t *testing.T) {
+	if v, err := auth.NewAPIKeyVerifier(); v != nil || err == nil {
+		t.Fatalf("expected (nil, err), got (%v, %v)", v, err)
+	}
+	if _, err := auth.NewAPIKeyVerifier(auth.WithKey(auth.APIKeyEntry{Key: "valid-long-key-123456", Subject: "   "})); err == nil {
+		t.Fatal("expected empty subject to fail")
+	}
+	if ce, ok := errors.AsType[*contract.Error](auth.ErrUnauthenticated); !ok || ce.Kind() != contract.KindUnauthenticated {
+		t.Fatalf("ErrUnauthenticated = %T (%v), want *contract.Error KindUnauthenticated", auth.ErrUnauthenticated, auth.ErrUnauthenticated)
+	}
+	rawKey := "padded-valid-api-key-123456"
+	v, err := auth.NewAPIKeyVerifier(auth.WithKey(auth.APIKeyEntry{Key: "  " + rawKey + "  ", Subject: "  svc  "}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Missing key returns wrapped ErrUnauthenticated.
+	if _, err := v.Verify(t.Context(), httptest.NewRequest("GET", "/", nil)); !errors.Is(err, auth.ErrUnauthenticated) {
+		t.Fatalf("missing key err = %v, want ErrUnauthenticated", err)
+	}
+	// HTTP Authorization: ApiKey <token> succeeds even with Authorization metadata set.
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Authorization", "ApiKey "+rawKey)
+	p, err := v.Verify(t.Context(), req)
+	if err != nil || p.Subject != "svc" {
+		t.Fatalf("Authorization ApiKey failed: %+v %v", p, err)
+	}
+	// Mismatched Authorization header fails even if Scheme is apiKey.
+	if _, err := v.Authenticate(t.Context(), contract.Credentials{
+		Scheme:   "apiKey",
+		Token:    rawKey,
+		Metadata: map[string][]string{"authorization": {"Bearer other"}},
+	}); !errors.Is(err, auth.ErrUnauthenticated) {
+		t.Fatalf("mismatched auth header err = %v", err)
 	}
 }

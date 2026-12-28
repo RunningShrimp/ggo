@@ -28,7 +28,13 @@ type baggage struct{}
 type traceparent struct{}
 
 func ContextWithBaggage(ctx context.Context, kv map[string]string) context.Context {
-	return context.WithValue(contract.ContextWithTenant(ctx, kv[BaggageKeyTenant]), baggage{}, maps.Clone(kv))
+	cloned := maps.Clone(kv)
+	if _, authed := contract.PrincipalFromContext(ctx); !authed {
+		ctx = contract.ContextWithTenant(ctx, cloned[BaggageKeyTenant])
+	} else {
+		delete(cloned, BaggageKeyTenant)
+	}
+	return context.WithValue(ctx, baggage{}, cloned)
 }
 func BaggageFromContext(ctx context.Context) map[string]string {
 	v, _ := ctx.Value(baggage{}).(map[string]string)
@@ -40,14 +46,25 @@ func SwimlaneFromContext(ctx context.Context) string {
 func baggageKey(k string) bool {
 	return k == BaggageKeyCanary || k == BaggageKeySwimlane || k == BaggageKeyTenant
 }
+func headerValue(h map[string]string, name string) string {
+	if v := h[name]; v != "" {
+		return v
+	}
+	for k, v := range h {
+		if strings.EqualFold(k, name) && v != "" {
+			return v
+		}
+	}
+	return ""
+}
 func (W3CTraceBaggagePropagator) Extract(ctx context.Context, h map[string]string) context.Context {
-	t := h["traceparent"]
+	t := headerValue(h, "traceparent")
 	if len(t) == 55 && strings.HasPrefix(t, "00-") && t[35] == '-' && t[52] == '-' && strings.Trim(t[3:35], "0") != "" && strings.Trim(t[36:52], "0") != "" {
 		if _, e := hex.DecodeString(t[3:35] + t[36:52] + t[53:]); e == nil {
 			ctx = context.WithValue(contract.ContextWithTraceID(ctx, t[3:35]), traceparent{}, t)
 		}
 	}
-	raw := h["baggage"]
+	raw := headerValue(h, "baggage")
 	if raw == "" || len(raw) > 1024 || strings.Count(raw, ",") >= 16 {
 		return ctx
 	}
@@ -65,8 +82,16 @@ func (W3CTraceBaggagePropagator) Inject(ctx context.Context, h map[string]string
 	if t, ok := ctx.Value(traceparent{}).(string); ok {
 		h["traceparent"] = t
 	}
-	delete(h, "baggage")
-	parts := []string{}
+	raw := headerValue(h, "baggage")
+	maps.DeleteFunc(h, func(k, _ string) bool { return strings.EqualFold(k, "baggage") })
+	var parts []string
+	size := 0
+	add := func(entry string) {
+		n := len(entry) + min(1, len(parts))
+		if len(parts) < 16 && size+n <= 1024 {
+			parts, size = append(parts, entry), size+n
+		}
+	}
 	kv := BaggageFromContext(ctx)
 	for _, k := range []string{BaggageKeyCanary, BaggageKeySwimlane, BaggageKeyTenant} {
 		v := kv[k]
@@ -74,11 +99,19 @@ func (W3CTraceBaggagePropagator) Inject(ctx context.Context, h map[string]string
 			v = contract.TenantFromContext(ctx)
 		}
 		if v != "" && len(v) <= 1024 {
-			parts = append(parts, k+"="+url.PathEscape(v))
+			add(k + "=" + url.PathEscape(v))
 		}
 	}
-	if b := strings.Join(parts, ","); len(b) > 0 && len(b) <= 1024 {
-		h["baggage"] = b
+	if len(raw) <= 1024 && strings.Count(raw, ",") < 16 {
+		for part := range strings.SplitSeq(raw, ",") {
+			p := strings.TrimSpace(part)
+			if k, _, ok := strings.Cut(p, "="); ok && k != "" && !baggageKey(k) && !strings.ContainsAny(p, "\r\n") {
+				add(p)
+			}
+		}
+	}
+	if len(parts) > 0 {
+		h["baggage"] = strings.Join(parts, ",")
 	}
 }
 func InjectHTTP(ctx context.Context, h http.Header) { inject(ctx, h, W3CTraceBaggagePropagator{}) }
@@ -101,5 +134,5 @@ func InjectMessage(ctx context.Context, m *spi.Message) {
 	m.TraceParent = cmp.Or(m.Headers["traceparent"], m.TraceParent)
 }
 func ExtractMessage(ctx context.Context, m spi.Message) context.Context {
-	return W3CTraceBaggagePropagator{}.Extract(ctx, map[string]string{"traceparent": cmp.Or(m.TraceParent, m.Headers["traceparent"]), "baggage": m.Headers["baggage"]})
+	return W3CTraceBaggagePropagator{}.Extract(ctx, map[string]string{"traceparent": cmp.Or(m.TraceParent, headerValue(m.Headers, "traceparent")), "baggage": headerValue(m.Headers, "baggage")})
 }

@@ -283,32 +283,49 @@ func TestLocalLimiterEvictionScanAndClientIPHardening(t *testing.T) {
 		t.Fatal("g2 should fail on global without evicting g1")
 	}
 
-	// Explicit Finding 6 check: depleted tail (d1) must NOT block d3 when d2 ahead of it is non-depleted.
+	// Eviction scans past partially-depleted tail (d1) to evict only fully-refilled buckets (d2), never partial d2.
 	limScan, err := resilience.NewLocalLimiter(
 		resilience.WithShards(1),
 		resilience.WithMaxKeys(2),
-		resilience.WithKeyLimit(2, 2),
+		resilience.WithKeyLimit(50, 2),
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Deplete d1 completely (0 tokens).
 	for range 2 {
 		if ok, _, _ := limScan.Allow(ctx, "d1"); !ok {
 			t.Fatal("d1 burst should pass")
 		}
 	}
-	// Use only 1 of 2 tokens on d2 (1 token left -> evictable, MRU ahead of depleted d1).
 	if ok, _, _ := limScan.Allow(ctx, "d2"); !ok {
 		t.Fatal("d2 should pass with 1 token left")
 	}
-	// Now d1 is depleted at tail, d2 is evictable at head -> d3 MUST succeed by evicting d2.
-	if ok, _, _ := limScan.Allow(ctx, "d3"); !ok {
-		t.Fatal("d3 should scan past depleted tail d1 and evict non-depleted d2")
+	// Neither d1 (0 tokens) nor d2 (1 token < burst 2) is fully refilled; d3 must fail closed.
+	if ok, retry, _ := limScan.Allow(ctx, "d3"); ok || retry <= 0 {
+		t.Fatalf("d3 should not evict partially-depleted bucket: ok=%v retry=%v", ok, retry)
 	}
-	// d1 must still be depleted (NOT evicted!).
+	// Wait just long enough for d2 (1->2) to fully refill while d1 (0->~1.25) stays below burst.
+	time.Sleep(25 * time.Millisecond)
+	if ok, _, _ := limScan.Allow(ctx, "d3"); !ok {
+		t.Fatal("d3 should scan past partial tail d1 and evict fully-refilled d2")
+	}
+	// d1 must NOT have been evicted (at most 1 token available, not full burst of 2).
+	if ok, _, _ := limScan.Allow(ctx, "d1"); !ok {
+		t.Fatal("d1 should have 1 refilled token")
+	}
 	if ok, _, _ := limScan.Allow(ctx, "d1"); ok {
-		t.Fatal("d1 should remain depleted and must not have been evicted")
+		t.Fatal("d1 should remain below burst and must not have been evicted")
+	}
+	// Empty key must still be limited on a key-only limiter.
+	limEmpty, err := resilience.NewLocalLimiter(resilience.WithKeyLimit(0.01, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, _, _ := limEmpty.Allow(ctx, ""); !ok {
+		t.Fatal("first empty key should pass")
+	}
+	if ok, _, _ := limEmpty.Allow(ctx, ""); ok {
+		t.Fatal("empty key bypassed key-only limiter")
 	}
 
 	// Multi-header XFF and malformed hop fail closed.
@@ -415,5 +432,108 @@ func TestExtraBreakerAndRetryOptions(t *testing.T) {
 	)
 	if err != nil || retries != 1 {
 		t.Fatalf("Retry = (%v, retries=%d), want (nil, 1)", err, retries)
+	}
+}
+
+func TestBreakerValidationPanicAndGenIsolation(t *testing.T) {
+	if _, err := resilience.NewCircuitBreaker(resilience.WithFailureRate(0.5)); err == nil {
+		t.Fatal("expected failure rate without window size error")
+	}
+	if _, err := resilience.NewCircuitBreaker(resilience.WithWindowSize(2), resilience.WithMinRequests(3)); err == nil {
+		t.Fatal("expected minRequests > windowSize error")
+	}
+	cb, err := resilience.NewCircuitBreaker(
+		resilience.WithFailureThreshold(1),
+		resilience.WithOpenTimeout(10*time.Millisecond),
+		resilience.WithProbeLimit(2),
+		resilience.WithOnStateChange(func(_, from, to string) {
+			if from == "open" && to == "half_open" {
+				panic("hook boom")
+			}
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cb.Execute(t.Context(), func(context.Context) error { return errors.New("fail") })
+	time.Sleep(15 * time.Millisecond)
+	entered, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- cb.Execute(t.Context(), func(context.Context) error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	<-entered
+	// Second probe fails and opens a new generation while first probe is still running.
+	_ = cb.Execute(t.Context(), func(context.Context) error { return errors.New("fail2") })
+	time.Sleep(15 * time.Millisecond)
+	entered2, release2 := make(chan struct{}), make(chan struct{})
+	done2 := make(chan error, 1)
+	go func() {
+		done2 <- cb.Execute(t.Context(), func(context.Context) error {
+			close(entered2)
+			<-release2
+			return nil
+		})
+	}()
+	<-entered2
+	// Old-generation probe finishes; must NOT decrement new generation's probe count.
+	close(release)
+	<-done
+	// New gen already has 1 active probe; with ProbeLimit=2 one more is allowed, wait — verify 2 more are rejected when limit=2:
+	entered3, release3 := make(chan struct{}), make(chan struct{})
+	done3 := make(chan error, 1)
+	go func() {
+		done3 <- cb.Execute(t.Context(), func(context.Context) error {
+			close(entered3)
+			<-release3
+			return nil
+		})
+	}()
+	<-entered3
+	if err := cb.Execute(t.Context(), func(context.Context) error { return nil }); !errors.Is(err, resilience.ErrCircuitOpen) {
+		t.Fatalf("expected ErrCircuitOpen with probe slots full, got %v", err)
+	}
+	close(release2)
+	close(release3)
+	<-done2
+	<-done3
+}
+
+func TestRetryNilFnCircuitOpenAndRetryStatusWithCustomPredicate(t *testing.T) {
+	if err := resilience.Retry(t.Context(), nil, resilience.WithIdempotent(true)); err == nil {
+		t.Fatal("nil fn accepted")
+	}
+	var calls int
+	err := resilience.Retry(t.Context(), func(context.Context, int) error {
+		calls++
+		return resilience.ErrCircuitOpen
+	}, resilience.WithIdempotent(true), resilience.WithMaxAttempts(3), resilience.WithBaseDelay(0))
+	if !errors.Is(err, resilience.ErrCircuitOpen) || calls != 1 {
+		t.Fatalf("ErrCircuitOpen should short-circuit: calls=%d err=%v", calls, err)
+	}
+	var hits atomic.Int32
+	base := rtFunc(func(r *http.Request) (*http.Response, error) {
+		if hits.Add(1) == 1 {
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody, Header: make(http.Header), Request: r}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: make(http.Header), Request: r}, nil
+	})
+	rt, err := resilience.OutboundRoundTripper(base, resilience.WithOutboundRetry(
+		resilience.WithIdempotent(true),
+		resilience.WithMaxAttempts(2),
+		resilience.WithBaseDelay(0),
+		resilience.WithIsRetryable(func(e error) bool { return errors.Is(e, io.EOF) }),
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com", nil)
+	resp, err := rt.RoundTrip(req)
+	if err != nil || resp.StatusCode != http.StatusOK || hits.Load() != 2 {
+		t.Fatalf("503 not retried with custom predicate: hits=%d resp=%v err=%v", hits.Load(), resp, err)
 	}
 }

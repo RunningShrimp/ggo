@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -83,8 +86,14 @@ func TestSelectorSwimlaneExplicitFallback(t *testing.T) {
 		t.Fatalf("%+v %v", n, e)
 	}
 	done(0, nil)
-	if _, _, e := s.Select(t.Context(), "orders", FilterSwimlane("gray-x")); e == nil {
-		t.Fatal("explicit filter ignored")
+	noFallback := selector(t)
+	if _, _, e := noFallback.Select(t.Context(), "orders", FilterSwimlane("gray-x")); e == nil {
+		t.Fatal("explicit filter ignored without fallback")
+	}
+	if n, d, e := s.Select(t.Context(), "orders", FilterProtocol("http"), FilterSwimlane("gray-x")); e != nil || n.Endpoint != "http://a" {
+		t.Fatalf("expected fallback to base for FilterSwimlane, got %+v %v", n, e)
+	} else {
+		d(0, nil)
 	}
 }
 func TestSelectorP2CPrefersLowerLatency(t *testing.T) {
@@ -328,5 +337,235 @@ func TestPropagatorRejectsUntrustedBaggage(t *testing.T) {
 	InjectHTTP(t.Context(), h)
 	if h.Get("Baggage") != "" {
 		t.Fatal("untrusted key forwarded")
+	}
+}
+
+func TestPropagatorAuthTenantCaseInsensitiveAndPreserveThirdParty(t *testing.T) {
+	tp := "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+	p := W3CTraceBaggagePropagator{}
+	authed := contract.ContextWithPrincipal(t.Context(), contract.Principal{Subject: "u1", Tenant: "real"})
+	ctx := p.Extract(authed, map[string]string{"Traceparent": tp, "Baggage": "ggo.tenant=evil,ggo.swimlane=blue"})
+	if contract.TenantFromContext(ctx) != "real" || contract.TraceIDFromContext(ctx) != tp[3:35] || SwimlaneFromContext(ctx) != "blue" {
+		t.Fatalf("tenant=%q trace=%q lane=%q", contract.TenantFromContext(ctx), contract.TraceIDFromContext(ctx), SwimlaneFromContext(ctx))
+	}
+	mctx := ExtractMessage(authed, spi.Message{Headers: map[string]string{"Traceparent": tp, "Baggage": "ggo.tenant=evil,ggo.canary=1"}})
+	if contract.TenantFromContext(mctx) != "real" || contract.TraceIDFromContext(mctx) != tp[3:35] || BaggageFromContext(mctx)[BaggageKeyCanary] != "1" {
+		t.Fatalf("msg tenant=%q trace=%q baggage=%v", contract.TenantFromContext(mctx), contract.TraceIDFromContext(mctx), BaggageFromContext(mctx))
+	}
+	carrier := map[string]string{"baggage": "vendor=1,ggo.tenant=stale"}
+	p.Inject(ctx, carrier)
+	got := carrier["baggage"]
+	if !strings.Contains(got, "vendor=1") || !strings.Contains(got, "ggo.tenant=real") || strings.Contains(got, "stale") {
+		t.Fatalf("unexpected baggage: %q", got)
+	}
+}
+
+func TestOutboundHardening(t *testing.T) {
+	c := outgoing(t, func(q *http.Request) (*http.Response, error) {
+		if q.URL.Host == "err" {
+			return nil, errors.New("dial tcp refused")
+		}
+		return reply(500), nil
+	}, WithMaxAttempts(1))
+	for _, host := range []string{"err", "five"} {
+		for range 5 {
+			r, _ := http.NewRequestWithContext(t.Context(), "GET", "http://"+host+"/", nil)
+			if resp, _ := c.RoundTrip(r); resp != nil {
+				resp.Body.Close()
+			}
+		}
+		r, _ := http.NewRequestWithContext(t.Context(), "GET", "http://"+host+"/", nil)
+		if _, err := c.RoundTrip(r); !errors.Is(err, ErrCircuitOpen) {
+			t.Fatalf("%s expected ErrCircuitOpen, got %v", host, err)
+		}
+	}
+	if _, err := c.RoundTrip(&http.Request{}); err == nil {
+		t.Fatal("nil URL accepted")
+	}
+	var attempts int
+	mc := outgoing(t, func(*http.Request) (*http.Response, error) {
+		attempts++
+		return reply(503), nil
+	}, WithMaxAttempts(2), WithMaxRetryAfter(20*time.Millisecond))
+	r := &http.Request{Method: "", Header: make(http.Header)}
+	r.URL, _ = url.Parse("http://empty/")
+	if resp, err := mc.RoundTrip(r); err != nil {
+		t.Fatal(err)
+	} else {
+		resp.Body.Close()
+	}
+	if attempts != 2 {
+		t.Fatalf("empty method attempts=%d, want 2", attempts)
+	}
+	// Panic during half-open probe must clear probing flag.
+	var calls int
+	pc := outgoing(t, func(*http.Request) (*http.Response, error) {
+		calls++
+		if calls == 6 {
+			panic("probe boom")
+		}
+		return reply(500), nil
+	}, WithMaxAttempts(1))
+	for range 5 {
+		resp, _ := pc.RoundTrip(mustReq(t, "http://panic/"))
+		resp.Body.Close()
+	}
+	pc.mu.Lock()
+	sVal := pc.services["panic"]
+	pc.mu.Unlock()
+	sVal.mu.Lock()
+	sVal.openUntil = time.Now().Add(-time.Millisecond)
+	sVal.mu.Unlock()
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = pc.RoundTrip(mustReq(t, "http://panic/"))
+	}()
+	sVal.mu.Lock()
+	probing := sVal.probing
+	sVal.mu.Unlock()
+	if probing {
+		t.Fatal("s.probing wedged after panic")
+	}
+	// Bounded services map under dynamic hosts.
+	bc := outgoing(t, func(*http.Request) (*http.Response, error) { return reply(200), nil }, WithMaxAttempts(1))
+	for i := range 1100 {
+		resp, err := bc.RoundTrip(mustReq(t, "http://h"+strconv.Itoa(i)+"/"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	bc.mu.Lock()
+	nSvc := len(bc.services)
+	bc.mu.Unlock()
+	if nSvc > maxServices {
+		t.Fatalf("services map unbounded: %d", nSvc)
+	}
+}
+
+func mustReq(t *testing.T, raw string) *http.Request {
+	t.Helper()
+	r, err := http.NewRequestWithContext(t.Context(), "GET", raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+type slowDiscovery struct {
+	started chan struct{}
+	release chan struct{}
+	items   []spi.ServiceInstance
+	fails   atomic.Int32
+}
+
+func (d *slowDiscovery) Instances(ctx context.Context, _ string) ([]spi.ServiceInstance, error) {
+	if d.started != nil {
+		select {
+		case <-d.started:
+		default:
+			close(d.started)
+		}
+	}
+	if d.release != nil {
+		select {
+		case <-d.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if d.fails.Add(1) <= 1 && d.release == nil {
+		return nil, errors.New("transient")
+	}
+	return d.items, nil
+}
+func (d *slowDiscovery) Watch(context.Context, string) (spi.Watcher, error) { return nil, nil }
+
+func TestSelectorInitDecoupledAndResolverRetries(t *testing.T) {
+	d := &slowDiscovery{started: make(chan struct{}), release: make(chan struct{}), items: []spi.ServiceInstance{{ID: "a", Endpoints: []string{"grpc://a:1"}}}}
+	s := selector(t, WithDiscovery(d), WithInitialTimeout(time.Second))
+	c1, cancel1 := context.WithCancel(t.Context())
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := s.Snapshot(c1, "svc")
+		errCh <- err
+	}()
+	<-d.started
+	cancel1()
+	if err := <-errCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("caller 1 err=%v, want Canceled", err)
+	}
+	close(d.release)
+	ns, err := s.Snapshot(t.Context(), "svc")
+	if err != nil || len(ns) != 1 || ns[0].Endpoint != "grpc://a:1" {
+		t.Fatalf("caller 2 failed: %v %v", ns, err)
+	}
+	// Resolver retries when next == nil.
+	rd := &slowDiscovery{items: []spi.ServiceInstance{{ID: "b", Endpoints: []string{"grpc://b:2"}}}}
+	rs := selector(t, WithDiscovery(rd))
+	r, err := NewGRPCResolverBuilder(WithResolverSelector(rs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan string, 1)
+	var failed atomic.Int32
+	if err := r.Subscribe(t.Context(), "svc", func(ns []Node) { got <- ns[0].Endpoint }, func(error) { failed.Add(1) }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case v := <-got:
+		if v != "grpc://b:2" || failed.Load() == 0 {
+			t.Fatalf("got=%q failed=%d", v, failed.Load())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("resolver exited instead of retrying")
+	}
+}
+
+func TestBalancerPruneColdStartAndInfWeight(t *testing.T) {
+	wrr := NewWRRBalancer()
+	for range 10 {
+		n, done, err := wrr.Pick(t.Context(), []Node{{Endpoint: "inf", Weight: math.Inf(1)}, {Endpoint: "nan", Weight: math.NaN()}})
+		if err != nil || n.Endpoint == "" {
+			t.Fatalf("wrr failed: %v %v", n, err)
+		}
+		done(0, nil)
+	}
+	p2c := NewP2CBalancer().(*balancer)
+	warm := Node{Endpoint: "warm"}
+	_, done, err := p2c.Pick(t.Context(), []Node{warm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done(20*time.Millisecond, nil)
+	cold := Node{Endpoint: "cold"}
+	_, done, err = p2c.Pick(t.Context(), []Node{warm, cold})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done(20*time.Millisecond, nil)
+	p2c.mu.Lock()
+	coldLat := p2c.scores["|cold"].latency
+	p2c.mu.Unlock()
+	if coldLat <= 0 {
+		t.Fatalf("cold node latency=%v, want > 0", coldLat)
+	}
+	for i := range 100 {
+		_, done, err := p2c.Pick(t.Context(), []Node{{Endpoint: "dep" + strconv.Itoa(i)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done(time.Millisecond, nil)
+	}
+	_, done, err = p2c.Pick(t.Context(), []Node{warm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done(time.Millisecond, nil)
+	p2c.mu.Lock()
+	nScores := len(p2c.scores)
+	p2c.mu.Unlock()
+	if nScores > 64 {
+		t.Fatalf("departed endpoints not pruned: %d", nScores)
 	}
 }

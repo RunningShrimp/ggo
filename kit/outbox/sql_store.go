@@ -97,13 +97,24 @@ func WithDefaultMaxAttempts(n int) SQLStoreOption {
 	return func(s *SQLStore) error { s.attempts = n; return nil }
 }
 
+var validSQLIdent = regexp.MustCompile("^[a-z_][a-z0-9_]*$")
+
+const sqliteTimeLayout = "2006-01-02T15:04:05.000000000Z"
+
+func (s *SQLStore) ts(t time.Time) any {
+	u := t.UTC()
+	if s.dialect == DialectSQLite {
+		return u.Format(sqliteTimeLayout)
+	}
+	return u
+}
+
 func NewSQLStore(opts ...SQLStoreOption) (*SQLStore, error) {
 	s := &SQLStore{dialect: DialectPostgres, table: "ggo_outbox", inbox: "ggo_inbox", attempts: 8, tx: func(context.Context) DBTX { return nil }}
 	if err := contract.ApplyOptions(s, opts, "outbox: nil option"); err != nil {
 		return nil, err
 	}
-	valid := regexp.MustCompile("^[a-z_][a-z0-9_]*$").MatchString
-	if s.db == nil || s.tx == nil || s.attempts < 1 || !valid(s.table) || !valid(s.inbox) || s.table == s.inbox {
+	if s.db == nil || s.tx == nil || s.attempts < 1 || !validSQLIdent.MatchString(s.table) || !validSQLIdent.MatchString(s.inbox) || s.table == s.inbox {
 		return nil, errors.New("outbox: invalid database, extractor, attempts or table name")
 	}
 	switch s.dialect {
@@ -150,7 +161,7 @@ func (s *SQLStore) Enqueue(ctx context.Context, r Record) error {
 	q := "INSERT INTO " + s.table + " (" + fields + ") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)"
 	_, err = s.executor(ctx).ExecContext(ctx, s.query(q), r.ID, r.AggregateID, r.Tenant, r.Topic, r.Key,
 		r.EventType, r.Source, r.Subject, cmp.Or(r.ContentType, "application/json"), r.IdempotencyKey, r.TraceParent,
-		string(h), r.Payload, cmp.Or(r.MaxAttempts, s.attempts), cmp.Or(r.NextAttemptAt, created).UTC(), created)
+		string(h), r.Payload, cmp.Or(r.MaxAttempts, s.attempts), s.ts(cmp.Or(r.NextAttemptAt, created)), s.ts(created))
 	return err
 }
 
@@ -166,7 +177,7 @@ func (s *SQLStore) Claim(ctx context.Context, req ClaimRequest) ([]Record, error
 	}
 	q := "UPDATE " + s.table + " SET status='leased',locked_by=$3,locked_until=$4 WHERE id IN (" + due + ") RETURNING " + fields + ",attempts,last_error"
 	now := req.Now.UTC()
-	rows, err := s.db.QueryContext(ctx, s.query(q), now, req.Limit, req.OwnerID, now.Add(req.LeaseTTL))
+	rows, err := s.db.QueryContext(ctx, s.query(q), s.ts(now), req.Limit, req.OwnerID, s.ts(now.Add(req.LeaseTTL)))
 	if err != nil {
 		return nil, err
 	}
@@ -187,8 +198,8 @@ func (s *SQLStore) Claim(ctx context.Context, req ClaimRequest) ([]Record, error
 	return batch, rows.Err()
 }
 
-func (s *SQLStore) settle(ctx context.Context, change string, args ...any) error {
-	q := "UPDATE " + s.table + " SET locked_by='',locked_until=NULL," + change + " WHERE id=$1 AND ((status='leased' AND locked_by=$2) OR (status='published' AND $3='published'))"
+func (s *SQLStore) settle(ctx context.Context, change, fence string, args ...any) error {
+	q := "UPDATE " + s.table + " SET locked_by='',locked_until=NULL," + change + " WHERE id=$1 AND ((status='leased' AND locked_by=$2" + fence + ") OR (status='published' AND $3='published'))"
 	res, err := s.db.ExecContext(ctx, s.query(q), args...)
 	if err != nil {
 		return err
@@ -200,17 +211,17 @@ func (s *SQLStore) settle(ctx context.Context, change string, args ...any) error
 	return err
 }
 func (s *SQLStore) MarkPublished(ctx context.Context, id, ownerID string, publishedAt time.Time) error {
-	return s.settle(ctx, "status=$3,published_at=COALESCE(published_at,$4)", id, ownerID, StatusPublished, publishedAt.UTC())
+	return s.settle(ctx, "status=$3,published_at=COALESCE(published_at,$4)", " AND locked_until > $4", id, ownerID, StatusPublished, s.ts(publishedAt))
 }
 func (s *SQLStore) Reschedule(ctx context.Context, id, ownerID string, attempts int, nextAttemptAt time.Time, lastErr string) error {
-	return s.fail(ctx, id, ownerID, StatusPending, attempts, nextAttemptAt, lastErr)
+	return s.fail(ctx, id, ownerID, StatusPending, "", attempts, nextAttemptAt, lastErr)
 }
 func (s *SQLStore) MarkDeadLetter(ctx context.Context, id, ownerID string, attempts int, lastErr string, at time.Time) error {
-	return s.fail(ctx, id, ownerID, StatusDeadLetter, attempts, at, lastErr)
+	return s.fail(ctx, id, ownerID, StatusDeadLetter, " AND locked_until > $5", attempts, at, lastErr)
 }
-func (s *SQLStore) fail(ctx context.Context, id, ownerID string, status Status, attempts int, at time.Time, lastErr string) error {
+func (s *SQLStore) fail(ctx context.Context, id, ownerID string, status Status, fence string, attempts int, at time.Time, lastErr string) error {
 	if attempts < 0 {
 		return errors.New("outbox: negative attempts")
 	}
-	return s.settle(ctx, "status=$3,attempts=$4,next_attempt_at=$5,last_error=$6", id, ownerID, status, attempts, at.UTC(), lastErr)
+	return s.settle(ctx, "status=$3,attempts=$4,next_attempt_at=$5,last_error=$6", fence, id, ownerID, status, attempts, s.ts(at), lastErr)
 }

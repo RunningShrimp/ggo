@@ -94,7 +94,7 @@ func NewRelay(opts ...RelayOption) (*Relay, error) {
 	}
 	if contract.IsNil(r.store) || contract.IsNil(r.pub) || r.log == nil || r.owner == "" || r.now == nil || r.rand == nil ||
 		r.batch > 1000 || r.parallel > r.batch || min(r.parallel, r.attempts) <= 0 || min(r.interval, r.base, r.publish, r.ack) <= 0 ||
-		r.ttl/2 < r.publish || r.cap < r.base {
+		r.ttl <= r.ack || r.publish > r.ttl-r.ack || r.cap < r.base {
 		return nil, errors.New("outbox: invalid relay options")
 	}
 	return r, nil
@@ -188,6 +188,9 @@ func (r *Relay) deliver(ctx context.Context, m Record) (status Status, err error
 		if cause == nil {
 			status = StatusPublished
 			return r.store.MarkPublished(ack, m.ID, r.owner, now)
+		}
+		if ctx.Err() != nil && errors.Is(cause, ctx.Err()) {
+			return ctx.Err()
 		}
 		n := m.Attempts + 1
 		if n >= cmp.Or(m.MaxAttempts, r.attempts) {

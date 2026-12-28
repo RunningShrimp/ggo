@@ -48,6 +48,11 @@ func TestEnterpriseSuiteDefaultsFailClosed(t *testing.T) {
 			t.Fatal("invalid suite accepted")
 		}
 	}
+	for _, opt := range []defaults.Option{defaults.WithAdminTransport(nil), defaults.WithTraceExtractor(nil), defaults.WithLimiter(nil)} {
+		if _, err := defaults.EnterpriseSuite(opt); err == nil || strings.Contains(err.Error(), "nil option") {
+			t.Fatalf("expected descriptive error, got %v", err)
+		}
+	}
 }
 
 func TestEnterpriseSuiteBindsBeforeRoutes(t *testing.T) {
@@ -167,7 +172,50 @@ func TestEnterpriseSuitePublicRouteUsesQuota(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, httptest.NewRequest("GET", "/public", nil))
-	if w.Code != 429 || l.key == "" {
-		t.Fatalf("public route has no limiter key: status=%d key=%q", w.Code, l.key)
+	if w.Code != 429 || l.key == "" || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("public route quota/Retry-After: status=%d key=%q retry=%q", w.Code, l.key, w.Header().Get("Retry-After"))
+	}
+}
+
+func TestEnterpriseSuiteReadyzBypassesLimiterAndPreservesHTTPOpts(t *testing.T) {
+	l := new(limiter)
+	var server *httpx.Server
+	var userLog strings.Builder
+	_, err := defaults.EnterpriseSuite(
+		defaults.WithLimiter(l),
+		defaults.WithReadinessGate(),
+		defaults.WithDrainDelay(0),
+		defaults.WithHTTP(func(s *httpx.Server) {
+			server = s
+			s.Raw("GET", "/slow", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				time.Sleep(150 * time.Millisecond)
+				w.WriteHeader(http.StatusOK)
+			}), httpx.Public())
+		}, httpx.WithAddr("127.0.0.1:0"), httpx.WithLogger(slog.New(slog.NewTextHandler(&userLog, nil))), httpx.WithWriteTimeout(-1)),
+	)
+	if err == nil {
+		// Re-run with positive timeout; above checks user httpx opt isn't swallowed before validation.
+		t.Fatal("expected invalid user WriteTimeout error")
+	}
+	suite, err := defaults.EnterpriseSuite(
+		defaults.WithLimiter(l),
+		defaults.WithReadinessGate(),
+		defaults.WithDrainDelay(0),
+		defaults.WithHTTP(func(s *httpx.Server) {
+			server = s
+			s.Raw("GET", "/ok", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }), httpx.Public())
+		}, httpx.WithWriteTimeout(2*time.Minute)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := host.New(host.WithSuite(suite)); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	server.ServeHTTP(w, httptest.NewRequest("GET", "/readyz", nil))
+	// Host is not running yet so /readyz returns 503 (NOT 429 from limiter!).
+	if w.Code != http.StatusServiceUnavailable || l.key != "" {
+		t.Fatalf("/readyz hit limiter: status=%d key=%q", w.Code, l.key)
 	}
 }

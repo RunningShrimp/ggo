@@ -43,6 +43,9 @@ type sqlTxManager struct {
 var _ spi.TxManager = (*sqlTxManager)(nil)
 
 func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(context.Context) error, opts ...spi.TxOption) error {
+	if ctx == nil {
+		return errors.New("data: nil context")
+	}
 	var o spi.TxOptions
 	if err := contract.ApplyOptions(&o, opts, "data: nil TxOption"); err != nil {
 		return err
@@ -58,7 +61,13 @@ func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(context.Context) er
 		if _, err := cur.ExecContext(ctx, "SAVEPOINT "+sp); err != nil {
 			return fmt.Errorf("data: savepoint: %w", err)
 		}
-		return m.guard(ctx, func(c context.Context) error { _, e := cur.ExecContext(c, "ROLLBACK TO SAVEPOINT "+sp); return e },
+		return m.guard(ctx, func(c context.Context) error {
+			if _, e := cur.ExecContext(c, "ROLLBACK TO SAVEPOINT "+sp); e != nil {
+				return e
+			}
+			_, e := cur.ExecContext(c, "RELEASE SAVEPOINT "+sp)
+			return e
+		},
 			func() error { _, e := cur.ExecContext(ctx, "RELEASE SAVEPOINT "+sp); return e },
 			func() error { return fn(ctx) })
 	}
@@ -84,7 +93,8 @@ func (m *sqlTxManager) guard(ctx context.Context, rb func(context.Context) error
 		}
 	}()
 	if err := fn(); err != nil {
-		if rerr := m.rollbackTx(ctx, rb); rerr != nil {
+		canceled := ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+		if rerr := m.rollbackTx(ctx, rb); rerr != nil && !(canceled && errors.Is(rerr, sql.ErrTxDone)) {
 			return errors.Join(err, fmt.Errorf("data: rollback: %w", rerr))
 		}
 		return err

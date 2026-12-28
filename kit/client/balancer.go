@@ -3,6 +3,8 @@ package client
 import (
 	"context"
 	"errors"
+	"maps"
+	"math"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -15,6 +17,7 @@ type Balancer interface {
 type score struct {
 	current, latency float64
 	pending          int
+	lastSeen         time.Time
 }
 type balancer struct {
 	kind   string
@@ -34,10 +37,34 @@ func (b *balancer) Pick(ctx context.Context, ns []Node) (Node, DoneFunc, error) 
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	now := time.Now()
+	live := make(map[string]struct{}, len(ns))
+	var sumLat float64
+	var warm int
+	for _, n := range ns {
+		k := n.Instance.Name + "|" + n.Endpoint
+		live[k] = struct{}{}
+		if sc := b.scores[k]; sc != nil {
+			sc.lastSeen = now
+			if sc.latency > 0 {
+				sumLat += sc.latency
+				warm++
+			}
+		}
+	}
+	initLat := float64(time.Millisecond)
+	if warm > 0 {
+		initLat = sumLat / float64(warm)
+	}
+	pruneAll := len(b.scores) > max(len(ns)*2, 64)
+	maps.DeleteFunc(b.scores, func(k string, sc *score) bool {
+		_, ok := live[k]
+		return !ok && sc.pending == 0 && (pruneAll || now.Sub(sc.lastSeen) > 5*time.Minute)
+	})
 	state := func(i int) *score {
 		k := ns[i].Instance.Name + "|" + ns[i].Endpoint
 		if b.scores[k] == nil {
-			b.scores[k] = new(score)
+			b.scores[k] = &score{latency: initLat, lastSeen: now}
 		}
 		return b.scores[k]
 	}
@@ -46,7 +73,7 @@ func (b *balancer) Pick(ctx context.Context, ns []Node) (Node, DoneFunc, error) 
 		total := 0.0
 		for i, n := range ns {
 			w := n.Weight
-			if !(w > 0) {
+			if !(w > 0) || math.IsInf(w, 0) {
 				w = 1
 			}
 			total += w

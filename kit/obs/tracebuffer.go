@@ -3,6 +3,7 @@ package obs
 import (
 	"cmp"
 	"encoding/json"
+	"math"
 	"net/http"
 	"strconv"
 	"sync"
@@ -68,7 +69,7 @@ type traceSlot struct {
 }
 type TraceBuffer struct {
 	traceBufferCfg
-	mu                sync.RWMutex
+	mu                sync.Mutex
 	slots             []traceSlot
 	head, size, bytes int
 	droppedCount      uint64
@@ -79,7 +80,7 @@ func NewTraceBuffer(opts ...TraceBufferOption) (*TraceBuffer, error) {
 	if err := contract.ApplyOptions(&b.traceBufferCfg, opts, "obs: nil trace option"); err != nil {
 		return nil, err
 	}
-	b.slots = make([]traceSlot, min(b.count, b.limit))
+	b.slots = make([]traceSlot, min(b.count, max(1, b.limit/64)))
 	return b, nil
 }
 
@@ -94,8 +95,13 @@ func (b *TraceBuffer) evict(now time.Time, need int) {
 	}
 }
 
+func finiteFloat(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) }
+
 // Record stores bounded scalar attributes without calling application marshalers.
 func (b *TraceBuffer) Record(rec SpanRecord) {
+	if !finiteFloat(rec.DurationMs) {
+		rec.DurationMs = 0
+	}
 	attrs := rec.Attributes
 	rec.Attributes = map[string]any{}
 	for k, v := range attrs {
@@ -110,7 +116,15 @@ func (b *TraceBuffer) Record(rec SpanRecord) {
 			if len(x) > 512 {
 				v = "[REDACTED]"
 			}
-		case bool, int, int32, int64, uint, uint64, float32, float64:
+		case float32:
+			if !finiteFloat(float64(x)) {
+				continue
+			}
+		case float64:
+			if !finiteFloat(x) {
+				continue
+			}
+		case bool, int, int32, int64, uint, uint64:
 		default:
 			v = "[REDACTED]"
 		}
@@ -147,13 +161,14 @@ func (b *TraceBuffer) Query(q TraceQuery) TraceQueryResult {
 		snapshot[i] = b.slots[(b.head+b.size-1-i)%len(b.slots)].raw
 	}
 	b.mu.Unlock()
+	limit := min(cmp.Or(max(q.Limit, 0), 50), 200)
 	for _, raw := range snapshot {
 		var r SpanRecord
 		if json.Unmarshal(raw, &r) != nil || q.TraceID != "" && q.TraceID != r.TraceID || q.Route != "" && q.Route != r.Route || r.StatusCode < q.StatusGTE || r.DurationMs < q.MinLatencyMs {
 			continue
 		}
 		out.Total++
-		if len(out.Spans) < min(cmp.Or(q.Limit, 50), 200) {
+		if len(out.Spans) < limit {
 			out.Spans = append(out.Spans, r)
 		}
 	}
@@ -170,9 +185,20 @@ func (b *TraceBuffer) Handler() http.Handler {
 		}
 		v := r.URL.Query()
 		q := TraceQuery{TraceID: v.Get("trace_id"), Route: v.Get("route")}
-		q.Limit, _ = strconv.Atoi(v.Get("limit"))
-		q.StatusGTE, _ = strconv.Atoi(v.Get("status_gte"))
-		q.MinLatencyMs, _ = strconv.ParseFloat(v.Get("min_latency_ms"), 64)
+		var err error
+		if s := v.Get("limit"); s != "" {
+			q.Limit, err = strconv.Atoi(s)
+		}
+		if s := v.Get("status_gte"); err == nil && s != "" {
+			q.StatusGTE, err = strconv.Atoi(s)
+		}
+		if s := v.Get("min_latency_ms"); err == nil && s != "" {
+			q.MinLatencyMs, err = strconv.ParseFloat(s, 64)
+		}
+		if err != nil || q.Limit < 0 || q.StatusGTE < 0 || !finiteFloat(q.MinLatencyMs) || q.MinLatencyMs < 0 {
+			http.Error(w, "invalid query", http.StatusBadRequest)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(b.Query(q))
 	})

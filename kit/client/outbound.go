@@ -1,9 +1,11 @@
 package client
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"slices"
@@ -65,13 +67,16 @@ func WithPropagator(p Propagator) OutboundOption {
 	return contract.CheckedOption(!contract.IsNil(p), "client: invalid option", func(c *outboundCfg) { c.prop = p })
 }
 
+const maxServices = 1024
+
 type OutboundClient struct {
 	outboundCfg
-	services sync.Map
+	mu       sync.Mutex
+	services map[string]*service
 }
 
 func NewOutboundClient(opts ...OutboundOption) (*OutboundClient, error) {
-	c := &OutboundClient{outboundCfg: outboundCfg{rt: http.DefaultTransport, attempts: 1, minBudget: 5 * time.Millisecond, maxWait: 5 * time.Second, ratio: .2, minRetries: 10, methods: strings.Fields("GET HEAD OPTIONS PUT DELETE"), prop: W3CTraceBaggagePropagator{}}}
+	c := &OutboundClient{services: make(map[string]*service), outboundCfg: outboundCfg{rt: http.DefaultTransport, attempts: 1, minBudget: 5 * time.Millisecond, maxWait: 5 * time.Second, ratio: .2, minRetries: 10, methods: strings.Fields("GET HEAD OPTIONS PUT DELETE"), prop: W3CTraceBaggagePropagator{}}}
 	if e := contract.ApplyOptions(&c.outboundCfg, opts, "client: nil option"); e != nil {
 		return nil, e
 	}
@@ -90,6 +95,8 @@ func (c *OutboundClient) Close() error {
 type service struct {
 	once              sync.Once
 	breaker           Breaker
+	refs              int
+	lastUsed          time.Time
 	mu                sync.Mutex
 	requests, retries []time.Time
 	failures          int
@@ -97,7 +104,38 @@ type service struct {
 	probing           bool
 }
 
-func (s *service) Execute(ctx context.Context, f func(context.Context) error) error {
+func (c *OutboundClient) acquireService(key string) (*service, func()) {
+	c.mu.Lock()
+	s, cached := c.services[key]
+	if !cached {
+		s = new(service)
+		if len(c.services) >= maxServices {
+			victim, oldest, found := "", time.Time{}, false
+			for k, v := range c.services {
+				if v.refs == 0 && (!found || v.lastUsed.Before(oldest)) {
+					victim, oldest, found = k, v.lastUsed, true
+				}
+			}
+			if found {
+				delete(c.services, victim)
+			}
+		}
+		if cached = len(c.services) < maxServices; cached {
+			c.services[key] = s
+		}
+	}
+	if cached {
+		s.refs++
+		s.lastUsed = time.Now()
+	}
+	c.mu.Unlock()
+	if !cached {
+		return s, func() {}
+	}
+	return s, func() { c.mu.Lock(); s.refs--; s.lastUsed = time.Now(); c.mu.Unlock() }
+}
+
+func (s *service) Execute(ctx context.Context, f func(context.Context) error) (err error) {
 	s.mu.Lock()
 	if s.probing || time.Now().Before(s.openUntil) {
 		s.mu.Unlock()
@@ -105,16 +143,20 @@ func (s *service) Execute(ctx context.Context, f func(context.Context) error) er
 	}
 	s.probing = !s.openUntil.IsZero()
 	s.mu.Unlock()
-	err := f(ctx)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.probing = false
-	if err == nil {
-		s.failures = 0
-		s.openUntil = time.Time{}
-	} else if s.failures++; s.failures >= 5 {
-		s.openUntil = time.Now().Add(time.Second)
-	}
+	failed := true
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.probing = false
+		if !failed {
+			s.failures = 0
+			s.openUntil = time.Time{}
+		} else if s.failures++; s.failures >= 5 {
+			s.openUntil = time.Now().Add(time.Second)
+		}
+	}()
+	err = f(ctx)
+	failed = err != nil
 	return err
 }
 func (s *service) allow(c *OutboundClient, retry bool) bool {
@@ -122,10 +164,19 @@ func (s *service) allow(c *OutboundClient, retry bool) bool {
 	defer s.mu.Unlock()
 	now := time.Now()
 	trim := func(a []time.Time) []time.Time {
-		for len(a) > 0 && now.Sub(a[0]) >= time.Second {
-			a = a[1:]
+		i := 0
+		for i < len(a) && now.Sub(a[i]) >= time.Second {
+			i++
 		}
-		return a
+		if i == 0 {
+			return a
+		}
+		n := copy(a, a[i:])
+		if cap(a) > 64 && n*4 < cap(a) {
+			return slices.Clone(a[:n])
+		}
+		clear(a[n:])
+		return a[:n]
 	}
 	s.requests, s.retries = trim(s.requests), trim(s.retries)
 	if !retry {
@@ -173,9 +224,12 @@ func (c *OutboundClient) send(q *http.Request) (*http.Response, error) {
 }
 
 func (c *OutboundClient) RoundTrip(req *http.Request) (resp *http.Response, err error) {
+	if req == nil || req.URL == nil {
+		return nil, errors.New("client: nil request or URL")
+	}
 	key := req.URL.Host
-	value, _ := c.services.LoadOrStore(key, new(service))
-	s := value.(*service)
+	s, release := c.acquireService(key)
+	defer release()
 	s.once.Do(func() {
 		s.breaker = s
 		if c.factory != nil {
@@ -191,7 +245,8 @@ func (c *OutboundClient) RoundTrip(req *http.Request) (resp *http.Response, err 
 	if contract.IsNil(s.breaker) {
 		return nil, errors.New("client: nil service breaker")
 	}
-	canRetry := (slices.Contains(c.methods, req.Method) || req.Header.Get("Idempotency-Key") != "") && (req.Body == nil || req.Body == http.NoBody || req.GetBody != nil)
+	method := cmp.Or(req.Method, http.MethodGet)
+	canRetry := (slices.Contains(c.methods, method) || req.Header.Get("Idempotency-Key") != "") && (req.Body == nil || req.Body == http.NoBody || req.GetBody != nil)
 	var last error
 	err = s.breaker.Execute(req.Context(), func(ctx context.Context) error {
 		s.allow(c, false)
@@ -236,14 +291,24 @@ func (c *OutboundClient) RoundTrip(req *http.Request) (resp *http.Response, err 
 			sent = true
 			resp, last = c.send(q)
 			transient := errors.Is(last, syscall.ECONNRESET)
-			wait := time.Duration(0)
+			breakerFail := last != nil && ctx.Err() == nil
+			wait, retryHdr := time.Duration(0), ""
 			if resp != nil {
 				transient = resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504
-				wait = retryAfter(resp.Header.Get("Retry-After"))
+				breakerFail = breakerFail || resp.StatusCode >= 500
+				retryHdr = resp.Header.Get("Retry-After")
+				wait = retryAfter(retryHdr)
 			}
-			done(time.Since(start), last)
+			doneErr := last
+			if doneErr == nil && resp != nil && (resp.StatusCode >= 500 || resp.StatusCode == 429) {
+				doneErr = errTransient
+			}
+			done(time.Since(start), doneErr)
+			if retryHdr == "" && wait == 0 && c.maxWait > 0 {
+				wait = time.Duration(rand.Int64N(int64(min(10*time.Millisecond<<min(i-1, 6), 500*time.Millisecond, c.maxWait))))
+			}
 			if !canRetry || i >= c.attempts || !(transient || resp != nil && resp.StatusCode == 429) || wait > c.maxWait || limited && time.Until(deadline)-wait < c.minBudget || !s.allow(c, true) {
-				if transient {
+				if breakerFail {
 					return errTransient
 				}
 				break

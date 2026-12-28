@@ -74,12 +74,16 @@ type Pool struct {
 	stopWatch              func() bool
 	active                 int
 	done, stopCh           chan struct{}
+	doneOnce               sync.Once
+	drainCtx               context.Context
+	drainCancel            context.CancelFunc
 }
 
 var _ host.Transport = (*Pool)(nil)
 
 func NewPool(opts ...PoolOption) (*Pool, error) {
-	p := &Pool{name: "jobs.pool", drainTimeout: 10 * time.Second, retryBase: 50 * time.Millisecond, handlers: map[string]Handler{}, done: make(chan struct{}), stopCh: make(chan struct{})}
+	drainCtx, drainCancel := context.WithCancel(context.Background())
+	p := &Pool{name: "jobs.pool", drainTimeout: 10 * time.Second, retryBase: 50 * time.Millisecond, handlers: map[string]Handler{}, done: make(chan struct{}), stopCh: make(chan struct{}), drainCtx: drainCtx, drainCancel: drainCancel}
 	if err := contract.ApplyOptions(p, opts, "jobs: nil option"); err != nil {
 		return nil, err
 	}
@@ -171,13 +175,15 @@ func (p *Pool) Serve(ctx context.Context) error {
 	}
 	p.mu.Unlock()
 	<-p.done
+	p.drainCancel()
 	return nil
 }
+func (p *Pool) markDone() { p.doneOnce.Do(func() { close(p.done) }) }
 func (p *Pool) loop(ctx context.Context) {
 	defer func() {
 		p.mu.Lock()
 		if p.active--; p.active == 0 {
-			close(p.done)
+			p.markDone()
 		}
 		p.mu.Unlock()
 	}()
@@ -201,7 +207,7 @@ func (p *Pool) run(ctx context.Context, job Job) {
 	if to <= 0 {
 		to = 30 * time.Second
 	}
-	jctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), to)
+	jctx, cancel := context.WithTimeout(p.drainCtx, to)
 	defer cancel()
 	err := func() (e error) {
 		defer func() {
@@ -218,18 +224,30 @@ func (p *Pool) run(ctx context.Context, job Job) {
 	}
 	dead := job.attempt >= job.MaxRetries
 	if !dead {
-		if d := min(2*time.Second, p.retryBase<<min(job.attempt, 10)); d > 0 {
+		if d := min(2*time.Second, max(0, p.retryBase)); d > 0 {
+			for range min(max(job.attempt, 0), 10) {
+				d = min(2*time.Second, d<<1)
+			}
+			timer := time.NewTimer(d)
 			select {
 			case <-ctx.Done():
 			case <-p.stopCh:
-			case <-time.After(d):
+			case <-timer.C:
 			}
+			timer.Stop()
 		}
 		job.attempt++
 		dead = p.push(job) != nil
 	}
 	if p.onError != nil {
-		p.onError(job, err, dead)
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("jobs: onError panic", "type", job.Type, "panic", r)
+				}
+			}()
+			p.onError(job, err, dead)
+		}()
 	}
 }
 func (p *Pool) closeQueue() {
@@ -246,17 +264,20 @@ func (p *Pool) closeQueue() {
 		p.stopWatch = nil
 	}
 	if p.active == 0 {
-		close(p.done)
+		p.markDone()
 	}
 }
 func (p *Pool) Drain(ctx context.Context) error {
 	p.closeQueue()
+	defer p.drainCancel()
+	timer := time.NewTimer(p.drainTimeout)
+	defer timer.Stop()
 	select {
 	case <-p.done:
 		return nil
 	case <-ctx.Done():
 		return fmt.Errorf("jobs: drain interrupted: %w", ctx.Err())
-	case <-time.After(p.drainTimeout):
+	case <-timer.C:
 		return fmt.Errorf("jobs: drain exceeded %s", p.drainTimeout)
 	}
 }

@@ -18,7 +18,7 @@ import (
 	"github.com/RunningShrimp/ggo/core/spi"
 )
 
-var ErrUnauthenticated = errors.New("auth: unauthenticated")
+var ErrUnauthenticated = contract.NewError(contract.KindUnauthenticated, "", "unauthenticated")
 
 type APIKeyEntry struct {
 	Key, Digest, Subject, Tenant string
@@ -39,6 +39,10 @@ func WithHeader(name string) APIKeyOption {
 }
 func WithKey(e APIKeyEntry) APIKeyOption {
 	return func(s *apiKeySet) error {
+		e.Key, e.Digest, e.Subject = strings.TrimSpace(e.Key), strings.TrimSpace(e.Digest), strings.TrimSpace(e.Subject)
+		if e.Subject == "" {
+			return errors.New("auth: empty subject")
+		}
 		var sum [32]byte
 		if len(e.Key) >= 16 {
 			sum = sha256.Sum256([]byte(e.Key))
@@ -65,7 +69,10 @@ var _ contract.AuthVerifier = (*APIKeyVerifier)(nil)
 
 func NewAPIKeyVerifier(opts ...APIKeyOption) (*APIKeyVerifier, error) {
 	v := &APIKeyVerifier{}
-	return v, v.rotate("X-API-Key", opts)
+	if err := v.rotate("X-API-Key", opts); err != nil {
+		return nil, err
+	}
+	return v, nil
 }
 func (v *APIKeyVerifier) Rotate(opts ...APIKeyOption) error {
 	return v.rotate(v.cur.Load().header, opts)
@@ -87,8 +94,12 @@ func (v *APIKeyVerifier) Verify(ctx context.Context, r *http.Request) (contract.
 func (v *APIKeyVerifier) Authenticate(_ context.Context, c contract.Credentials) (contract.Principal, error) {
 	s := v.cur.Load()
 	key := c.Get(s.header)
-	if key == "" && c.Get("authorization") == "" && strings.EqualFold(c.Scheme, "apiKey") {
-		key = c.Token
+	if key == "" && strings.EqualFold(c.Scheme, "apiKey") {
+		if auth := c.Get("authorization"); auth == "" {
+			key = c.Token
+		} else if sc, tok, ok := strings.Cut(auth, " "); ok && strings.EqualFold(sc, "apiKey") {
+			key = tok
+		}
 	}
 	key = strings.TrimSpace(key)
 	if key == "" {

@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -122,10 +123,17 @@ func (c *idempotencyCfg) run(ctx context.Context, key, method, op, ct string, bo
 			_ = c.store.Release(cleanup, scope, key)
 		}
 	}()
-	if err = call(&rec); err != nil || ctx.Err() != nil || rec.StatusCode >= 500 || int64(len(rec.Body)) > c.limit {
+	var np noPersistErr
+	if err = call(&rec); err != nil && !errors.As(err, &np) || ctx.Err() != nil || rec.StatusCode >= 500 {
 		return nil, err
 	}
 	release = false
+	if errors.As(err, &np) {
+		return nil, np.err
+	}
+	if int64(len(rec.Body)) > c.limit {
+		return nil, nil
+	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.lease)
 	defer cancel()
 	if err = c.store.Complete(cleanup, scope, key, rec, c.ttl); err != nil && !c.open {
@@ -133,6 +141,10 @@ func (c *idempotencyCfg) run(ctx context.Context, key, method, op, ct string, bo
 	}
 	return nil, nil
 }
+
+type noPersistErr struct{ err error }
+
+func (e noPersistErr) Error() string { return e.err.Error() }
 
 func IdempotencyMiddleware(opts ...IdempotencyOption) (spi.Middleware, error) {
 	c, err := idempotency(opts)
@@ -151,8 +163,11 @@ func IdempotencyMiddleware(opts ...IdempotencyOption) (spi.Middleware, error) {
 			if c.header == "Idempotency-Key" {
 				key = cmp.Or(m.IdempotencyKey, key)
 			}
-			method := cmp.Or(get(":method"), m.Transport)
-			if key == "" || bypass(method, get) {
+			method, op := m.Transport, m.Operation
+			if m.Transport == "http" {
+				method, op = cmp.Or(get(":method"), m.Transport), cmp.Or(get(":path"), m.Operation)
+			}
+			if key == "" || m.Transport == "http" && bypass(method, get) {
 				return next(ctx, m, req)
 			}
 			if m.HasPrincipal {
@@ -163,11 +178,13 @@ func IdempotencyMiddleware(opts ...IdempotencyOption) (spi.Middleware, error) {
 				return nil, contract.NewError(contract.KindInvalidArgument, "INVALID_PAYLOAD", "invalid or oversized payload").WithCause(e)
 			}
 			var resp any
-			hit, e := c.run(ctx, key, method, cmp.Or(get(":path"), m.Operation), get("Content-Type"), data, func(rec *spi.IdempotencyRecord) error {
+			hit, e := c.run(ctx, key, method, op, get("Content-Type"), data, func(rec *spi.IdempotencyRecord) error {
 				result, err := next(ctx, m, req)
 				resp = result
 				if err == nil {
-					rec.Body, err = json.Marshal(result)
+					if rec.Body, err = json.Marshal(result); err != nil {
+						return noPersistErr{err}
+					}
 				}
 				return err
 			})
@@ -179,7 +196,10 @@ func IdempotencyMiddleware(opts ...IdempotencyOption) (spi.Middleware, error) {
 				if c.factory != nil {
 					resp = c.factory(m.Operation)
 				}
-				e = json.Unmarshal(hit.Body, &resp)
+				if rv := reflect.ValueOf(resp); resp == nil || rv.Kind() != reflect.Pointer || rv.IsNil() {
+					return nil, contract.NewError(contract.KindInternal, "IDEMPOTENCY_REPLAY_ERROR", "response factory must return a non-nil pointer")
+				}
+				e = json.Unmarshal(hit.Body, resp)
 			}
 			return resp, e
 		}
@@ -211,9 +231,12 @@ func (w *capture) send() {
 }
 func (w *capture) Flush() { w.send(); _ = http.NewResponseController(w.ResponseWriter).Flush() }
 func (w *capture) WriteHeader(status int) {
+	if status >= 100 && status < 200 && status != http.StatusSwitchingProtocols {
+		return
+	}
 	if w.rec.StatusCode == 0 {
 		w.rec.StatusCode = status
-		if status >= 500 || bypass("", w.Header().Get) {
+		if status >= 500 || status == http.StatusSwitchingProtocols || bypass("", w.Header().Get) {
 			w.send()
 		}
 	}

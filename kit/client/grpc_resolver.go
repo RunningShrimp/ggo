@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"time"
 
 	"github.com/RunningShrimp/ggo/core/contract"
 )
@@ -50,25 +51,32 @@ func (b *GRPCResolverBuilder) Subscribe(ctx context.Context, key string, update 
 		return errors.New("client: resolver callbacks required")
 	}
 	return b.sel.start(func() {
+		backoff := 10 * time.Millisecond
 		for {
 			ns, next, e := b.resolve(ctx, key)
 			if ctx.Err() != nil || b.sel.ctx.Err() != nil {
 				return
 			}
+			var timer *time.Timer
+			var tick <-chan time.Time
 			if e != nil {
 				fail(e)
 				if next == nil {
-					return
+					timer = time.NewTimer(backoff)
+					tick, backoff = timer.C, min(backoff*2, time.Second)
 				}
 			} else {
+				backoff = 10 * time.Millisecond
 				update(ns)
 			}
 			select {
 			case <-ctx.Done():
-				return
 			case <-b.sel.ctx.Done():
-				return
 			case <-next:
+			case <-tick:
+			}
+			if timer != nil {
+				timer.Stop()
 			}
 		}
 	})

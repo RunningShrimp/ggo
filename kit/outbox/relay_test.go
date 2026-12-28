@@ -174,11 +174,34 @@ func TestInboxStore_ConcurrentMarkSeen(t *testing.T) {
 	if dup, e := in.MarkSeen(t.Context(), "b", "x", time.Minute); e != nil || dup {
 		t.Fatal(dup, e)
 	}
+	// Replace expired key while full and reject new key while all entries are live.
+	if dup, e := in.MarkSeen(t.Context(), "b", "x", time.Hour); e != nil || !dup {
+		t.Fatal(dup, e)
+	}
+	if _, e := in.MarkSeen(t.Context(), "c", "y", time.Minute); e == nil {
+		t.Fatal("accepted new key when full and live")
+	}
 }
 func TestRelayValidation(t *testing.T) {
 	for _, opt := range []outbox.RelayOption{nil, outbox.WithLogger(nil), outbox.WithBatchSize(1001), outbox.WithConcurrency(33), outbox.WithLeaseTTL(9 * time.Second), outbox.WithRand(nil), outbox.WithClock(nil), outbox.WithPublisher(nil)} {
 		if _, err := outbox.NewRelay(outbox.WithStore(&repository{}), outbox.WithPublisher(publishFunc(func(context.Context, spi.Message) error { return nil })), opt); err == nil {
 			t.Error("invalid option")
 		}
+	}
+	if _, err := outbox.NewRelay(outbox.WithStore(&repository{}), outbox.WithPublisher(publishFunc(func(context.Context, spi.Message) error { return nil })), outbox.WithPublishTimeout(6*time.Second), outbox.WithAckTimeout(5*time.Second), outbox.WithLeaseTTL(10*time.Second)); err == nil {
+		t.Error("publish + ack > ttl accepted")
+	}
+}
+
+func TestOutboxRelay_CancelDoesNotBurnAttempts(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	s := &repository{batch: []outbox.Record{{ID: "c1", Attempts: 0, MaxAttempts: 1}}}
+	r := relay(t, s, func(c context.Context, _ spi.Message) error {
+		cancel()
+		return errors.Join(errors.New("aborted"), c.Err())
+	})
+	p, n, d, err := r.Flush(ctx)
+	if !errors.Is(err, context.Canceled) || p != 0 || n != 0 || d != 0 || s.retry.Load() != 0 || s.dead.Load() != 0 {
+		t.Fatalf("cancel burned attempt: p=%d n=%d d=%d retry=%d dead=%d err=%v", p, n, d, s.retry.Load(), s.dead.Load(), err)
 	}
 }

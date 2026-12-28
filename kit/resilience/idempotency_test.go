@@ -272,3 +272,112 @@ func TestIdempotencyCompleteFailureKeepsLeaseAndDiscardsResponse(t *testing.T) {
 		t.Fatal(w)
 	}
 }
+
+func TestIdempotencyMiddleware_IgnoresUntrustedNonHTTPMetadata(t *testing.T) {
+	calls := 0
+	mw, err := r.IdempotencyMiddleware(
+		r.WithIdempotencyStore(&cache{}),
+		r.WithIdempotencyResponseFactory(func(string) any { return new(string) }),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invoke := mw(func(context.Context, *spi.CallMeta, any) (any, error) {
+		calls++
+		v := "ok"
+		return &v, nil
+	})
+	m := &spi.CallMeta{
+		Transport:      "grpc",
+		Operation:      "orders.Create",
+		IdempotencyKey: "k1",
+		Metadata: map[string]string{
+			":method":           "GET",
+			":path":             "/fake",
+			"accept":            "text/event-stream",
+			"upgrade":           "websocket",
+			"transfer-encoding": "chunked",
+		},
+	}
+	for range 2 {
+		if _, err := invoke(t.Context(), m, "req"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("non-HTTP metadata bypassed idempotency: calls=%d", calls)
+	}
+	m2 := &spi.CallMeta{Transport: "grpc", Operation: "orders.Other", IdempotencyKey: "k1", Metadata: map[string]string{":path": "/fake"}}
+	if _, err := invoke(t.Context(), m2, "req"); !errors.Is(err, spi.ErrIdempotencyConflict) {
+		t.Fatalf("expected conflict on different operation despite spoofed :path, got %v", err)
+	}
+}
+
+func TestIdempotencyMiddleware_FactoryValidationAndKeepLeaseOnMarshalFailure(t *testing.T) {
+	store := &cache{}
+	mwNil, err := r.IdempotencyMiddleware(r.WithIdempotencyStore(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &spi.CallMeta{Transport: "grpc", Operation: "op", IdempotencyKey: "k-nil"}
+	invNil := mwNil(func(context.Context, *spi.CallMeta, any) (any, error) { return map[string]string{"a": "b"}, nil })
+	if _, err := invNil(t.Context(), m, "req"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := invNil(t.Context(), m, "req"); err == nil {
+		t.Fatal("expected replay error when factory is nil")
+	}
+	type badResp struct{ F func() }
+	mwBad, err := r.IdempotencyMiddleware(r.WithIdempotencyStore(store), r.WithIdempotencyResponseFactory(func(string) any { return badResp{} }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mBad := &spi.CallMeta{Transport: "grpc", Operation: "op", IdempotencyKey: "k-bad"}
+	invBad := mwBad(func(context.Context, *spi.CallMeta, any) (any, error) { return badResp{}, nil })
+	if _, err := invBad(t.Context(), mBad, "req"); err == nil {
+		t.Fatal("expected marshal error")
+	}
+	if _, err := invBad(t.Context(), mBad, "req"); !errors.Is(err, spi.ErrIdempotencyInFlight) {
+		t.Fatalf("lease released after marshal failure post-commit: %v", err)
+	}
+	// Oversized RPC response after next succeeds must keep lease too.
+	mwBig, err := r.IdempotencyMiddleware(r.WithIdempotencyStore(store), r.WithIdempotencyMaxBodyBytes(4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mBig := &spi.CallMeta{Transport: "grpc", Operation: "op", IdempotencyKey: "k-big"}
+	invBig := mwBig(func(context.Context, *spi.CallMeta, any) (any, error) { return "abcdef", nil })
+	if _, err := invBig(t.Context(), mBig, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := invBig(t.Context(), mBig, "x"); !errors.Is(err, spi.ErrIdempotencyInFlight) {
+		t.Fatalf("lease released after oversized RPC response: %v", err)
+	}
+	// Non-pointer factory return rejected safely on replay.
+	mwNP, err := r.IdempotencyMiddleware(r.WithIdempotencyStore(store), r.WithIdempotencyResponseFactory(func(string) any { return 0 }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mNP := &spi.CallMeta{Transport: "grpc", Operation: "op", IdempotencyKey: "k-np"}
+	invNP := mwNP(func(context.Context, *spi.CallMeta, any) (any, error) { return 42, nil })
+	if _, err := invNP(t.Context(), mNP, "req"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := invNP(t.Context(), mNP, "req"); err == nil {
+		t.Fatal("expected replay error for non-pointer factory return")
+	}
+}
+
+func TestIdempotencyHTTP_IgnoresInformational1xx(t *testing.T) {
+	h := wrap(t, &cache{}, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusEarlyHints)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, "created")
+	})
+	if w := attempt(h, ""); w.Code != http.StatusCreated {
+		t.Fatalf("first status=%d, want 201", w.Code)
+	}
+	if w := attempt(h, ""); w.Code != http.StatusCreated || w.Header().Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("replay status=%d headers=%v", w.Code, w.Header())
+	}
+}

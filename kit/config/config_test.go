@@ -394,3 +394,81 @@ func TestConfigStage1ReviewFixes(t *testing.T) {
 	}
 	t.Fatalf("panic recovery: MaxItems=%d panicErrs=%d, want 3 and 1", pDyn.Get().MaxItems, panicErrs.Load())
 }
+
+func TestConfigNonStructEmbeddedSecretWatchAndPtrStruct(t *testing.T) {
+	// Non-struct T returns error instead of panicking.
+	if _, err := config.Load[int](); err == nil {
+		t.Fatal("expected non-struct Load[int] to fail")
+	}
+
+	// Embedded struct tagged secret:"true" must be redacted, not flattened.
+	type SecretEmb struct {
+		Password string `json:"password"`
+	}
+	type Parent struct {
+		SecretEmb `json:"secret_emb" secret:"true"`
+		Public    string `json:"public"`
+	}
+	redacted := config.Redact(&Parent{SecretEmb: SecretEmb{Password: "shh"}, Public: "ok"})
+	if redacted["secret_emb"] != "***REDACTED***" || redacted["password"] != nil {
+		t.Fatalf("embedded secret leaked: %#v", redacted)
+	}
+
+	// Watch rejects typed-nil source via contract.IsNil.
+	if _, err := config.Watch[validatedCfg](t.Context(), (*memSource)(nil), nil); err == nil {
+		t.Fatal("expected typed-nil source to fail")
+	}
+
+	// Watch applies WithSource/WithSources layers and rejects OnChange(nil).
+	type layered struct {
+		Host string `json:"host"`
+		Port int    `json:"port"`
+	}
+	base := &memSource{name: "base", init: spi.ConfigEvent{Data: []byte(`{"host":"base.local","port":80}`), Format: spi.FormatJSON}}
+	ch := make(chan spi.ConfigEvent, 2)
+	dynSrc := &memSource{name: "dyn", init: spi.ConfigEvent{Data: []byte(`{"port":8080}`), Format: spi.FormatJSON, Version: "1"}, ch: ch}
+	d, err := config.Watch[layered](t.Context(), dynSrc, nil, config.WithSource(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Get().Host != "base.local" || d.Get().Port != 8080 {
+		t.Fatalf("watch layered init = %+v", d.Get())
+	}
+	unsub := d.OnChange(nil)
+	unsub()
+	ch <- spi.ConfigEvent{Data: []byte(`{"port":9090}`), Format: spi.FormatJSON, Version: "2"}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && d.Get().Port != 9090 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if d.Get().Host != "base.local" || d.Get().Port != 9090 {
+		t.Fatalf("watch layered reload = %+v", d.Get())
+	}
+
+	// Pointer-to-struct fields in walk and fixDurations, plus self-referential safety.
+	type Sub struct {
+		Timeout time.Duration `json:"timeout" default:"3s"`
+		Host    string        `json:"host"`
+	}
+	type Optional struct {
+		Flag bool `json:"flag"`
+	}
+	type Node struct {
+		Next *Node `json:"next"`
+		Name string
+	}
+	type RootPtr struct {
+		Sub  *Sub      `json:"sub"`
+		Opt  *Optional `json:"opt"`
+		Node *Node     `json:"node"`
+	}
+	t.Setenv("PTR_SUB_HOST", "env.local")
+	src := &memSource{name: "ptr", init: spi.ConfigEvent{Data: []byte(`{"sub":{"timeout":"7s"}}`), Format: spi.FormatJSON}}
+	got, err := config.Load[RootPtr](config.WithSource(src), config.WithEnvPrefix("PTR"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Sub == nil || got.Sub.Timeout != 7*time.Second || got.Sub.Host != "env.local" || got.Opt != nil || got.Node != nil {
+		t.Fatalf("ptr struct load = %+v", got)
+	}
+}

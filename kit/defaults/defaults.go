@@ -6,7 +6,10 @@ import (
 	"cmp"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -18,14 +21,14 @@ import (
 )
 
 type suiteCfg struct {
-	name     string
-	logger   *slog.Logger
-	host     host.Suite
-	http     []httpx.Option
-	ts       []host.Transport
-	server   *httpx.Server
-	register func(*httpx.Server)
-	ready    bool
+	name           string
+	logger         *slog.Logger
+	host           host.Suite
+	http, httpOpts []httpx.Option
+	ts             []host.Transport
+	server         *httpx.Server
+	register       func(*httpx.Server)
+	ready          bool
 }
 type Option func(*suiteCfg) error
 
@@ -46,9 +49,10 @@ func WithComponents(cs ...host.Component) Option { return onHost(host.WithCompon
 func WithTransports(ts ...host.Transport) Option {
 	return func(c *suiteCfg) error { c.ts = append(c.ts, ts...); return nil }
 }
+func errOption(msg string) Option { return func(*suiteCfg) error { return errors.New(msg) } }
 func WithAdminTransport(t host.Transport) Option {
 	if contract.IsNil(t) || t.Role() != host.RoleAdmin {
-		return nil
+		return errOption("defaults: invalid admin transport")
 	}
 	return WithTransports(t)
 }
@@ -57,20 +61,24 @@ func WithAuthenticator(a contract.Authenticator) Option {
 }
 func WithTraceExtractor(fn spi.TraceExtractor) Option {
 	if fn == nil {
-		return nil
+		return errOption("defaults: nil trace extractor")
 	}
 	return onHTTP(httpx.WithTraceExtractor(fn))
 }
 func WithMiddleware(mws ...spi.Middleware) Option { return onHTTP(httpx.WithInvokerMiddleware(mws...)) }
 func WithLimiter(l spi.Limiter) Option {
 	if contract.IsNil(l) {
-		return nil
+		return errOption("defaults: nil limiter")
 	}
 	return onHTTP(httpx.WithPostAuthMiddleware(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/readyz" {
+				next.ServeHTTP(w, r)
+				return
+			}
 			ctx := r.Context()
 			p, _ := contract.PrincipalFromContext(ctx)
-			ok, _, err := l.Allow(ctx, cmp.Or(p.Subject, "anonymous"))
+			ok, wait, err := l.Allow(ctx, cmp.Or(p.Subject, "anonymous"))
 			if err == nil && ok {
 				next.ServeHTTP(w, r)
 				return
@@ -78,6 +86,8 @@ func WithLimiter(l spi.Limiter) Option {
 			ce := contract.NewError(contract.KindRateLimited, "", "rate limit exceeded")
 			if err != nil {
 				ce = contract.NewError(contract.KindUnavailable, "", "service unavailable")
+			} else {
+				w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
 			}
 			_ = spi.NewJSONErrorCodec().EncodeError(w, r, ce, ce.HTTPStatus(), contract.RequestIDFromContext(ctx), contract.TraceIDFromContext(ctx))
 		})
@@ -88,11 +98,11 @@ func WithHTTP(register func(*httpx.Server), opts ...httpx.Option) Option {
 		if register == nil || c.register != nil {
 			return errors.New("defaults: missing or duplicate HTTP registration")
 		}
-		s, err := httpx.New(opts...)
+		s, err := httpx.New()
 		if err != nil {
 			return err
 		}
-		c.server, c.register = s, register
+		c.server, c.register, c.httpOpts = s, register, slices.Clone(opts)
 		c.ts = append(c.ts, s)
 		return nil
 	}
@@ -126,10 +136,12 @@ func EnterpriseSuite(opts ...Option) (host.Suite, error) {
 		if len(s.Endpoints()) != 0 {
 			return nil, errors.New("defaults: configure HTTP before declaring routes")
 		}
-		for _, o := range append(c.http, httpx.WithLogger(log), httpx.WithReadHeaderTimeout(5*time.Second), httpx.WithWriteTimeout(30*time.Second)) {
-			if err := o(s); err != nil {
-				return nil, err
-			}
+		all := []httpx.Option{httpx.WithLogger(log), httpx.WithReadHeaderTimeout(5 * time.Second), httpx.WithWriteTimeout(30 * time.Second)}
+		if s == c.server {
+			all = append(all, c.httpOpts...)
+		}
+		if err := contract.ApplyOptions(s, append(all, c.http...), "defaults: nil httpx option"); err != nil {
+			return nil, err
 		}
 		if c.ready {
 			s.Raw("GET", "/readyz", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

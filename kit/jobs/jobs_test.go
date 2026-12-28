@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -177,5 +178,82 @@ func TestSPIMiddlewareCrossTransportParity(t *testing.T) {
 	}
 	if err = <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPoolOnErrorPanicRetryOverflowAndDrainCancel(t *testing.T) {
+	ran := make(chan int, 2)
+	pool, err := jobs.NewPool(
+		jobs.WithConcurrency(1),
+		jobs.WithQueueSize(4),
+		jobs.WithDrainTimeout(50*time.Millisecond),
+		jobs.WithRetryBaseDelay(math.MaxInt64/2),
+		jobs.WithOnError(func(j jobs.Job, _ error, _ bool) {
+			if j.Type == "fail" {
+				panic("onError boom")
+			}
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.Register("fail", func(context.Context, jobs.Job) error { return errors.New("boom") }); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.Register("after", func(context.Context, jobs.Job) error { ran <- 1; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	blockedCanceled := make(chan error, 1)
+	started := make(chan struct{}, 1)
+	if err := pool.Register("block", func(ctx context.Context, _ jobs.Job) error {
+		started <- struct{}{}
+		<-ctx.Done()
+		blockedCanceled <- ctx.Err()
+		return ctx.Err()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- pool.Serve(ctx) }()
+
+	if err := pool.Enqueue(ctx, jobs.Job{Type: "fail", MaxRetries: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.Enqueue(ctx, jobs.Job{Type: "after"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ran:
+	case <-time.After(time.Second):
+		t.Fatal("worker died after onError panic")
+	}
+
+	// Retry delay overflow guard: retryBase=MaxInt64/2 with MaxRetries=1 caps at 2s and wakes on Drain.
+	if err := pool.Enqueue(ctx, jobs.Job{Type: "block", Timeout: 5 * time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err := pool.Drain(t.Context()); err == nil {
+		t.Fatal("expected drain timeout error")
+	}
+	// Second Drain must not double-close done.
+	_ = pool.Drain(t.Context())
+	select {
+	case err := <-blockedCanceled:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("blocked job err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Drain timeout did not cancel running job ctx")
+	}
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("Serve err = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Serve did not exit after drain")
 	}
 }

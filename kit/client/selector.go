@@ -123,9 +123,10 @@ type snapshot struct {
 	changed chan struct{}
 }
 type serviceState struct {
-	once sync.Once
-	data atomic.Pointer[snapshot]
-	err  error
+	once  sync.Once
+	ready chan struct{}
+	data  atomic.Pointer[snapshot]
+	err   error
 }
 
 func NewSelector(opts ...SelectorOption) (*Selector, error) {
@@ -187,22 +188,35 @@ func (s *Selector) load(ctx context.Context, key string) (*snapshot, error) {
 	if e := cmp.Or(ctx.Err(), s.ctx.Err()); e != nil {
 		return nil, e
 	}
-	v, _ := s.cache.LoadOrStore(key, new(serviceState))
+	v, ok := s.cache.Load(key)
+	if !ok {
+		v, _ = s.cache.LoadOrStore(key, &serviceState{ready: make(chan struct{})})
+	}
 	st := v.(*serviceState)
 	st.once.Do(func() {
-		first, cancel := context.WithTimeout(ctx, s.timeout)
-		defer cancel()
-		defer context.AfterFunc(s.ctx, cancel)()
-		list, e := s.disc.Instances(first, key)
-		if e != nil {
-			st.err = e
-			return
+		if err := s.start(func() {
+			first, cancel := context.WithTimeout(s.ctx, s.timeout)
+			list, e := s.disc.Instances(first, key)
+			cancel()
+			if e != nil {
+				st.err = e
+				s.cache.CompareAndDelete(key, st)
+				close(st.ready)
+				return
+			}
+			st.store(list)
+			close(st.ready)
+			s.watch(st, key)
+		}); err != nil {
+			st.err = err
+			s.cache.CompareAndDelete(key, st)
+			close(st.ready)
 		}
-		st.store(list)
-		st.err = s.start(func() { s.watch(st, key) })
 	})
-	if st.err != nil {
-		s.cache.CompareAndDelete(key, st)
+	select {
+	case <-st.ready:
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 	return st.data.Load(), st.err
 }
@@ -230,8 +244,11 @@ func (s *Selector) resolve(ctx context.Context, key string, fs ...Filter) ([]Nod
 		}
 	}
 	for _, f := range slices.Concat(s.filters, fs) {
-		if ff, ok := f.(filter); ok && ff.name == "swimlane" && lane == "" {
-			lane = ff.label
+		if ff, ok := f.(filter); ok && ff.name == "swimlane" {
+			if lane == "" {
+				lane = ff.label
+			}
+			continue
 		}
 		apply(f)
 	}

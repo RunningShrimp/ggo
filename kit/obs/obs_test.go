@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
 	"github.com/RunningShrimp/ggo/kit/obs"
 )
@@ -201,5 +202,92 @@ func TestAdminAndLoggerExtraOptions(t *testing.T) {
 	}
 	if admin.Name() != "custom-admin" {
 		t.Fatalf("admin.Name() = %q, want custom-admin", admin.Name())
+	}
+}
+
+type strVal string
+
+func (s strVal) String() string { return string(s) }
+
+func TestLoggerScrubTypesDSNsLevelAndTraceIDs(t *testing.T) {
+	var buf bytes.Buffer
+	l, err := obs.NewLogger(obs.WithServiceName("svc"), obs.WithWriter(&buf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cycHdr := http.Header{"Authorization": {"Bearer hdr-secret"}, "X-Safe": {"ok"}}
+	var nilStr *strVal
+	l.Info("scrub",
+		slog.Any("err_val", errors.New("connect postgres://admin:dbpass@db/app")),
+		slog.Any("err_nil", error(nil)),
+		slog.Any("str_nil", nilStr),
+		slog.Any("str_val", strVal("Basic dXNlcjpwYXNz")),
+		slog.Any("raw_bytes", []byte("redis://:redispw@localhost:6379")),
+		slog.Any("strs", []string{"ok", "Bearer slice-secret"}),
+		slog.Any("hdr", cycHdr),
+		slog.Any("mstr", map[string][]string{"Cookie": {"sid=123"}, "Accept": {"application/json", "Basic abc"}}),
+	)
+	out := buf.String()
+	for _, leak := range []string{"dbpass", "dXNlcjpwYXNz", "redispw", "slice-secret", "hdr-secret", "sid=123", "Basic abc"} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("secret %q leaked: %s", leak, out)
+		}
+	}
+	if !strings.Contains(out, "application/json") {
+		t.Fatalf("safe value lost: %s", out)
+	}
+
+	// WithLevel + WithLevelVar compose without clobbering caller's LevelVar in either order.
+	for _, tc := range []struct {
+		name string
+		opts func(*slog.LevelVar) []obs.LoggerOption
+	}{
+		{"level-then-var", func(lv *slog.LevelVar) []obs.LoggerOption {
+			return []obs.LoggerOption{obs.WithServiceName("s"), obs.WithWriter(io.Discard), obs.WithLevel(slog.LevelDebug), obs.WithLevelVar(lv)}
+		}},
+		{"var-then-level", func(lv *slog.LevelVar) []obs.LoggerOption {
+			return []obs.LoggerOption{obs.WithServiceName("s"), obs.WithWriter(io.Discard), obs.WithLevelVar(lv), obs.WithLevel(slog.LevelDebug)}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lv := new(slog.LevelVar)
+			lv.Set(slog.LevelWarn)
+			if _, err := obs.NewLogger(tc.opts(lv)...); err != nil {
+				t.Fatal(err)
+			}
+			if lv.Level() != slog.LevelWarn {
+				t.Fatalf("caller LevelVar clobbered: got %v, want WARN", lv.Level())
+			}
+		})
+	}
+	var dbgBuf bytes.Buffer
+	dl, err := obs.NewLogger(obs.WithServiceName("s"), obs.WithWriter(&dbgBuf), obs.WithLevel(slog.LevelDebug))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dl.Debug("visible")
+	if !strings.Contains(dbgBuf.String(), "visible") {
+		t.Fatalf("WithLevel(Debug) did not enable debug logs: %s", dbgBuf.String())
+	}
+
+	// traceHandler keeps request_id alongside trace_id and falls back when extractor returns empty.
+	var tbuf bytes.Buffer
+	tl, err := obs.NewLogger(obs.WithServiceName("s"), obs.WithWriter(&tbuf), obs.WithTraceExtractor(func(context.Context) (string, string) { return "", "" }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := contract.ContextWithRequestID(contract.ContextWithTraceID(t.Context(), "ctx-tid"), "ctx-rid")
+	tl.InfoContext(ctx, "fallback")
+	if !strings.Contains(tbuf.String(), "ctx-tid") || !strings.Contains(tbuf.String(), "ctx-rid") {
+		t.Fatalf("missing fallback trace_id/request_id: %s", tbuf.String())
+	}
+	tbuf.Reset()
+	tl2, err := obs.NewLogger(obs.WithServiceName("s"), obs.WithWriter(&tbuf), obs.WithTraceExtractor(func(context.Context) (string, string) { return "ext-tid", "ext-sid" }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl2.InfoContext(ctx, "ext")
+	if !strings.Contains(tbuf.String(), "ext-tid") || !strings.Contains(tbuf.String(), "ext-sid") || !strings.Contains(tbuf.String(), "ctx-rid") {
+		t.Fatalf("request_id dropped with extractor: %s", tbuf.String())
 	}
 }

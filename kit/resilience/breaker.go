@@ -3,6 +3,7 @@ package resilience
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -77,6 +78,9 @@ func NewCircuitBreaker(opts ...BreakerOption) (*CircuitBreaker, error) {
 	if err := contract.ApplyOptions(b, opts, "resilience: nil option"); err != nil {
 		return nil, err
 	}
+	if b.failRate > 0 && b.windowSize == 0 || b.windowSize > 0 && b.minRequests > b.windowSize {
+		return nil, errors.New("resilience: invalid failure rate window configuration")
+	}
 	b.ring = make([]bool, b.windowSize)
 	return b, nil
 }
@@ -110,28 +114,34 @@ func (b *CircuitBreaker) Execute(ctx context.Context, fn func(context.Context) e
 	}
 	gen := b.gen
 	b.mu.Unlock()
-	if from != "" && b.onChange != nil {
-		b.onChange(b.name, from, to)
-	}
 	failed := true
-	defer func() {
-		if f, t := b.record(gen, probe, failed); f != "" && b.onChange != nil {
-			b.onChange(b.name, f, t)
-		}
-	}()
+	defer func() { b.notify(b.record(gen, probe, failed)) }()
+	b.notify(from, to)
 	err := fn(ctx)
 	failed = err != nil && (b.isFailure == nil || b.isFailure(err))
 	return err
 }
 
+func (b *CircuitBreaker) notify(from, to string) {
+	if from == "" || b.onChange == nil {
+		return
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("resilience: breaker onChange panic", "name", b.name, "panic", p)
+		}
+	}()
+	b.onChange(b.name, from, to)
+}
+
 func (b *CircuitBreaker) record(gen uint64, probe, failed bool) (string, string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if probe {
-		b.probes--
-	}
 	if gen != b.gen {
 		return "", ""
+	}
+	if probe && b.probes > 0 {
+		b.probes--
 	}
 	if len(b.ring) > 0 {
 		if b.cnt == len(b.ring) && b.ring[b.pos] {
@@ -163,7 +173,7 @@ func (b *CircuitBreaker) record(gen uint64, probe, failed bool) (string, string)
 
 func (b *CircuitBreaker) shiftLocked(next bState) (string, string) {
 	prev := b.state
-	b.state, b.gen, b.consec, b.probeOK, b.cnt, b.fails, b.pos = next, b.gen+1, 0, 0, 0, 0, 0
+	b.state, b.gen, b.consec, b.probes, b.probeOK, b.cnt, b.fails, b.pos = next, b.gen+1, 0, 0, 0, 0, 0, 0
 	if next == sOpen {
 		b.openedAt = time.Now()
 	}

@@ -23,6 +23,7 @@ type memState struct {
 	commits   int
 	rollbacks int
 	pingErr   error
+	rbErr     error
 	closed    bool
 }
 
@@ -63,7 +64,7 @@ func (c *memConn) BeginTx(_ context.Context, opts driver.TxOptions) (driver.Tx, 
 	c.st.mu.Lock()
 	c.st.stmts = append(c.st.stmts, "BEGIN")
 	c.st.mu.Unlock()
-	return memTx{st: c.st}, nil
+	return memTx{st: c.st, rbErr: c.st.rbErr}, nil
 }
 func (c *memConn) Ping(context.Context) error {
 	c.st.mu.Lock()
@@ -77,7 +78,10 @@ func (c *memConn) ExecContext(_ context.Context, query string, _ []driver.NamedV
 	return driver.RowsAffected(1), nil
 }
 
-type memTx struct{ st *memState }
+type memTx struct {
+	st    *memState
+	rbErr error
+}
 
 func (tx memTx) Commit() error {
 	tx.st.mu.Lock()
@@ -88,8 +92,9 @@ func (tx memTx) Commit() error {
 func (tx memTx) Rollback() error {
 	tx.st.mu.Lock()
 	tx.st.rollbacks++
+	err := tx.rbErr
 	tx.st.mu.Unlock()
-	return nil
+	return err
 }
 
 type memStmt struct{}
@@ -238,11 +243,20 @@ func TestTxManagerSPISavepointAndPanicRollback(t *testing.T) {
 	joined := strings.Join(st.stmts, ";")
 	commits, rollbacks := st.commits, st.rollbacks
 	st.mu.Unlock()
-	if !strings.Contains(joined, "SAVEPOINT ggo_sp_") || !strings.Contains(joined, "ROLLBACK TO SAVEPOINT ggo_sp_") {
-		t.Fatalf("expected standard SQL savepoint statements, got: %s", joined)
+	if !strings.Contains(joined, "SAVEPOINT ggo_sp_") || !strings.Contains(joined, "ROLLBACK TO SAVEPOINT ggo_sp_") || !strings.Contains(joined, "RELEASE SAVEPOINT ggo_sp_") {
+		t.Fatalf("expected standard SQL savepoint + release statements, got: %s", joined)
+	}
+	if strings.Index(joined, "ROLLBACK TO SAVEPOINT ggo_sp_") > strings.Index(joined, "RELEASE SAVEPOINT ggo_sp_") {
+		t.Fatalf("RELEASE SAVEPOINT must follow ROLLBACK TO SAVEPOINT, got: %s", joined)
 	}
 	if commits != 1 || rollbacks != 0 {
 		t.Fatalf("commits=%d rollbacks=%d, want 1/0", commits, rollbacks)
+	}
+
+	// Nil context must return error instead of panicking.
+	//lint:ignore SA1012 intentionally verifying nil context guard
+	if err := tm.WithinTx(nil, func(context.Context) error { return nil }); err == nil {
+		t.Fatal("expected nil context error")
 	}
 
 	// Panic inside outer tx must roll back and re-panic.
@@ -260,4 +274,32 @@ func TestTxManagerSPISavepointAndPanicRollback(t *testing.T) {
 	_ = tm.WithinTx(context.Background(), func(ctx context.Context) error {
 		panic("tx-panic")
 	})
+}
+
+func TestTxManagerIgnoresErrTxDoneAfterCancel(t *testing.T) {
+	st := newStub(t, "txdone")
+	st.rbErr = sql.ErrTxDone
+	db, err := sql.Open("ggo_mem_v5", "txdone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tm, err := data.NewTxManager(data.WithDB(db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	err = tm.WithinTx(ctx, func(context.Context) error {
+		cancel()
+		return context.Canceled
+	})
+	if !errors.Is(err, context.Canceled) || errors.Is(err, sql.ErrTxDone) {
+		t.Fatalf("expected ErrTxDone ignored after cancel, got %v", err)
+	}
+	err = tm.WithinTx(t.Context(), func(context.Context) error {
+		return errors.New("app error")
+	})
+	if !errors.Is(err, sql.ErrTxDone) {
+		t.Fatalf("expected ErrTxDone surfaced when ctx active, got %v", err)
+	}
 }

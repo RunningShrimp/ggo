@@ -81,12 +81,12 @@ func (s *shard) evictOrAlloc(key string, now time.Time) (*bucket, time.Duration)
 		for el := s.lru.Back(); el != nil; el = el.Prev() {
 			tb := el.Value.(*bucket)
 			tb.refill(now)
-			if tb.tokens >= 1 {
+			if tb.tokens >= tb.burst {
 				s.lru.Remove(el)
 				delete(s.keys, tb.key)
 				break
 			}
-			if w := tb.wait(); minWait == 0 || w < minWait {
+			if w := time.Duration(math.Ceil((tb.burst - tb.tokens) / tb.rate * float64(time.Second))); minWait == 0 || w < minWait {
 				minWait = w
 			}
 		}
@@ -138,7 +138,7 @@ func (l *localLimiter) Allow(_ context.Context, key string) (bool, time.Duration
 	now := time.Now()
 	var s *shard
 	var kb *bucket
-	if len(l.shards) > 0 && key != "" {
+	if len(l.shards) > 0 {
 		s = l.shardFor(key)
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -149,6 +149,11 @@ func (l *localLimiter) Allow(_ context.Context, key string) (bool, time.Duration
 			if kb.tokens < 1 {
 				return false, kb.wait(), nil
 			}
+		} else {
+			var w time.Duration
+			if kb, w = s.evictOrAlloc(key, now); kb == nil {
+				return false, w, nil
+			}
 		}
 	}
 	if l.global != nil {
@@ -158,14 +163,6 @@ func (l *localLimiter) Allow(_ context.Context, key string) (bool, time.Duration
 		if l.global.tokens < 1 {
 			return false, l.global.wait(), nil
 		}
-	}
-	if s != nil && kb == nil {
-		var w time.Duration
-		if kb, w = s.evictOrAlloc(key, now); kb == nil {
-			return false, w, nil
-		}
-	}
-	if l.global != nil {
 		l.global.tokens--
 	}
 	if kb != nil {

@@ -2,9 +2,11 @@ package obs
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -33,8 +35,9 @@ func TestAdminTraceBufferDualGateFailClosed(t *testing.T) {
 	}{
 		{"", "127.0.0.1", false, false, false}, {"true", "localhost", false, false, false},
 		{"1", "127.0.0.1", false, false, true}, {"1", "[::1]", false, false, true}, {"1", "localhost", false, false, true},
+		{"1", "LOCALHOST", false, false, true}, {"1", "127.0.0.2", false, false, true},
 		{"1", "192.168.0.1", false, true, false}, {"1", "10.0.0.1", false, true, false}, {"1", "0.0.0.0", true, true, false},
-		{"1", "127.0.0.2", false, true, false}, {"1", "127.0.0.1", true, true, false},
+		{"1", "127.0.0.1", true, true, false},
 	} {
 		t.Run(tc.env+tc.host, func(t *testing.T) {
 			t.Setenv("GGO_DEV_TRACE_INSPECT", tc.env)
@@ -166,4 +169,43 @@ func TestTraceBufferTTLAndDroppedCounter(t *testing.T) {
 			t.Fatal(got)
 		}
 	})
+}
+
+func TestTraceBufferValidationNonFiniteAllocAndAdminGuards(t *testing.T) {
+	if _, err := NewAdminServer(WithAdminName("")); err == nil {
+		t.Fatal("expected empty admin name to fail")
+	}
+	a, err := NewAdminServer(WithAdminAddr("127.0.0.1:0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Bind(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.ln.Close() }()
+	if _, err := a.Bind(context.Background()); err == nil {
+		t.Fatal("expected double Bind to fail")
+	}
+
+	b := buffer(t, WithTraceBufferMaxSpans(1_000_000), WithTraceBufferMaxBytes(4096))
+	if cap(b.slots) > 64 {
+		t.Fatalf("slots over-allocated: cap=%d", cap(b.slots))
+	}
+	b.Record(SpanRecord{
+		Name:       "non-finite",
+		DurationMs: math.NaN(),
+		Attributes: map[string]any{"ok": 42, "nan64": math.NaN(), "inf64": math.Inf(1), "nan32": float32(math.NaN())},
+	})
+	res := b.Query(TraceQuery{Limit: -5})
+	if len(res.Spans) != 1 || res.Spans[0].Attributes["ok"] != float64(42) || res.Dropped != 0 {
+		t.Fatalf("non-finite span dropped or corrupted: %+v", res)
+	}
+	h := b.Handler()
+	for _, q := range []string{"?limit=abc", "?limit=-1", "?status_gte=bad", "?status_gte=-1", "?min_latency_ms=NaN", "?min_latency_ms=Inf", "?min_latency_ms=-1"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/debug/traces"+q, nil))
+		if w.Code != 400 {
+			t.Fatalf("%s status = %d, want 400", q, w.Code)
+		}
+	}
 }

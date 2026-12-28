@@ -51,8 +51,8 @@ func parseRetry(opts []RetryOption) (retryCfg, error) {
 }
 
 func Retry(ctx context.Context, fn func(context.Context, int) error, opts ...RetryOption) error {
-	if ctx == nil {
-		return errors.New("resilience: nil context")
+	if ctx == nil || fn == nil {
+		return errors.New("resilience: nil context or callback")
 	}
 	c, err := parseRetry(opts)
 	if err != nil {
@@ -70,7 +70,7 @@ func Retry(ctx context.Context, fn func(context.Context, int) error, opts ...Ret
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if attempt == c.maxAttempts || (c.isRetryable != nil && !c.isRetryable(err)) {
+		if attempt == c.maxAttempts || errors.Is(err, ErrCircuitOpen) || (!errors.Is(err, errRetryStatus) && c.isRetryable != nil && !c.isRetryable(err)) {
 			return err
 		}
 		var d time.Duration
@@ -173,8 +173,7 @@ func (rt *outboundRT) RoundTrip(req *http.Request) (*http.Response, error) {
 			err = do(aCtx)
 		}
 		if statusRetry && errors.Is(err, errRetryStatus) {
-			wantsRetry := canRetry && attempt < rt.maxAttempts && (rt.isRetryable == nil || rt.isRetryable(errRetryStatus))
-			if wantsRetry {
+			if canRetry && attempt < rt.maxAttempts {
 				if resp.Body != nil {
 					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 					_ = resp.Body.Close()

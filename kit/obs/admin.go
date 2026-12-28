@@ -12,6 +12,7 @@ import (
 	"os"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RunningShrimp/ggo/core/contract"
@@ -30,7 +31,9 @@ type adminCfg struct {
 	traces          *TraceBuffer
 }
 
-func WithAdminName(v string) AdminOption { return func(c *adminCfg) error { c.name = v; return nil } }
+func WithAdminName(v string) AdminOption {
+	return contract.CheckedOption(v != "", "obs: empty admin name", func(c *adminCfg) { c.name = v })
+}
 func WithAdminAddr(v string) AdminOption { return func(c *adminCfg) error { c.addr = v; return nil } }
 func WithReadinessGate(fn func() bool) AdminOption {
 	return contract.CheckedOption(fn != nil, "obs: nil readiness gate", func(c *adminCfg) { c.readinessGate = fn })
@@ -55,6 +58,7 @@ func WithAllowPublicAdminBind(on bool) AdminOption {
 type AdminServer struct {
 	name, addr string
 	srv        *http.Server
+	mu         sync.Mutex
 	ln         net.Listener
 }
 
@@ -70,7 +74,8 @@ func NewAdminServer(opts ...AdminOption) (*AdminServer, error) {
 		return nil, fmt.Errorf("obs: invalid addr %q: %w", c.addr, err)
 	}
 	ip := net.ParseIP(hp)
-	if !c.allowPublicBind && hp != "localhost" && (ip == nil || (!ip.IsLoopback() && !ip.IsPrivate())) {
+	isLoopback := strings.EqualFold(hp, "localhost") || (ip != nil && ip.IsLoopback())
+	if !c.allowPublicBind && !isLoopback && (ip == nil || !ip.IsPrivate()) {
 		return nil, fmt.Errorf("obs: admin addr %q must be loopback/private", c.addr)
 	}
 	mux := http.NewServeMux()
@@ -78,7 +83,7 @@ func NewAdminServer(opts ...AdminOption) (*AdminServer, error) {
 		switch {
 		case os.Getenv("GGO_DEV_TRACE_INSPECT") != "1":
 			c.logger.Warn("trace buffer disabled, set GGO_DEV_TRACE_INSPECT=1 for local development")
-		case c.allowPublicBind || hp != "127.0.0.1" && hp != "::1" && hp != "localhost":
+		case c.allowPublicBind || !isLoopback:
 			return nil, errors.New("obs: trace inspection requires loopback-only admin")
 		default:
 			mux.Handle("/debug/traces", c.traces.Handler())
@@ -130,6 +135,11 @@ func NewAdminServer(opts ...AdminOption) (*AdminServer, error) {
 func (a *AdminServer) Name() string             { return a.name }
 func (a *AdminServer) Role() host.TransportRole { return host.RoleAdmin }
 func (a *AdminServer) Bind(context.Context) (host.EndpointAddr, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ln != nil {
+		return host.EndpointAddr{}, errors.New("obs: admin already bound")
+	}
 	ln, err := net.Listen("tcp", a.addr)
 	if err != nil {
 		return host.EndpointAddr{}, fmt.Errorf("obs: bind %s: %w", a.addr, err)
@@ -138,9 +148,12 @@ func (a *AdminServer) Bind(context.Context) (host.EndpointAddr, error) {
 	return host.EndpointAddr{Protocol: "http", Addr: ln.Addr().String()}, nil
 }
 func (a *AdminServer) Serve(context.Context) error {
+	a.mu.Lock()
+	ln := a.ln
+	a.mu.Unlock()
 	var err error
-	if a.ln != nil {
-		err = a.srv.Serve(a.ln)
+	if ln != nil {
+		err = a.srv.Serve(ln)
 	} else {
 		err = a.srv.ListenAndServe()
 	}

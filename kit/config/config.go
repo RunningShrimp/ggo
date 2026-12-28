@@ -34,6 +34,7 @@ type loader struct {
 	allowMissing                        bool
 	src                                 spi.ConfigSource
 	srcs                                []spi.ConfigSource
+	layers                              []spi.ConfigEvent
 	validator                           func(any) error
 }
 
@@ -67,34 +68,42 @@ func WithValidator(fn func(any) error) Option {
 	return contract.CheckedOption(fn != nil, "config: nil validator", func(l *loader) { l.validator = fn })
 }
 
-func newLoader(opts []Option) (*loader, error) {
-	l := &loader{}
-	return l, contract.ApplyOptions(l, opts, "config: nil option")
-}
+func Load[T any](opts ...Option) (*T, error) { return LoadLayered[T](opts...) }
 
-func Load[T any](opts ...Option) (*T, error) {
-	return LoadLayered[T](opts...)
+func (l *loader) loadLayers(ctx context.Context) error {
+	srcs := l.srcs
+	if l.src != nil {
+		srcs = append([]spi.ConfigSource{l.src}, srcs...)
+	}
+	l.layers = make([]spi.ConfigEvent, len(srcs))
+	for i, src := range srcs {
+		ev, err := src.Load(ctx)
+		if err != nil {
+			return fmt.Errorf("config: source %s: %w", src.Name(), err)
+		}
+		l.layers[i] = ev
+	}
+	return nil
 }
 
 // LoadLayered overlays JSON sources after files and before env and secretfile.
 func LoadLayered[T any](opts ...Option) (*T, error) {
-	l, err := newLoader(opts)
-	if err != nil {
+	l := &loader{}
+	if err := contract.ApplyOptions(l, opts, "config: nil option"); err != nil {
 		return nil, err
 	}
-	if l.src != nil {
-		l.srcs = append([]spi.ConfigSource{l.src}, l.srcs...)
+	if err := l.loadLayers(context.Background()); err != nil {
+		return nil, err
 	}
-	layers := make([]spi.ConfigEvent, len(l.srcs))
-	for i, src := range l.srcs {
-		if layers[i], err = src.Load(context.Background()); err != nil {
-			return nil, fmt.Errorf("config: source %s: %w", src.Name(), err)
-		}
-	}
-	return build[T](l, layers...)
+	return build[T](l)
 }
 
 func build[T any](l *loader, overrides ...spi.ConfigEvent) (*T, error) {
+	cfg := new(T)
+	rv := reflect.ValueOf(cfg).Elem()
+	if rv.Kind() != reflect.Struct {
+		return nil, fmt.Errorf("config: target type %s must be a struct", rv.Type())
+	}
 	read := os.ReadFile
 	if l.root != "" {
 		root, err := os.OpenRoot(l.root)
@@ -104,10 +113,10 @@ func build[T any](l *loader, overrides ...spi.ConfigEvent) (*T, error) {
 		defer root.Close()
 		read = root.ReadFile
 	}
-	cfg := new(T)
-	rv := reflect.ValueOf(cfg).Elem()
-	err := walk(rv, "", func(f reflect.StructField, fv reflect.Value, _ string) error {
+	var hits int
+	err := walk(rv, "", &hits, map[reflect.Type]bool{}, func(f reflect.StructField, fv reflect.Value, _ string) error {
 		if def := f.Tag.Get("default"); def != "" {
+			hits++
 			return setScalar(fv, def, f.Name)
 		}
 		return nil
@@ -116,16 +125,13 @@ func build[T any](l *loader, overrides ...spi.ConfigEvent) (*T, error) {
 		if err != nil {
 			break
 		}
-		b, rerr := read(path)
-		if rerr != nil {
-			if (!l.allowMissing && path == l.file) || !errors.Is(rerr, os.ErrNotExist) {
-				err = fmt.Errorf("config: read %s: %w", path, rerr)
-			}
-		} else {
+		if b, rerr := read(path); rerr == nil {
 			err = applyJSON(rv, b)
+		} else if (!l.allowMissing && path == l.file) || !errors.Is(rerr, os.ErrNotExist) {
+			err = fmt.Errorf("config: read %s: %w", path, rerr)
 		}
 	}
-	for _, ev := range overrides {
+	for _, ev := range append(l.layers[:len(l.layers):len(l.layers)], overrides...) {
 		if ev.Format != spi.FormatUnknown && ev.Format != spi.FormatJSON {
 			return nil, fmt.Errorf("config: unsupported format %d", ev.Format)
 		}
@@ -138,12 +144,11 @@ func build[T any](l *loader, overrides ...spi.ConfigEvent) (*T, error) {
 		if l.prefix != "" {
 			p = strings.ToUpper(strings.TrimSuffix(l.prefix, "_")) + "_"
 		}
-		err = walk(rv, "", func(f reflect.StructField, fv reflect.Value, path string) error {
-			if p != "" {
-				if val, ok := os.LookupEnv(p + strings.ToUpper(path)); ok {
-					if e := setScalar(fv, val, f.Name); e != nil {
-						return e
-					}
+		err = walk(rv, "", &hits, map[reflect.Type]bool{}, func(f reflect.StructField, fv reflect.Value, path string) error {
+			if val, ok := os.LookupEnv(p + strings.ToUpper(path)); p != "" && ok {
+				hits++
+				if e := setScalar(fv, val, f.Name); e != nil {
+					return e
 				}
 			}
 			if raw := f.Tag.Get("secretfile"); raw != "" {
@@ -154,6 +159,7 @@ func build[T any](l *loader, overrides ...spi.ConfigEvent) (*T, error) {
 				if rerr != nil {
 					return fmt.Errorf("config: secretfile %s: %w", f.Name, rerr)
 				}
+				hits++
 				fv.SetString(strings.TrimRight(string(b), "\n\r"))
 			}
 			return nil
@@ -199,6 +205,9 @@ type OnChangeFunc[T any] func(prev, next *T) error
 // OnChange registers a reversible operation on read-only snapshots. The
 // returned function unsubscribes it starting with the next update.
 func (d *Dynamic[T]) OnChange(fn OnChangeFunc[T]) func() {
+	if fn == nil {
+		return func() {}
+	}
 	d.registry.Lock()
 	d.callbacks = append(d.callbacks, &fn)
 	d.registry.Unlock()
@@ -235,11 +244,14 @@ func (d *Dynamic[T]) apply(next *T) error {
 }
 
 func Watch[T any](ctx context.Context, src spi.ConfigSource, onErr func(error), opts ...Option) (*Dynamic[T], error) {
-	if ctx == nil || src == nil {
+	if ctx == nil || contract.IsNil(src) {
 		return nil, errors.New("config: Watch requires ctx and src")
 	}
-	l, err := newLoader(opts)
-	if err != nil {
+	l := &loader{}
+	if err := contract.ApplyOptions(l, opts, "config: nil option"); err != nil {
+		return nil, err
+	}
+	if err := l.loadLayers(ctx); err != nil {
 		return nil, err
 	}
 	ev, err := src.Load(ctx)
@@ -263,6 +275,11 @@ func Watch[T any](ctx context.Context, src spi.ConfigSource, onErr func(error), 
 }
 
 func (d *Dynamic[T]) loop(ctx context.Context, ch <-chan spi.ConfigEvent, l *loader, onErr func(error)) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("config: watch loop panic", "panic", r)
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -386,17 +403,17 @@ func redact(v reflect.Value, seen map[visitKey]bool) any {
 				continue
 			}
 			exported++
+			if f.Tag.Get("secret") == "true" || f.Tag.Get("mask") == "true" || f.Tag.Get("secretfile") != "" {
+				out[jsonName(f)] = "***REDACTED***"
+				continue
+			}
 			if f.Anonymous {
 				if sub, ok := redact(fv, seen).(map[string]any); ok {
 					maps.Copy(out, sub)
 					continue
 				}
 			}
-			if f.Tag.Get("secret") == "true" || f.Tag.Get("mask") == "true" || f.Tag.Get("secretfile") != "" {
-				out[jsonName(f)] = "***REDACTED***"
-			} else {
-				out[jsonName(f)] = redact(fv, seen)
-			}
+			out[jsonName(f)] = redact(fv, seen)
 		}
 		if exported == 0 {
 			return v.Interface()
@@ -442,13 +459,24 @@ func applyJSON(v reflect.Value, data []byte) error {
 	return d2.Decode(v.Addr().Interface())
 }
 
+func structTarget(fv reflect.Value) (reflect.Value, bool) {
+	if fv.Kind() == reflect.Pointer && fv.Type().Elem().Kind() == reflect.Struct {
+		if fv.IsNil() {
+			return reflect.New(fv.Type().Elem()).Elem(), true
+		}
+		return fv.Elem(), false
+	}
+	return fv, false
+}
+
 func fixDurations(v reflect.Value, node map[string]any) {
 	for f, fv := range v.Fields() {
 		if !f.IsExported() {
 			continue
 		}
-		if f.Anonymous && fv.Kind() == reflect.Struct {
-			fixDurations(fv, node)
+		target, _ := structTarget(fv)
+		if f.Anonymous && target.Kind() == reflect.Struct && !isText(target) {
+			fixDurations(target, node)
 			continue
 		}
 		raw := node[jsonName(f)]
@@ -456,8 +484,8 @@ func fixDurations(v reflect.Value, node map[string]any) {
 			if d, err := time.ParseDuration(s); err == nil {
 				node[jsonName(f)] = int64(d)
 			}
-		} else if sub, ok := raw.(map[string]any); ok && fv.Kind() == reflect.Struct && !isText(fv) {
-			fixDurations(fv, sub)
+		} else if sub, ok := raw.(map[string]any); ok && target.Kind() == reflect.Struct && !isText(target) {
+			fixDurations(target, sub)
 		}
 	}
 }
@@ -481,20 +509,30 @@ func readSecret(rootDir, path string) ([]byte, error) {
 	return b, err
 }
 
-func walk(v reflect.Value, path string, fn func(reflect.StructField, reflect.Value, string) error) error {
+func walk(v reflect.Value, path string, hits *int, seen map[reflect.Type]bool, fn func(reflect.StructField, reflect.Value, string) error) error {
+	if seen[v.Type()] {
+		return nil
+	}
+	seen[v.Type()] = true
+	defer delete(seen, v.Type())
 	for f, fv := range v.Fields() {
 		if !f.IsExported() {
 			continue
 		}
+		target, alloc := structTarget(fv)
 		seg := camelToSnake(jsonName(f))
-		if f.Anonymous && fv.Kind() == reflect.Struct {
+		if f.Anonymous && target.Kind() == reflect.Struct {
 			seg = path
 		} else if path != "" {
 			seg = path + "_" + seg
 		}
-		if fv.Kind() == reflect.Struct && (f.Anonymous || fv.NumField() > 0 && !isText(fv)) {
-			if err := walk(fv, seg, fn); err != nil {
+		if target.Kind() == reflect.Struct && (f.Anonymous || target.NumField() > 0 && !isText(target)) {
+			before := *hits
+			if err := walk(target, seg, hits, seen, fn); err != nil {
 				return err
+			}
+			if alloc && *hits > before {
+				fv.Set(target.Addr())
 			}
 			continue
 		}
