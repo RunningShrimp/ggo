@@ -245,3 +245,27 @@ python3 evals/summarize.py --protocol v3 --input evals/results-v3 --rounds 5 --r
 ### 沙箱阻断轮次隔离记录（2026-12-28）
 
 首轮 210 样本（历史报告留档于提交 `4594f45` 的 `evals/baseline-v3.md`，原始文件已隔离至 `evals/results-v3/quarantine-sandbox/`）中 `evals/isolation.py` 未放行 `DEV`/`GOROOT`/`MODCACHE` 祖先元数据与 `/private/var/select/developer_dir`，导致沙箱内 `clang`（`posix_spawn failed`，使 `T07b` 10/10 构建失败）与 `python3`（`realpath: Operation not permitted`，使 `T01`/`T02`/`T06`/`T09a`/`T09b` 反复编辑失败触顶）不可用。已修复 `evals/isolation.py` 并以 `isolation_test.py` `test_cgo_race_and_python_in_sandbox` 守卫（同时设置 `GIT_CONFIG_NOSYSTEM=1` 消除 `/etc/gitconfig` 告警噪音），同步刷新 `docs/core-api-spec.md` 至 v1.6/SDD v2 精简速查。
+
+### Eval v3 实测记录（2026-12-28，沙箱修复后）
+
+- **GLM-5.3-flash 部分轮次隔离**：完成 `T01`–`T08` 共 89 份有效样本（`0` vs `0` 违规，`T02`/`T06`/`T07b` 均 `5/5`，通过率 `42/45 = 93.3%` vs `40/44 = 90.9%`，验证沙箱修复彻底生效），随后触发周/月配额 `HTTP 429 code:1310`；有效样本隔离至 `evals/results-v3/quarantine-glm-partial/`，102 份 429 样本隔离至 `evals/results-v3/quarantine-glm-429/`。
+- **DeepSeek-Flash 完整 210 样本实测**（`--channel minimax --thinking off --workers 3`，启用 `LLM_API_KEY` + `LLM_API_KEY1` 多 Key 轮换与配额快速止损；早先 3 份在途 429 样本隔离至 `evals/results-v3/quarantine-minimax-429/`）：
+  - **规模与用量**：21 题 × 2 组 × 5 轮 = 210 样本（105 对），**0 `agent_error`、0 `audit_error`、0 `compile_errors`、0% `capped`**；总计 `4,518,658` tokens（`harness-on`: `1,978,122` vs `harness-off`: `2,540,536`，**−22.1%**）。金额不披露。
+  - **核心指标**（[baseline-v3.md](baseline-v3.md)）：
+    - `tokens_median`：`18,559` vs `23,296`（**−20.3%**，95% CI `[-8558.0000, -1801.0000]`，Wilcoxon `p = 2.2752984e-07` → **PASS**）
+    - `violations_per_task`：`0.0`（0/105）vs `0.019`（2/105，均在 `T09a-harness-off-r2`），95% CI `[-0.0571, 0.0000]` → **PASS**
+    - `violation_density`：`0.0` vs `0.6223`（Fisher `p = 0.20084347`）→ **`win`**
+    - 实时探针使用率：`T11a`/`T11b`/`T13a`/`T13b` 全部 `5/5`（20/20 = 100% 采纳 `ggo_smoke_call` 与 `ggo_trace_inspect`），`smoke_call_success_rate = 0.52`（`T11a` 8/8、`T13a` 5/5；`T11b` 预期 504、`T13b` 预期 404 不计 2xx）
+  - **天花板/地板饱和披露**：`pass_at_1` 为 `1.0`（105/105）vs `1.0`（105/105），`rework_rate` 为 `0.0`（0/105）vs `0.0`（0/105）。按未修改的严格不等式门禁（`on > off` / `on < off`），`summarize.py --require-gates` 诚实输出 `ROI: FAIL`（非回归，属强模型在既有题集上的天花板/地板饱和；保留 `evals/paired.py` 严格门禁不削弱）。
+
+| 文件 | 摘要（SHA-256 前 16 位） |
+|---|---|
+| `docs/core-api-spec.md` | `253f7853864eff2e` |
+| `evals/isolation.py` | `9b392fdb00054fe8` |
+| `evals/isolation_test.py` | `3ab9172dd73e20d3` |
+| `evals/runner.py` | `158277429c562448` |
+| `evals/runner_test.py` | `d8ad1011bc5ffc4e` |
+| `evals/baseline-v3.md` | `fde3b633ba4aea52` |
+| `evals/tasks_v3.json` | `4576ce62b583282d` |
+| `evals/summarize.py` | `25048b734ca3557f` |
+| `evals/paired.py` | `9098e1e05cd16d3e` |

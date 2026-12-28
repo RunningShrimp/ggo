@@ -1,6 +1,6 @@
 # gGo v1.0 → v2.0 战略演进路线图（企业级与分布式微服务）
 
-- 状态：Stage 0–3 实施完成，v1.6.0 对齐与 Eval v3 复验收口中（Go 模块沿用 `v1.x` 零破坏导入路径；修订案 A-1/A-2/A-3 已获批落盘）
+- 状态：已验收（Stage 0–3 实施完成并以 `v1.6.0` 收口，Go 模块沿用 `v1.x` 零破坏导入路径；修订案 A-1/A-2/A-3 全部落盘，Eval v3 实测与天花板饱和说明见 `evals/PROTOCOL.md`）
 - 基准版本：`v0.6.0-rc`（原 19 模块 → 现 31 模块 `go.work`，模块路径 `github.com/RunningShrimp/ggo`，Go `1.26.0` minimum / `1.27.5` toolchain，容器运行时 `podman`）
 - 上游依据：2026-12-27 五维度专项调研（内核与 SPI 审计、路线图与 Harness 缺口、Go 微服务框架对标、跨语言企业框架对标、中间件适配经济学）
 - 详细规格入口：[SDD v2 Stage 0–3 设计索引](sdd/v2/README.md)
