@@ -89,6 +89,41 @@ class RunnerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             runner.protocol_paths("v2", "evals/tasks_v3.json", None)
 
+    def test_fatal_quota_error_aborts_without_retry(self):
+        import io
+        import urllib.error
+        from types import SimpleNamespace
+
+        self.addCleanup(lambda: runner.ABORT_EVENT.clear())
+        self.assertTrue(runner.is_fatal_quota_error(429, '{"error":{"code":"1310","message":"您已达到每周/每月使用上限"}}'))
+        self.assertTrue(runner.is_fatal_quota_error(429, "已达到 Token Plan 用量上限(2056)"))
+        self.assertTrue(runner.is_fatal_quota_error(401, "unauthorized"))
+        self.assertFalse(runner.is_fatal_quota_error(429, '{"error":{"code":"1302","message":"rate limit"}}'))
+
+        def make_429():
+            return urllib.error.HTTPError(
+                "https://example.invalid", 429, "Too Many Requests", {},
+                io.BytesIO('{"error":{"code":"1310","message":"quota"}}'.encode()),
+            )
+
+        orig_api = runner.API.copy()
+        self.addCleanup(lambda: runner.API.update(orig_api))
+
+        for provider, fn in (("anthropic", runner.api_call), ("openai", runner.api_call_openai)):
+            runner.ABORT_EVENT.clear()
+            runner.API.update(provider=provider, base="https://example.invalid", key="k", model="m", thinking=False)
+            with patch("urllib.request.urlopen", side_effect=make_429()), patch("time.sleep") as mock_sleep:
+                out, err = fn("sys", [{"role": "user", "content": "hi"}])
+            self.assertIsNone(out)
+            self.assertIn("1310", err or "")
+            self.assertEqual(mock_sleep.call_count, 0)
+            self.assertTrue(runner.ABORT_EVENT.is_set())
+
+        with tempfile.TemporaryDirectory() as dest:
+            res = runner.run_sample(dict(id="T01"), "harness-on", 1, dest, SimpleNamespace(protocol="v3"))
+            self.assertIsNone(res)
+            self.assertEqual(list(Path(dest).glob("*.json")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

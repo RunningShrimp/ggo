@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -28,6 +29,31 @@ EXCLUDES = [
     "/ggo", "/core.test", ".ptc-repl-*.js",
 ]
 API = {"base": "", "key": "", "model": "", "thinking": False}
+ABORT_EVENT = threading.Event()
+ABORT_LOCK = threading.Lock()
+ABORT_REASON = ""
+
+
+def is_fatal_quota_error(code, detail):
+    if code in (401, 403):
+        return True
+    if code != 429:
+        return False
+    low = (detail or "").lower()
+    markers = (
+        '"code":"1310"', '"code": "1310"', '"code":"2056"', '"code": "2056"',
+        '"code":2056', "(2056)", "每周/每月使用上限", "token plan",
+        "insufficient_quota", "quota exceeded",
+    )
+    return any(m in low for m in markers)
+
+
+def _abort(reason):
+    global ABORT_REASON
+    with ABORT_LOCK:
+        if not ABORT_REASON:
+            ABORT_REASON = reason
+    ABORT_EVENT.set()
 SYSTEM_CACHE = {}
 
 TOOLS = [
@@ -86,6 +112,8 @@ def api_call(system, messages, tools=TOOLS, retries=(5, 15, 30, 60, 120, 240)):
     data = json.dumps(body).encode()
     last = None
     for i in range(len(retries) + 1):
+        if ABORT_EVENT.is_set():
+            return None, ABORT_REASON
         req = urllib.request.Request(url, data=data, method="POST")
         req.add_header("content-type", "application/json")
         req.add_header("x-api-key", API["key"])
@@ -106,10 +134,13 @@ def api_call(system, messages, tools=TOOLS, retries=(5, 15, 30, 60, 120, 240)):
                 data = json.dumps(body).encode()
                 continue
             last = "HTTP " + str(e.code) + ": " + detail
+            if is_fatal_quota_error(e.code, detail):
+                _abort(last)
+                return None, last
         except Exception as e:
             last = type(e).__name__ + ": " + str(e)
-        if i < len(retries):
-            time.sleep(retries[i])
+        if i < len(retries) and ABORT_EVENT.wait(retries[i]):
+            return None, ABORT_REASON
     return None, last
 
 
@@ -162,6 +193,8 @@ def api_call_openai(system, messages, tools=TOOLS, retries=(5, 15, 30, 60, 120, 
     data = json.dumps(body).encode()
     last = None
     for i in range(len(retries) + 1):
+        if ABORT_EVENT.is_set():
+            return None, ABORT_REASON
         req = urllib.request.Request(url, data=data, method="POST")
         req.add_header("content-type", "application/json")
         req.add_header("authorization", "Bearer " + API["key"])
@@ -207,10 +240,13 @@ def api_call_openai(system, messages, tools=TOOLS, retries=(5, 15, 30, 60, 120, 
                 data = json.dumps(body).encode()
                 continue
             last = "HTTP " + str(e.code) + ": " + detail
+            if is_fatal_quota_error(e.code, detail):
+                _abort(last)
+                return None, last
         except Exception as e:
             last = type(e).__name__ + ": " + str(e)
-        if i < len(retries):
-            time.sleep(retries[i])
+        if i < len(retries) and ABORT_EVENT.wait(retries[i]):
+            return None, ABORT_REASON
     return None, last
 
 
@@ -501,6 +537,8 @@ def changed_lines(ref, work):
 
 
 def run_sample(task, group, rnd, out_dir, opts):
+    if ABORT_EVENT.is_set():
+        return None
     name = task["id"] + "-" + group + "-r" + str(rnd)
     dst = Path(out_dir) / (name + ".json")
     if dst.exists():
@@ -573,6 +611,8 @@ def run_sample(task, group, rnd, out_dir, opts):
     finally:
         if base is not None and not opts.keep:
             shutil.rmtree(str(base), ignore_errors=True)
+    if ABORT_EVENT.is_set() and sample.get("agent_error") and sample.get("tokens", 0) == 0:
+        return sample
     tmp = dst.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(sample, ensure_ascii=False, indent=2))
     tmp.replace(dst)
@@ -670,6 +710,10 @@ def warm_cache():
 
 
 def batch(wanted, groups, out_dir, opts):
+    global ABORT_REASON
+    ABORT_EVENT.clear()
+    with ABORT_LOCK:
+        ABORT_REASON = ""
     jobs = []
     for t in wanted:
         for g in groups:
@@ -682,9 +726,14 @@ def batch(wanted, groups, out_dir, opts):
     with ThreadPoolExecutor(max_workers=opts.workers) as pool:
         futs = {pool.submit(run_sample, t, g, r, str(out_dir), opts): (t["id"], g, r) for t, g, r in jobs}
         for f in as_completed(futs):
+            if ABORT_EVENT.is_set():
+                for fut in futs:
+                    fut.cancel()
             try:
                 s = f.result()
             except Exception as e:
+                if ABORT_EVENT.is_set():
+                    continue
                 errors += 1
                 print("sample " + str(futs[f]) + " crashed: " + str(e), flush=True)
                 continue
@@ -695,6 +744,9 @@ def batch(wanted, groups, out_dir, opts):
                 errors += 1
             if s["pass"]:
                 ok_count += 1
+    if ABORT_EVENT.is_set():
+        print("aborted: " + ABORT_REASON, flush=True)
+        return 1
     print("summary: ran=" + str(ran) + " pass=" + str(ok_count) + " of planned=" + str(len(jobs)), flush=True)
     return int(opts.protocol == "v3" and errors > 0)
 
