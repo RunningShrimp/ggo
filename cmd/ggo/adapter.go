@@ -67,7 +67,7 @@ func releaseVersion(root *os.Root) (string, error) {
 			}
 		}
 	}
-	return "v1.2.0", nil
+	return "v" + version, nil
 }
 
 func addAdapter(root *os.Root, name string, dry bool) error {
@@ -200,7 +200,7 @@ func generateAdapter(root *os.Root, path, port, name string) (err error) {
 func useAdapter(root *os.Root, path, version string, pins []string) error {
 	raw, err := root.ReadFile("go.work")
 	if errors.Is(err, os.ErrNotExist) {
-		raw = []byte("go 1.26.0\n\ntoolchain go1.27.5\n")
+		raw = []byte("go 1.26.0\n")
 		if _, err = root.Stat("go.mod"); err == nil {
 			raw = append(raw, "\nuse .\n"...)
 		}

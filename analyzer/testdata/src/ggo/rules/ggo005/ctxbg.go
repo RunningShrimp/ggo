@@ -34,3 +34,8 @@ func registerClosure() func(stdctx.Context) {
 		_ = ctx
 	}
 }
+
+func TestHelper(ctx stdctx.Context) {
+	_ = stdctx.Background() // want `context.Background breaks the context chain inside TestHelper`
+	_ = ctx
+}

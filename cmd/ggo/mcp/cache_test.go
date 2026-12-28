@@ -31,6 +31,12 @@ func TestUserGoCacheDirRejectsSymlinkAndForeignOwner(t *testing.T) {
 	if privateCache(info, os.Getuid()+1) {
 		t.Fatal("accepted another user's directory")
 	}
+	if err := os.Chmod(dir, os.ModeSetgid|0700); err != nil {
+		t.Fatal(err)
+	}
+	if sgidInfo, err := os.Lstat(dir); err == nil && sgidInfo.Mode()&os.ModeSetgid != 0 && !privateCache(sgidInfo, os.Getuid()) {
+		t.Fatal("rejected SGID private directory")
+	}
 	for _, perm := range []os.FileMode{0755, 0777, 0500} {
 		if err := os.Chmod(dir, perm); err != nil {
 			t.Fatal(err)

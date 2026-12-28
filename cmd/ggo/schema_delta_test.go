@@ -213,4 +213,7 @@ func TestDelta_RequiredAndEnumEdgeCases(t *testing.T) {
 	compareSchemas(t, req(a), req(schemaMap{"allOf": []any{a, b}}), "schema_enum_changed")
 	compareSchemas(t, req(schemaMap{"maximum": int64(9007199254740993)}), req(schemaMap{"maximum": int64(9007199254740992)}), "schema_constraint_tightened")
 	compareSchemas(t, deltaSchemaSnapshot(schemaMap{"required": []string{"id"}}, "response", nil), deltaSchemaSnapshot(schemaMap{}, "response", nil), "schema_constraint_tightened")
+	// Property literally named "$ref" must not be misread as a JSON Reference keyword.
+	propRef := deltaSchemaSnapshot(schemaMap{"type": "object", "properties": schemaMap{"$ref": schemaMap{"type": "string"}}}, "response", nil)
+	compareSchemas(t, propRef, propRef)
 }

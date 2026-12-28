@@ -96,7 +96,7 @@ def standalone(name, path, tmp):
     packages = go("list", "-f", "{{.Name}}", "./...", capture=True)
     output = ["-o", str(tmp) + "/"] if "main" in packages.splitlines() else []
     go("build", *output, "./...")
-    go("test", "-count=1", "./...")
+    go("test", "-race", "-count=1", "./...")
 
 
 if __name__ == "__main__":
@@ -117,8 +117,8 @@ if __name__ == "__main__":
     # kit and every other module must agree on the release of core.
     kit = modules[GGO + "/kit"][1]
     version = next(r["Version"] for r in kit["Require"] if r["Path"] == GGO + "/core")
-    if not version.startswith("v1."):
-        raise SystemExit(f"expected a 1.x release, got {version}")
+    if not version.startswith(("v1.", "v2.")):
+        raise SystemExit(f"expected a 1.x or 2.x release, got {version}")
     validate(modules, version)
     if args.standalone or args.published:
         with tempfile.TemporaryDirectory() as tmp:

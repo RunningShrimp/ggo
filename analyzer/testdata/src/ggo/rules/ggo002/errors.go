@@ -116,3 +116,24 @@ func logOnly(ctx context.Context) error {
 func doWork(context.Context) error { return nil }
 func isFatal(error) bool           { return false }
 func rollback() error              { return nil }
+
+func loopContinueBreakPanic(ctx context.Context) error {
+	for range 3 {
+		if err := doWork(ctx); err != nil {
+			if isFatal(err) {
+				s.ErrorContext(ctx, "skip", "err", err)
+				continue
+			}
+			if ctx.Err() != nil {
+				s.ErrorContext(ctx, "stop", "err", err)
+				break
+			}
+			if err.Error() == "boom" {
+				s.ErrorContext(ctx, "panic", "err", err)
+				panic(err)
+			}
+			return err
+		}
+	}
+	return nil
+}

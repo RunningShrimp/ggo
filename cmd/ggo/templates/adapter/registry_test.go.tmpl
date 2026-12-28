@@ -25,7 +25,12 @@ func (d *directory) Register(ctx context.Context, s spi.ServiceInstance) error {
 }
 func (d *directory) Deregister(ctx context.Context, _ spi.ServiceInstance) error {
 	d.rows = nil
-	return ctx.Err()
+	select {
+	case d.changes <- nil:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 func (d *directory) Instances(ctx context.Context, _ string) ([]spi.ServiceInstance, error) {
 	return d.rows, ctx.Err()

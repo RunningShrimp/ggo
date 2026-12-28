@@ -15,11 +15,12 @@ func (*Server) raw() {}
 func (*Group) raw()  {}
 
 func (s *Server) Raw(method, pattern string, h http.Handler, opts ...EndpointOption) {}
+func (s *Server) Mount(pattern string, h http.Handler, opts ...EndpointOption)       {}
 func (g *Group) Raw(method, pattern string, h http.Handler, opts ...EndpointOption)  {}
 
-func Public() EndpointOption              { return func(*http.Request) {} }
-func RequireAuth() EndpointOption         { return func(*http.Request) {} }
-func RequirePerm(p string) EndpointOption { return func(*http.Request) {} }
+func Public() EndpointOption                 { return func(*http.Request) {} }
+func RequireAuth() EndpointOption            { return func(*http.Request) {} }
+func RequirePerm(p ...string) EndpointOption { return func(*http.Request) {} }
 
 func Get[Req, Resp any](r Router, pattern string, fn func(context.Context, Req) (Resp, error), opts ...EndpointOption) {
 }

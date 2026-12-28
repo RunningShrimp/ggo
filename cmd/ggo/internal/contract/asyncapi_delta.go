@@ -25,9 +25,10 @@ func DiffAsyncAPI(oldPath, newPath, root string) ([]DeltaFinding, error) {
 			for name, val := range messages {
 				if ref, ok := obj(val)["$ref"].(string); ok {
 					id, local := strings.CutPrefix(ref, "#/components/messages/")
+					id = strings.ReplaceAll(strings.ReplaceAll(id, "~1", "/"), "~0", "~")
 					val = obj(obj(r.doc["components"])["messages"])[id]
 					if !local || obj(val) == nil {
-						return nil, fmt.Errorf("invalid message reference %q", ref)
+						return nil, fmt.Errorf("%w: invalid message reference %q", ErrInputProblem, ref)
 					}
 				}
 				fields := object{}
@@ -41,7 +42,7 @@ func DiffAsyncAPI(oldPath, newPath, root string) ([]DeltaFinding, error) {
 			obj(r.doc["channels"])[key] = object{"properties": messages}
 		}
 		if err := r.validate(r.doc["channels"]); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %v", ErrInputProblem, err)
 		}
 	}
 	out := []DeltaFinding{}

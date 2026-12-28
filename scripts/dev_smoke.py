@@ -19,7 +19,12 @@ def connect(proc):
         while seq is not None:
             if not select.select([proc.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
                 raise TimeoutError(method)
-            msg = json.loads(proc.stdout.readline())
+            line = proc.stdout.readline()
+            if not line:
+                rc = proc.wait(timeout=2)
+                err = proc.stderr.read().strip() if proc.stderr else ""
+                raise RuntimeError(f"{method}: MCP server closed stdout (exit={rc}): {err}")
+            msg = json.loads(line)
             if msg.get("id") == seq:
                 if "error" in msg or msg["result"].get("isError"):
                     raise RuntimeError(msg)
@@ -58,7 +63,7 @@ if __name__ == "__main__":
     env = dict(os.environ, GGO_DEV_ADMIN_ADDR="127.0.0.1:19091",
                GGO_DEV_TRACE_PEERS="http://127.0.0.1:19092")
     with subprocess.Popen([sys.argv[1] if len(sys.argv) > 1 else "ggo", "mcp", "--root", "."],
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env) as p:
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env) as p:
         try:
             smoke(p)
         finally:

@@ -13,6 +13,9 @@ import (
 // CheckResponse checks a smoke result against the most specific operation,
 // resolving only the same local schema references supported by delta.
 func (s *Snapshot) CheckResponse(method, path string, status int, mediaType string, body []byte) error {
+	if path == "" {
+		path = "/"
+	}
 	segments := strings.Split(path, "/")
 	best, ambiguous := -1, false
 	var op Operation
@@ -75,13 +78,13 @@ func (s *Snapshot) checkBody(method, mediaType string, body []byte, res response
 	if err = json.Unmarshal(body, &result); err != nil {
 		return fmt.Errorf("response JSON: %w", err)
 	}
+	if !matchesType(schema, result) {
+		return errors.New("unexpected top-level JSON type")
+	}
 	for _, field := range elements(schema["required"]) {
 		if _, ok := obj(result)[fmt.Sprint(field)]; !ok {
 			return fmt.Errorf("missing required field %v", field)
 		}
-	}
-	if !matchesType(schema, result) {
-		return errors.New("unexpected top-level JSON type")
 	}
 	properties := obj(schema["properties"])
 	for k, v := range obj(result) {

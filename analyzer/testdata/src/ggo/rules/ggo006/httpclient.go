@@ -7,6 +7,10 @@ import (
 
 var client = &nethttp.Client{}               // want `http.Client created without a Timeout`
 var clientZero = &nethttp.Client{Timeout: 0} // want `http.Client created without a Timeout`
+var clientNeg = &nethttp.Client{Timeout: -1} // want `http.Client created without a Timeout`
+var clientZeroVal nethttp.Client             // want `http.Client created without a Timeout`
+var clientNew = new(nethttp.Client)          // want `http.Client created without a Timeout`
+var clientNil *nethttp.Client                // ggo:allow GGO003
 var clientOK = &nethttp.Client{Timeout: 5 * time.Second}
 var clientRespHdrOK = &nethttp.Client{Transport: &nethttp.Transport{ResponseHeaderTimeout: 3 * time.Second}}
 var defaultClient = nethttp.DefaultClient // want `http.DefaultClient has no Timeout`

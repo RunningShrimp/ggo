@@ -67,7 +67,7 @@ type smokeCallOut struct {
 
 func validateLoopbackURL(raw string, admin bool) (*url.URL, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Fragment != "" || u.Scheme != "http" && (admin || u.Scheme != "https") || admin && (u.RawQuery != "" || u.Path != "" && u.Path != "/") {
+	if err != nil || u.User != nil || u.Fragment != "" || u.Scheme != "http" && (admin || u.Scheme != "https") || admin && (u.RawQuery != "" || u.ForceQuery || u.Path != "" && u.Path != "/") {
 		return nil, errors.New("expected a loopback HTTP URL without credentials")
 	}
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
@@ -171,11 +171,14 @@ func (h *harness) toolTrace(ctx context.Context, _ *sdkmcp.CallToolRequest, in t
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	out, err := readTraces(ctx, u, in)
+	if err != nil {
+		return nil, traceInspectOut{}, err
+	}
 	trimSlice(&out.Spans, &out.Truncated, &out, h.opts.MaxChars)
 	if b, _ := json.Marshal(out); len(b) > h.opts.MaxChars {
 		return nil, traceInspectOut{}, errors.New("max-chars too small for trace report")
 	}
-	return nil, out, err
+	return nil, out, nil
 }
 
 func (h *harness) toolSmoke(ctx context.Context, _ *sdkmcp.CallToolRequest, in smokeCallIn) (*sdkmcp.CallToolResult, smokeCallOut, error) {
@@ -195,7 +198,7 @@ func (h *harness) toolSmoke(ctx context.Context, _ *sdkmcp.CallToolRequest, in s
 	}
 	for k, v := range in.Headers {
 		switch http.CanonicalHeaderKey(k) {
-		case "Host", "X-Forwarded-For", "Traceparent", "Proxy-Authorization":
+		case "Host", "Forwarded", "X-Real-Ip", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Traceparent", "Tracestate", "Baggage", "Proxy-Authorization":
 			return nil, out, errors.New("reserved header")
 		}
 		req.Header.Set(k, v)
@@ -204,16 +207,29 @@ func (h *harness) toolSmoke(ctx context.Context, _ *sdkmcp.CallToolRequest, in s
 	if in.FetchTraces == nil || *in.FetchTraces {
 		urls := []string{in.AdminURL}
 		if peers := os.Getenv("GGO_DEV_TRACE_PEERS"); peers != "" {
-			urls = append(urls, strings.SplitN(peers, ",", 8)...)
+			for peer := range strings.SplitSeq(peers, ",") {
+				if peer = strings.TrimSpace(peer); peer != "" {
+					if !strings.Contains(peer, "://") {
+						peer = "http://" + peer
+					}
+					urls = append(urls, peer)
+				}
+			}
 		}
-		if len(urls) > 8 {
-			return nil, out, errors.New("too many trace peers")
-		}
+		seen := map[string]bool{}
 		for _, raw := range urls {
 			admin, err := adminURL(strings.TrimSpace(raw))
 			if err != nil {
 				return nil, out, err
 			}
+			key := admin.String()
+			if seen[key] {
+				continue
+			}
+			if len(admins) >= 8 {
+				return nil, out, errors.New("too many trace peers")
+			}
+			seen[key] = true
 			admins = append(admins, admin)
 		}
 	}
@@ -260,8 +276,8 @@ func (h *harness) toolSmoke(ctx context.Context, _ *sdkmcp.CallToolRequest, in s
 		}
 	}
 	preview := min(len(body), h.opts.MaxChars/4)
-	out.BodyPreview = string(body[:preview])
-	out.Truncated = out.Truncated || len(body) > preview || len(body) == 1<<20
+	out.BodyPreview = trimUTF8(string(body), preview)
+	out.Truncated = out.Truncated || len(body) > len(out.BodyPreview) || len(body) == 1<<20
 	trimSlice(&out.Spans, &out.Truncated, &out, h.opts.MaxChars)
 	for {
 		b, _ := json.Marshal(out)
@@ -271,6 +287,6 @@ func (h *harness) toolSmoke(ctx context.Context, _ *sdkmcp.CallToolRequest, in s
 		if len(out.BodyPreview) == 0 {
 			return nil, smokeCallOut{}, errors.New("max-chars too small for smoke report")
 		}
-		out.BodyPreview, out.Truncated = out.BodyPreview[:len(out.BodyPreview)/2], true
+		out.BodyPreview, out.Truncated = trimUTF8(out.BodyPreview, len(out.BodyPreview)/2), true
 	}
 }

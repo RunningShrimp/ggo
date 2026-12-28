@@ -226,6 +226,12 @@ func TestSDKGenMissingToolExit3(t *testing.T) {
 	if rc := run([]string{"sdk", "gen", "--lang=ruby", "--spec=" + spec, "--out=" + outDir}); rc != 2 {
 		t.Fatalf("sdk gen invalid lang rc=%d, want 2", rc)
 	}
+	if rc := run([]string{"sdk", "gen", "--lang=go", "--spec=" + spec, "--out=" + outDir, "--format=xml"}); rc != 2 {
+		t.Fatalf("sdk gen invalid format rc=%d, want 2", rc)
+	}
+	if rc := run([]string{"sdk", "gen", "--lang=go", "--spec=-bad", "--out=" + outDir}); rc != 2 {
+		t.Fatalf("sdk gen dash-prefixed spec rc=%d, want 2", rc)
+	}
 }
 
 func TestBaselinePruneRemovesStaleEntries(t *testing.T) {
@@ -316,6 +322,42 @@ func TestBaselinePruneRefusesOnCompileErrorAndHandlesSpaces(t *testing.T) {
 	after, err := analyzer.LoadBaseline(spaced, ".ggo-baseline.json")
 	if err != nil || len(after.Entries) != 0 {
 		t.Fatalf("expected spaced path entry pruned: err=%v entries=%+v", err, after.Entries)
+	}
+
+	// Invalid format must fail with rc=2.
+	if rc := run([]string{"baseline", "prune", "--root=" + spaced, "--format=xml"}); rc != 2 {
+		t.Fatalf("expected rc=2 for invalid baseline format, got %d", rc)
+	}
+
+	// Prune must match by fingerprint, not just rule+file+owner.
+	multi := fixtureModule(t, "diag_violation")
+	var chkOut string
+	var chkRC int
+	chkOut = captureStdout(t, func() { chkRC = run([]string{"check", "--mode=audit", "--format=json", "--root=" + multi}) })
+	if chkRC != 1 {
+		t.Fatalf("expected violation rc=1, got %d: %s", chkRC, chkOut)
+	}
+	var rep analyzer.Report
+	if err := json.Unmarshal([]byte(chkOut), &rep); err != nil || len(rep.Violations) == 0 {
+		t.Fatalf("decode check: %v %s", err, chkOut)
+	}
+	v := rep.Violations[0]
+	pair := []analyzer.BaselineEntry{
+		{Rule: v.Rule, File: v.Path, Owner: "team-a", Reason: "stale-only", ExpiresAt: future, Fingerprint: "0000000000000000000000000000000000000000000000000000000000000000"},
+		{Rule: v.Rule, File: v.Path, Owner: "team-a", Reason: "same-owner-second-stale", ExpiresAt: future, Fingerprint: "1111111111111111111111111111111111111111111111111111111111111111"},
+	}
+	if err := os.WriteFile(filepath.Join(multi, ".ggo-baseline.json"), analyzer.BaselineJSON(pair), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mcfg := filepath.Join(multi, "ggo.json")
+	if err := os.WriteFile(mcfg, []byte(`{"version":1,"baseline":".ggo-baseline.json"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rc := run([]string{"baseline", "prune", "--root=" + multi}); rc != 0 {
+		t.Fatalf("baseline prune multi rc=%d", rc)
+	}
+	if rem, err := analyzer.LoadBaseline(multi, ".ggo-baseline.json"); err != nil || len(rem.Entries) != 0 {
+		t.Fatalf("expected both stale fingerprints pruned: %v %+v", err, rem.Entries)
 	}
 }
 

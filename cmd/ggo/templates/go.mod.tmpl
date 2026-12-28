@@ -2,7 +2,7 @@ module {{.Module}}
 
 go 1.26.0
 
-require github.com/RunningShrimp/ggo/core v0.0.0
+require github.com/RunningShrimp/ggo/core {{.Version}}
 {{- if .CoreReplace}}
 
 replace github.com/RunningShrimp/ggo/core => {{.CoreReplace}}

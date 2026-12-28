@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RunningShrimp/ggo/analyzer"
 	"github.com/RunningShrimp/ggo/cmd/ggo/internal/contract"
@@ -166,7 +167,7 @@ func isValidTestTarget(target string) bool {
 
 func privateCache(info fs.FileInfo, uid int) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && int(stat.Uid) == uid && info.Mode() == fs.ModeDir|0700
+	return ok && int(stat.Uid) == uid && info.Mode().IsDir() && info.Mode()&fs.ModeSymlink == 0 && info.Mode().Perm() == 0700
 }
 
 func userGoCacheDir() (string, error) {
@@ -177,7 +178,10 @@ func userGoCacheDir() (string, error) {
 	}
 	info, err := os.Lstat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		if err = os.MkdirAll(dir, 0700); err != nil {
+		if err = os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+			return "", err
+		}
+		if err = os.Mkdir(dir, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
 			return "", err
 		}
 		info, err = os.Lstat(dir)
@@ -218,8 +222,11 @@ func (h *harness) toolTest(ctx context.Context, _ *sdkmcp.CallToolRequest, in te
 	} else if err != nil {
 		out.ExitCode, out.Output = -1, out.Output+"\n"+err.Error()
 	}
-	if len(out.Output) > h.opts.MaxChars {
-		out.Output, out.Truncated = out.Output[:h.opts.MaxChars], true
+	for len(out.Output) > 0 {
+		if b, merr := json.Marshal(out); merr == nil && len(b) <= h.opts.MaxChars {
+			break
+		}
+		out.Output, out.Truncated = trimUTF8(out.Output, min(len(out.Output)/2, h.opts.MaxChars)), true
 	}
 	if !out.Passed {
 		b, _ := json.Marshal(out)
@@ -251,6 +258,17 @@ func (h *harness) toolSnapshot(_ context.Context, _ *sdkmcp.CallToolRequest, in 
 	})
 	trimSlice(&out.Endpoints, &out.Truncated, &out, h.opts.MaxChars)
 	return nil, out, nil
+}
+
+func trimUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 func trimSlice[T any](items *[]T, truncated *bool, doc any, maxChars int) {

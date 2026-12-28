@@ -47,7 +47,7 @@ func Run(opt Options) (Report, error) {
 		return Report{}, err
 	}
 	vs := []Violation{}
-	var hints []string
+	var hints, staleFPs []string
 	for _, m := range modules {
 		res, err := runModule(opt, m.Dir, work)
 		if err != nil {
@@ -58,11 +58,12 @@ func Run(opt Options) (Report, error) {
 		}
 		vs = append(vs, res.violations...)
 		hints = append(hints, res.pruneHints...)
+		staleFPs = append(staleFPs, res.staleFingerprints...)
 	}
 	slices.SortStableFunc(vs, func(a, b Violation) int {
 		return cmp.Or(cmp.Compare(a.Module, b.Module), cmp.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Rule, b.Rule))
 	})
-	rep := Report{Tool: toolName, Mode: opt.Mode, Total: len(vs), PruneHints: hints, Passed: !slices.ContainsFunc(vs, func(v Violation) bool { return Severity(v.Severity).Failing() })}
+	rep := Report{Tool: toolName, Mode: opt.Mode, Total: len(vs), PruneHints: hints, StaleFingerprints: staleFPs, Passed: !slices.ContainsFunc(vs, func(v Violation) bool { return Severity(v.Severity).Failing() })}
 	if len(vs) > opt.MaxItems {
 		rep.Truncated, vs = true, vs[:opt.MaxItems]
 	}
@@ -158,7 +159,9 @@ func analyzePackages(root string, cfg Config, work string) ([]Violation, map[str
 			}
 			var diags []analysis.Diagnostic
 			pass.Report = func(d analysis.Diagnostic) { diags = append(diags, d) }
-			_, _ = a.Run(pass)
+			if _, err := a.Run(pass); err != nil {
+				return nil, nil, fmt.Errorf("%s %s: %w", a.Name, p.PkgPath, err)
+			}
 			for _, d := range diags {
 				pos := p.Fset.Position(d.Pos)
 				rel := relTo(root, pos.Filename)

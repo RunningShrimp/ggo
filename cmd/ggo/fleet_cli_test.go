@@ -87,6 +87,12 @@ func TestDelta_AsyncAPIBreaking(t *testing.T) {
 	}
 	changed["asyncapi"] = "2.6.0"
 	runDelta(t, "asyncapi", base, writeFixtureSnapshot(t, changed), 2)
+	// AsyncAPI message $ref with JSON Pointer escaping (~1, ~0).
+	escOld := schemaMap{"asyncapi": "3.0.0", "channels": schemaMap{"orders": schemaMap{"messages": schemaMap{"created": schemaMap{"$ref": "#/components/messages/A~1B~0"}}}}, "components": schemaMap{"messages": schemaMap{"A/B~": schemaMap{"payload": schemaMap{"type": "object"}}}}}
+	escPath := writeFixtureSnapshot(t, escOld)
+	runDelta(t, "asyncapi", escPath, escPath, 0)
+	badRef := schemaMap{"asyncapi": "3.0.0", "channels": schemaMap{"orders": schemaMap{"messages": schemaMap{"created": schemaMap{"$ref": "#/components/messages/missing"}}}}}
+	runDelta(t, "asyncapi", escPath, writeFixtureSnapshot(t, badRef), 1)
 }
 func exportDocs(t *testing.T, doc schemaMap) string {
 	t.Helper()
@@ -189,5 +195,40 @@ func TestDocs_DeterministicOutput(t *testing.T) {
 	}
 	if !strings.HasPrefix(strings.TrimSpace(readAdapterFile(t, out, "openapi.json")), "{\n  \"info\"") {
 		t.Fatal("OpenAPI keys are not sorted")
+	}
+	// Stale llms/*.txt removed, newlines sanitized, colliding tags disambiguated.
+	if err := os.WriteFile(filepath.Join(out, "llms", "stale.txt"), []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	collide := schemaMap{
+		"openapi": "3.1.0",
+		"info":    schemaMap{"title": "Line1\nLine2", "version": "1.0\r\n2"},
+		"paths": schemaMap{
+			"/a": schemaMap{"get": schemaMap{"tags": []string{"a/b"}, "security": []string{}}},
+			"/b": schemaMap{"get": schemaMap{"tags": []string{"a_b"}, "security": []string{}}},
+		},
+	}
+	if rc := run([]string{"docs", "--snapshot=" + writeFixtureSnapshot(t, collide), "--out=" + out}); rc != 0 {
+		t.Fatal(rc)
+	}
+	if _, err := os.Stat(filepath.Join(out, "llms", "stale.txt")); !os.IsNotExist(err) {
+		t.Fatal("stale llms file not removed")
+	}
+	idx := readAdapterFile(t, out, "llms.txt")
+	if !strings.Contains(idx, "# Line1 Line2") || !strings.Contains(idx, "API version 1.0  2") {
+		t.Fatalf("newlines not sanitized in llms.txt: %q", idx)
+	}
+	entries, err := os.ReadDir(filepath.Join(out, "llms"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	txtCount := 0
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".txt") {
+			txtCount++
+		}
+	}
+	if txtCount != 2 {
+		t.Fatalf("colliding tags merged: %v", entries)
 	}
 }

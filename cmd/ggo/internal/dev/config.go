@@ -86,24 +86,26 @@ func WithOutput(stdout, stderr io.Writer) Option {
 
 type Runner struct {
 	options
-	cfg      Config
-	dir, key string
-	ports    map[int]string
-	deps     map[string]container
-	env      map[string]string
-	secrets  []string
-	logs     sync.Mutex
+	cfg          Config
+	dir, dirHash string
+	key          string
+	ports        map[int]string
+	deps         map[string]container
+	env          map[string]string
+	depEnv       map[string]map[string]string
+	secrets      []string
+	logs         sync.Mutex
 }
 
 type container struct {
 	DepSpec
-	name, hash string
-	ports      map[int]int
+	name, hash, bindHost string
+	ports                map[int]int
 }
 
 func NewRunner(ctx context.Context, opts ...Option) (*Runner, error) {
 	r := &Runner{options: options{"ggo.dev.yaml", "podman", 10 * time.Second, os.Stdout, os.Stderr},
-		ports: map[int]string{}, deps: map[string]container{}, env: map[string]string{}}
+		ports: map[int]string{}, deps: map[string]container{}, env: map[string]string{}, depEnv: map[string]map[string]string{}}
 	for _, opt := range opts {
 		if opt == nil {
 			return nil, errors.New("nil option")
@@ -140,6 +142,7 @@ func NewRunner(ctx context.Context, opts ...Option) (*Runner, error) {
 	if dec.Decode(&r.cfg) != nil || dec.Decode(new(any)) != io.EOF || r.cfg.Version != 1 {
 		return nil, errors.New("invalid ggo.dev.yaml v1")
 	}
+	r.dirHash = fmt.Sprintf("%.4x", sha256.Sum256([]byte(r.dir)))
 	r.key = fmt.Sprintf("ggo-dev-%d-%.16x", os.Getuid(), sha256.Sum256([]byte(r.dir+"/"+r.cfg.Project)))
 	if err := r.configure(root); err != nil {
 		return nil, err
@@ -163,13 +166,13 @@ func readLocal(root *os.Root, name string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, 1<<20))
 }
 
-func (r *Runner) private(suffix string) (*os.File, error) {
+func (r *Runner) private(suffix string, flags int) (*os.File, error) {
 	root, err := os.OpenRoot(os.TempDir())
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	f, err := root.OpenFile(r.key+suffix, os.O_CREATE|os.O_RDWR|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0600)
+	f, err := root.OpenFile(r.key+suffix, flags|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +185,7 @@ func (r *Runner) private(suffix string) (*os.File, error) {
 }
 
 func (r *Runner) password() (string, error) {
-	f, err := r.private(".key")
+	f, err := r.private(".key", os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return "", err
 	}
@@ -201,7 +204,7 @@ func (r *Runner) password() (string, error) {
 func (r *Runner) configure(root *os.Root) error {
 	cfg, d := r.cfg, r.cfg.Dashboard
 	valid := regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
-	image := regexp.MustCompile(`^[\w][\w./:-]*:[\w][\w.-]*$`)
+	image := regexp.MustCompile(`^[\w][\w./:-]*(?::[\w][\w.-]*|@sha256:[0-9a-f]{64})$`)
 	var problems []error
 	require := func(ok bool, message string, args ...any) {
 		if !ok {
@@ -209,7 +212,9 @@ func (r *Runner) configure(root *os.Root) error {
 		}
 	}
 	require(valid.MatchString(cfg.Project), "invalid project %q", cfg.Project)
-	require(slices.Contains([]string{"127.0.0.1", "localhost", "::1"}, d.BindHost), "non-loopback dashboard")
+	if d.Enabled {
+		require(slices.Contains([]string{"127.0.0.1", "localhost", "::1"}, d.BindHost), "non-loopback dashboard")
+	}
 	raw, err := readLocal(root, ".env")
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -222,8 +227,8 @@ func (r *Runner) configure(root *os.Root) error {
 	}
 	secret := regexp.MustCompile(`(?i)password|secret|token|api_key`)
 	key := regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
-	reserved := regexp.MustCompile(`^(?:LD_|DYLD_|CONTAINERS?_|PODMAN_|XDG_|PATH$|HOME$|TMPDIR$)`)
-	reference := regexp.MustCompile(`^\$(?:[[:word:]]+|\{[[:word:]]+(?::-devonly)?\})$`)
+	reserved := regexp.MustCompile(`^(?:LD_|DYLD_|CONTAINERS?_|PODMAN_|XDG_|PATH$|HOME$|TMPDIR$|(?i:https?_proxy|all_proxy)$|REGISTRY_AUTH_FILE$|DOCKER_CONFIG$|SSL_CERT_FILE$|GOCACHE$|GOFLAGS$)`)
+	reference := regexp.MustCompile(`^\$(?:[[:word:]]+|\{[[:word:]]+\})$`)
 	expand := func(env map[string]string) {
 		for k, v := range env {
 			require(key.MatchString(k) && !reserved.MatchString(k), "invalid key %q", k)
@@ -247,7 +252,7 @@ func (r *Runner) configure(root *os.Root) error {
 	if d.Enabled {
 		r.env["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://" + address(d.OTLPHTTPPort)
 		require(d.UIPort != d.OTLPHTTPPort && d.UIPort != d.OTLPGRPCPort && d.OTLPHTTPPort != d.OTLPGRPCPort, "duplicate dashboard port")
-		r.deps["dashboard"] = container{DepSpec: DepSpec{Image: d.Image, Port: d.UIPort, Env: map[string]string{"DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS": "true"}}, ports: map[int]int{d.UIPort: 18888, d.OTLPGRPCPort: 18889, d.OTLPHTTPPort: 18890}}
+		r.deps["dashboard"] = container{DepSpec: DepSpec{Image: d.Image, Port: d.UIPort, Env: map[string]string{"DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS": "true"}}, bindHost: d.BindHost, ports: map[int]int{d.UIPort: 18888, d.OTLPGRPCPort: 18889, d.OTLPHTTPPort: 18890}}
 	}
 	for name, dep := range cfg.Deps {
 		dest := map[string]int{"postgres": 5432, "redis": 6379, "nats": 4222, "nacos": 8848}[name]
@@ -270,22 +275,22 @@ func (r *Runner) configure(root *os.Root) error {
 			}
 			env["POSTGRES_PASSWORD"] = pass
 			db := url.URL{Scheme: "postgres", Host: address(dep.Port), Path: env["POSTGRES_DB"], User: url.UserPassword(env["POSTGRES_USER"], pass), RawQuery: "sslmode=disable"}
-			r.env["DATABASE_URL"] = db.String()
+			r.depEnv[name] = map[string]string{"DATABASE_URL": db.String()}
 			r.secrets = append(r.secrets, pass, db.User.String())
 		} else if name == "nats" {
-			r.env["NATS_URL"] = "nats://" + address(dep.Port)
+			r.depEnv[name] = map[string]string{"NATS_URL": "nats://" + address(dep.Port)}
 		} else {
 			r.env[strings.ToUpper(name)+"_ADDR"] = address(dep.Port)
 		}
-		r.deps[name] = container{DepSpec: dep, ports: map[int]int{dep.Port: dest}}
+		r.deps[name] = container{DepSpec: dep, bindHost: "127.0.0.1", ports: map[int]int{dep.Port: dest}}
 	}
 	for name, c := range r.deps {
 		require(image.MatchString(c.Image) && !strings.HasSuffix(c.Image, ":latest"), "%s must pin image version", name)
 		for p := range c.ports {
 			add(name, p)
 		}
-		c.name = "ggo-" + cfg.Project + "-" + name
-		data, _ := json.Marshal([]any{c.Image, c.Args, c.Env, c.ports})
+		c.name = "ggo-" + cfg.Project + "-" + name + "-" + r.dirHash
+		data, _ := json.Marshal([]any{c.Image, c.Args, c.Env, c.ports, c.bindHost})
 		c.hash = fmt.Sprintf("%.8x", sha256.Sum256(data))
 		r.deps[name] = c
 	}
@@ -309,6 +314,14 @@ func (r *Runner) configure(root *os.Root) error {
 		expand(s.Env)
 	}
 	return errors.Join(problems...)
+}
+
+func (r *Runner) serviceEnv(s ServiceSpec) []string {
+	merged := maps.Clone(r.env)
+	for _, dep := range s.DependsOn {
+		maps.Copy(merged, r.depEnv[dep])
+	}
+	return envList(merged)
 }
 
 func address(port int) string { return fmt.Sprintf("127.0.0.1:%d", port) }

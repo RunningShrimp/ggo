@@ -32,7 +32,7 @@ var (
 	appNameRe    = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9._-]*$`)
 )
 
-type scaffoldData struct{ AppName, Module, CoreReplace, Name, Pascal, Upper string }
+type scaffoldData struct{ AppName, Module, CoreReplace, Version, Name, Pascal, Upper string }
 
 func cmdNew(args []string) int {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
@@ -51,7 +51,7 @@ func cmdNew(args []string) int {
 	if ents, err := os.ReadDir(target); err == nil && len(ents) > 0 {
 		return failMsg("ggo new", fmt.Errorf("directory %q is not empty", target))
 	}
-	data := scaffoldData{AppName: appName, Module: *mod, CoreReplace: *core, Name: "order", Pascal: "Order", Upper: "ORDER"}
+	data := scaffoldData{AppName: appName, Module: *mod, CoreReplace: *core, Version: "v" + version, Name: "order", Pascal: "Order", Upper: "ORDER"}
 	if err := renderFiles(target, map[string]string{
 		"templates/AGENTS.md.tmpl": "AGENTS.md", "templates/ggo.json.tmpl": "ggo.json",
 		"templates/Makefile.tmpl": "Makefile", "templates/go.mod.tmpl": "go.mod", "templates/main.go.tmpl": "cmd/server/main.go",
@@ -203,7 +203,7 @@ func cmdDocs(args []string) int {
 			return missingTool("text", "ggo docs", "weaver")
 		}
 	}
-	if err = exportDocsTree(*out, doc, eps, *weaver || *check); err != nil {
+	if err = exportDocsTree(*out, doc, eps, *weaver || *check, filepath.Dir(*snap)); err != nil {
 		if *weaver || *check {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
@@ -224,7 +224,19 @@ func cmdDocs(args []string) int {
 	return 0
 }
 
-func exportDocsTree(dir string, doc *contract.Snapshot, eps []contract.Endpoint, telemetry bool) error {
+func sanitizeLine(s string) string {
+	return strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(s))
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) > max {
+		return string(r[:max])
+	}
+	return s
+}
+
+func exportDocsTree(dir string, doc *contract.Snapshot, eps []contract.Endpoint, telemetry bool, snapDir string) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
@@ -240,7 +252,7 @@ func exportDocsTree(dir string, doc *contract.Snapshot, eps []contract.Endpoint,
 		return err
 	}
 	if telemetry {
-		data, err := weaver.Registry(raw, eps)
+		data, err := weaver.Registry(raw, eps, snapDir)
 		if err != nil {
 			return err
 		}
@@ -256,18 +268,33 @@ func exportDocsTree(dir string, doc *contract.Snapshot, eps []contract.Endpoint,
 	}
 	prefix := regexp.MustCompile(`(?i)^/(?:api/)?(?:v[0-9]+/)?`)
 	unsafe := regexp.MustCompile(`[^a-z0-9_-]+`)
-	modules := map[string][]contract.Endpoint{}
+	modules, rawNames := map[string][]contract.Endpoint{}, map[string]string{}
 	for _, ep := range eps {
-		name, _, _ := strings.Cut(prefix.ReplaceAllString(ep.Path, ""), "/")
+		rawName, _, _ := strings.Cut(prefix.ReplaceAllString(ep.Path, ""), "/")
 		if tags := doc.Ops[ep.Path][ep.Method].Tags; len(tags) > 0 && tags[0] != "" {
-			name = tags[0]
+			rawName = tags[0]
 		}
-		name = cmp.Or(unsafe.ReplaceAllString(strings.ToLower(name), "_"), "root")
-		name = name[:min(len(name), 128)]
+		name := truncateRunes(cmp.Or(unsafe.ReplaceAllString(strings.ToLower(rawName), "_"), "root"), 128)
+		if prev, taken := rawNames[name]; taken && prev != rawName {
+			name = truncateRunes(name, 119) + "_" + fmt.Sprintf("%x", sha256.Sum256([]byte(rawName)))[:8]
+		}
+		rawNames[name] = rawName
 		modules[name] = append(modules[name], ep)
 	}
+	if lf, lerr := root.Open("llms"); lerr == nil {
+		if entries, rerr := lf.ReadDir(-1); rerr == nil {
+			for _, e := range entries {
+				if !e.IsDir() && strings.HasSuffix(e.Name(), ".txt") {
+					if _, keep := modules[strings.TrimSuffix(e.Name(), ".txt")]; !keep {
+						_ = root.Remove("llms/" + e.Name())
+					}
+				}
+			}
+		}
+		_ = lf.Close()
+	}
 	var full, index strings.Builder
-	fmt.Fprintf(&index, "# %.128s\n\nAPI version %.64s · OpenAPI %s\n\n", doc.Info.Title, doc.Info.Version, doc.OpenAPI)
+	fmt.Fprintf(&index, "# %s\n\nAPI version %s · OpenAPI %s\n\n", truncateRunes(sanitizeLine(doc.Info.Title), 128), truncateRunes(sanitizeLine(doc.Info.Version), 64), sanitizeLine(doc.OpenAPI))
 	full.WriteString(index.String())
 	manifest := []map[string]any{}
 	truncated := false
@@ -278,10 +305,10 @@ func exportDocsTree(dir string, doc *contract.Snapshot, eps []contract.Endpoint,
 			if ep.Scheme == "" {
 				public++
 			}
-			fmt.Fprintf(&body, "- %s %s — %s\n", ep.Method, ep.Path, authSummary(ep))
+			fmt.Fprintf(&body, "- %s %s — %s\n", sanitizeLine(ep.Method), sanitizeLine(ep.Path), sanitizeLine(authSummary(ep)))
 			op := doc.Ops[ep.Path][ep.Method]
 			for _, p := range op.Parameters {
-				fmt.Fprintf(&body, "  - %s %s required=%t\n", p.In, p.Name, p.Required)
+				fmt.Fprintf(&body, "  - %s %s required=%t\n", sanitizeLine(p.In), sanitizeLine(p.Name), p.Required)
 			}
 			for _, code := range slices.Sorted(maps.Keys(op.Responses)) {
 				var res struct {
@@ -290,8 +317,11 @@ func exportDocsTree(dir string, doc *contract.Snapshot, eps []contract.Endpoint,
 				if err = json.Unmarshal(op.Responses[code], &res); err != nil {
 					return err
 				}
+				for ci, c := range res.Codes {
+					res.Codes[ci] = sanitizeLine(c)
+				}
 				slices.Sort(res.Codes)
-				fmt.Fprintf(&body, "  - HTTP %s %s\n", code, strings.Join(res.Codes, ", "))
+				fmt.Fprintf(&body, "  - HTTP %s %s\n", sanitizeLine(code), strings.Join(res.Codes, ", "))
 			}
 		}
 		file := "llms/" + name + ".txt"

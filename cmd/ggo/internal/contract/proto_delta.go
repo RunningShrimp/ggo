@@ -40,15 +40,22 @@ func DiffProto(oldPath, newPath, root string) ([]DeltaFinding, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), Deadline)
 	defer cancel()
-	raw, err := exec.CommandContext(ctx, bin, "breaking", "--against", oldPath, "--error-format", "json", "--", newPath).CombinedOutput()
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, bin, "breaking", "--against", oldPath, "--error-format", "json", "--", newPath)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err = cmd.Run()
 	findings := []DeltaFinding{}
+	raw := stdout.Bytes()
+	if len(raw) == 0 {
+		raw = stderr.Bytes()
+	}
 	if err == nil || len(raw) == 0 {
 		return findings, err
 	}
 	for line := range bytes.Lines(raw) {
 		var issue struct{ Path, Type, Message string }
 		if json.Unmarshal(line, &issue) != nil || issue.Type == "" {
-			return nil, fmt.Errorf("buf breaking: %w: %.512s", err, raw)
+			return nil, fmt.Errorf("buf breaking: %w: %.512s", err, append(stdout.Bytes(), stderr.Bytes()...))
 		}
 		findings = append(findings, DeltaFinding{"proto_" + strings.ToLower(issue.Type), "PROTO", issue.Path, issue.Message})
 	}

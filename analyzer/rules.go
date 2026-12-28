@@ -267,14 +267,31 @@ func runGGO002(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
+func isBlockTerminator(pass *analysis.Pass, bs []ast.Stmt) bool {
+	if len(bs) == 0 {
+		return false
+	}
+	switch last := bs[len(bs)-1].(type) {
+	case *ast.ReturnStmt:
+		return true
+	case *ast.BranchStmt:
+		return last.Tok == token.CONTINUE || last.Tok == token.BREAK
+	case *ast.ExprStmt:
+		if c, ok := last.X.(*ast.CallExpr); ok {
+			if id, ok := c.Fun.(*ast.Ident); ok {
+				return pass.TypesInfo.ObjectOf(id) == types.Universe.Lookup("panic")
+			}
+		}
+	}
+	return false
+}
+
 func scanErrBranch(pass *analysis.Pass, stmts []ast.Stmt, errObj types.Object, named map[types.Object]bool) (logged, returned, bad bool) {
 	scanBlock := func(bs []ast.Stmt) {
 		l, r, b := scanErrBranch(pass, bs, errObj, named)
 		bad = bad || b
-		if len(bs) > 0 {
-			if _, isRet := bs[len(bs)-1].(*ast.ReturnStmt); !isRet {
-				logged, returned = logged || l, returned || r
-			}
+		if !isBlockTerminator(pass, bs) {
+			logged, returned = logged || l, returned || r
 		}
 	}
 	for _, s := range stmts {
@@ -344,7 +361,7 @@ func isSlogLevelErr(pass *analysis.Pass, e ast.Expr) bool {
 	return false
 }
 func runGGO003(pass *analysis.Pass) (any, error) {
-	if p := pass.Pkg.Path(); p == "main" || strings.HasSuffix(p, ".test") {
+	if strings.HasSuffix(pass.Pkg.Path(), ".test") {
 		return nil, nil
 	}
 	alIdx := allowIndex(pass, "GGO003")
@@ -385,20 +402,27 @@ func runGGO003(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
+func isBlankConst(pass *analysis.Pass, e ast.Expr) bool {
+	tv := pass.TypesInfo.Types[e]
+	return tv.Value != nil && tv.Value.Kind() == constant.String && strings.TrimSpace(constant.StringVal(tv.Value)) == ""
+}
+
 func runGGO004(pass *analysis.Pass) (any, error) {
 	visitProd(pass, "GGO004", []ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node, _ map[int]bool) {
 		c := n.(*ast.CallExpr)
 		fn, _ := funcObj(pass, c)
-		if !isPkg(fn, httpxPkg, false) || !slices.Contains([]string{"Get", "Post", "Put", "Patch", "Delete", "Raw"}, fn.Name()) {
+		if !isPkg(fn, httpxPkg, false) || !slices.Contains([]string{"Get", "Post", "Put", "Patch", "Delete", "Raw", "Mount"}, fn.Name()) {
 			return
 		}
-		verb := strings.ToUpper(fn.Name())
+		verb, patIdx, optStart := strings.ToUpper(fn.Name()), 1, 3
 		if fn.Name() == "Raw" {
 			verb = "ANY"
+		} else if fn.Name() == "Mount" {
+			patIdx, optStart = 0, 2
 		}
 		pat := "?"
-		if len(c.Args) > 1 {
-			pat = strings.Trim(exprText(c.Args[1]), "`\"")
+		if len(c.Args) > patIdx {
+			pat = strings.Trim(exprText(c.Args[patIdx]), "`\"")
 		}
 		hasAuth, emptyPerm := false, false
 		chk := func(oc *ast.CallExpr) {
@@ -406,24 +430,29 @@ func runGGO004(pass *analysis.Pass) (any, error) {
 				if ofn.Name() == "Public" || ofn.Name() == "RequireAuth" {
 					hasAuth = true
 				} else if ofn.Name() == "RequirePerm" {
-					ok := slices.ContainsFunc(oc.Args, func(a ast.Expr) bool {
-						l, isLit := a.(*ast.BasicLit)
-						return !isLit || strings.TrimSpace(strings.Trim(l.Value, "`\"")) != ""
-					})
-					hasAuth, emptyPerm = hasAuth || ok, emptyPerm || !ok
+					bad := len(oc.Args) == 0 || slices.ContainsFunc(oc.Args, func(a ast.Expr) bool { return isBlankConst(pass, a) })
+					hasAuth, emptyPerm = hasAuth || !bad, emptyPerm || bad
 				}
 			}
 		}
-		for i := 3; i < len(c.Args); i++ {
-			if a, ok := c.Args[i].(*ast.CallExpr); ok {
-				chk(a)
-			} else if cl, ok := c.Args[i].(*ast.CompositeLit); ok {
-				for _, el := range cl.Elts {
-					if oc, ok := el.(*ast.CallExpr); ok {
-						chk(oc)
+		var scanArg func(ast.Expr)
+		scanArg = func(e ast.Expr) {
+			if a, ok := e.(*ast.CallExpr); ok {
+				if id, ok := a.Fun.(*ast.Ident); ok && id.Name == "append" && pass.TypesInfo.ObjectOf(id) == types.Universe.Lookup("append") {
+					for _, el := range a.Args {
+						scanArg(el)
 					}
+					return
+				}
+				chk(a)
+			} else if cl, ok := e.(*ast.CompositeLit); ok {
+				for _, el := range cl.Elts {
+					scanArg(el)
 				}
 			}
+		}
+		for i := optStart; i < len(c.Args); i++ {
+			scanArg(c.Args[i])
 		}
 		if emptyPerm {
 			pass.Reportf(c.Pos(), "endpoint %s %s has empty RequirePerm()", verb, pat)
@@ -444,7 +473,7 @@ func runGGO005(pass *analysis.Pass) (any, error) {
 		var ft *ast.FuncType
 		var body *ast.BlockStmt
 		name := "closure"
-		if v, ok := n.(*ast.FuncDecl); ok && v.Body != nil && v.Name.Name != "main" && !strings.HasPrefix(v.Name.Name, "Test") && !strings.HasPrefix(v.Name.Name, "Benchmark") && !strings.HasPrefix(v.Name.Name, "Fuzz") {
+		if v, ok := n.(*ast.FuncDecl); ok && v.Body != nil && v.Name.Name != "main" {
 			ft, body, name = v.Type, v.Body, v.Name.Name
 		} else if v, ok := n.(*ast.FuncLit); ok {
 			ft, body = v.Type, v.Body
@@ -466,12 +495,19 @@ func runGGO005(pass *analysis.Pass) (any, error) {
 	})
 	return nil, nil
 }
-func runGGO006(pass *analysis.Pass) (any, error) {
-	nonZero := func(e ast.Expr) bool {
-		tv, ok := pass.TypesInfo.Types[e]
-		return !ok || tv.Value == nil || (tv.Value.Kind() != constant.Int && tv.Value.Kind() != constant.Float) || constant.Sign(tv.Value) != 0
+func isExactNamed(t types.Type, pkg, name string) bool {
+	if t == nil {
+		return false
 	}
-	visitProd(pass, "GGO006", []ast.Node{(*ast.CompositeLit)(nil), (*ast.SelectorExpr)(nil), (*ast.CallExpr)(nil)}, func(n ast.Node, _ map[int]bool) {
+	n, ok := types.Unalias(t).(*types.Named)
+	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == pkg && n.Obj().Name() == name
+}
+func runGGO006(pass *analysis.Pass) (any, error) {
+	posConst := func(e ast.Expr) bool {
+		tv, ok := pass.TypesInfo.Types[e]
+		return !ok || tv.Value == nil || (tv.Value.Kind() != constant.Int && tv.Value.Kind() != constant.Float) || constant.Sign(tv.Value) > 0
+	}
+	visitProd(pass, "GGO006", []ast.Node{(*ast.CompositeLit)(nil), (*ast.ValueSpec)(nil), (*ast.SelectorExpr)(nil), (*ast.CallExpr)(nil)}, func(n ast.Node, _ map[int]bool) {
 		switch v := n.(type) {
 		case *ast.CompositeLit:
 			if !isNamed(pass.TypesInfo.TypeOf(v.Type), "net/http", "Client") {
@@ -483,7 +519,7 @@ func runGGO006(pass *analysis.Pass) (any, error) {
 					return false
 				}
 				if exprText(kv.Key) == "Timeout" {
-					return nonZero(kv.Value)
+					return posConst(kv.Value)
 				}
 				e := kv.Value
 				if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.AND {
@@ -492,10 +528,14 @@ func runGGO006(pass *analysis.Pass) (any, error) {
 				tc, ok := e.(*ast.CompositeLit)
 				return exprText(kv.Key) == "Transport" && ok && slices.ContainsFunc(tc.Elts, func(te ast.Expr) bool {
 					tkv, ok := te.(*ast.KeyValueExpr)
-					return ok && exprText(tkv.Key) == "ResponseHeaderTimeout" && nonZero(tkv.Value)
+					return ok && exprText(tkv.Key) == "ResponseHeaderTimeout" && posConst(tkv.Value)
 				})
 			})
 			if !okT {
+				pass.Reportf(v.Pos(), "http.Client created without a Timeout (or Transport.ResponseHeaderTimeout)")
+			}
+		case *ast.ValueSpec:
+			if len(v.Values) == 0 && v.Type != nil && isExactNamed(pass.TypesInfo.TypeOf(v.Type), "net/http", "Client") {
 				pass.Reportf(v.Pos(), "http.Client created without a Timeout (or Transport.ResponseHeaderTimeout)")
 			}
 		case *ast.SelectorExpr:
@@ -503,25 +543,128 @@ func runGGO006(pass *analysis.Pass) (any, error) {
 				pass.Reportf(v.Pos(), "http.DefaultClient has no Timeout")
 			}
 		case *ast.CallExpr:
-			if fn, _ := funcObj(pass, v); isPkg(fn, "net/http", true) && slices.Contains([]string{"Get", "Post", "PostForm", "Head"}, fn.Name()) {
+			if id, ok := v.Fun.(*ast.Ident); ok && pass.TypesInfo.ObjectOf(id) == types.Universe.Lookup("new") && len(v.Args) == 1 && isExactNamed(pass.TypesInfo.TypeOf(v.Args[0]), "net/http", "Client") {
+				pass.Reportf(v.Pos(), "http.Client created without a Timeout (or Transport.ResponseHeaderTimeout)")
+			} else if fn, _ := funcObj(pass, v); isPkg(fn, "net/http", true) && slices.Contains([]string{"Get", "Post", "PostForm", "Head"}, fn.Name()) {
 				pass.Reportf(v.Pos(), "http.%s uses http.DefaultClient without a Timeout", fn.Name())
 			}
 		}
 	})
 	return nil, nil
 }
+func isBoundedLocalVar(pass *analysis.Pass, scope ast.Node, obj *types.Var, seen map[*types.Var]bool) bool {
+	if scope == nil || obj == nil || obj.IsField() || obj.Parent() == pass.Pkg.Scope() || seen[obj] {
+		return false
+	}
+	seen[obj] = true
+	assigned, ok := false, true
+	isBounded := func(e ast.Expr) bool {
+		e = ast.Unparen(e)
+		if tv := pass.TypesInfo.Types[e]; tv.Value != nil {
+			return true
+		}
+		if id, isID := e.(*ast.Ident); isID {
+			if v, isVar := pass.TypesInfo.ObjectOf(id).(*types.Var); isVar {
+				return isBoundedLocalVar(pass, scope, v, seen)
+			}
+		}
+		return false
+	}
+	ast.Inspect(scope, func(n ast.Node) bool {
+		if !ok {
+			return false
+		}
+		switch s := n.(type) {
+		case *ast.UnaryExpr:
+			if s.Op == token.AND {
+				if id, isID := ast.Unparen(s.X).(*ast.Ident); isID && pass.TypesInfo.ObjectOf(id) == obj {
+					ok = false
+				}
+			}
+		case *ast.ValueSpec:
+			for i, nm := range s.Names {
+				if pass.TypesInfo.Defs[nm] == obj {
+					assigned = true
+					if i < len(s.Values) && !isBounded(s.Values[i]) {
+						ok = false
+					}
+				}
+			}
+		case *ast.AssignStmt:
+			for i, lhs := range s.Lhs {
+				if id, isID := lhs.(*ast.Ident); isID && pass.TypesInfo.ObjectOf(id) == obj {
+					assigned = true
+					if (s.Tok != token.DEFINE && s.Tok != token.ASSIGN) || i >= len(s.Rhs) || !isBounded(s.Rhs[i]) {
+						ok = false
+					}
+				}
+			}
+		case *ast.IncDecStmt:
+			if id, isID := s.X.(*ast.Ident); isID && pass.TypesInfo.ObjectOf(id) == obj {
+				ok = false
+			}
+		}
+		return ok
+	})
+	return assigned && ok
+}
+func enclosingScope(pass *analysis.Pass, pos token.Pos) ast.Node {
+	var best ast.Node
+	for _, f := range pass.Files {
+		if pos < f.Pos() || pos > f.End() {
+			continue
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if n == nil || pos < n.Pos() || pos > n.End() {
+				return false
+			}
+			switch v := n.(type) {
+			case *ast.FuncDecl:
+				if v.Body != nil {
+					best = v.Body
+				}
+			case *ast.FuncLit:
+				best = v.Body
+			}
+			return true
+		})
+	}
+	return best
+}
 func isHighCardinalityExpr(pass *analysis.Pass, e ast.Expr) bool {
+	return isHighCardinalityIn(pass, enclosingScope(pass, e.Pos()), e)
+}
+func isHighCardinalityIn(pass *analysis.Pass, scope ast.Node, e ast.Expr) bool {
+	e = ast.Unparen(e)
+	if tv := pass.TypesInfo.Types[e]; tv.Value != nil {
+		return false
+	}
 	switch v := e.(type) {
+	case *ast.BinaryExpr:
+		return v.Op == token.ADD && (isHighCardinalityIn(pass, scope, v.X) || isHighCardinalityIn(pass, scope, v.Y))
 	case *ast.CallExpr:
-		cf, _ := funcObj(pass, v)
-		return isPkg(cf, "net/http", false) && cf.Name() == "PathValue"
+		cf, sel := funcObj(pass, v)
+		if isPkg(cf, "net/http", false) && (cf.Name() == "PathValue" || (cf.Name() == "Get" && sel != nil && isNamed(pass.TypesInfo.TypeOf(sel.X), "net/http", "Header"))) {
+			return true
+		}
+		if isPkg(cf, "strconv", true) && slices.Contains([]string{"Itoa", "FormatInt", "FormatUint", "FormatFloat"}, cf.Name()) {
+			return len(v.Args) > 0 && isHighCardinalityIn(pass, scope, v.Args[0])
+		}
+		if isPkg(cf, "fmt", true) && cf.Name() == "Sprintf" {
+			return len(v.Args) > 1 && slices.ContainsFunc(v.Args[1:], func(a ast.Expr) bool { return isHighCardinalityIn(pass, scope, a) })
+		}
 	case *ast.SelectorExpr:
 		u, isURL := v.X.(*ast.SelectorExpr)
-		return (v.Sel.Name == "Path" && isURL && u.Sel.Name == "URL" && isNamed(pass.TypesInfo.TypeOf(u), "net/url", "URL")) ||
-			((v.Sel.Name == "RequestURI" || v.Sel.Name == "Method") && isNamed(pass.TypesInfo.TypeOf(v.X), "net/http", "Request"))
+		if (v.Sel.Name == "Path" && isURL && u.Sel.Name == "URL" && isNamed(pass.TypesInfo.TypeOf(u), "net/url", "URL")) ||
+			((v.Sel.Name == "RequestURI" || v.Sel.Name == "Method" || v.Sel.Name == "RemoteAddr" || v.Sel.Name == "Host") && isNamed(pass.TypesInfo.TypeOf(v.X), "net/http", "Request")) {
+			return true
+		}
+		if id, ok := v.X.(*ast.Ident); ok && (strings.EqualFold(id.Name, "req") || strings.EqualFold(id.Name, "request") || strings.HasSuffix(strings.ToLower(id.Name), "req")) {
+			return true
+		}
 	case *ast.Ident:
-		_, isVar := pass.TypesInfo.ObjectOf(v).(*types.Var)
-		return isVar
+		vobj, isVar := pass.TypesInfo.ObjectOf(v).(*types.Var)
+		return isVar && !isBoundedLocalVar(pass, scope, vobj, map[*types.Var]bool{})
 	}
 	return false
 }

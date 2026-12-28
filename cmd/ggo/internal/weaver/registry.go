@@ -4,9 +4,12 @@ package weaver
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 
 	"github.com/RunningShrimp/ggo/analyzer"
 	"github.com/RunningShrimp/ggo/cmd/ggo/internal/contract"
@@ -19,7 +22,8 @@ const Manifest = "file_format: definition_manifest/2.0\nschema_url: https://gith
 func dimension(v any, keys *regexp.Regexp) string {
 	switch x := v.(type) {
 	case map[string]any:
-		for k, item := range x {
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			item := x[k]
 			if k == "x-otel-attributes" || k == "x-metric-labels" || k == "x-otel-metrics" {
 				data, _ := json.Marshal(item)
 				if hit := keys.Find(data); hit != nil {
@@ -39,12 +43,29 @@ func dimension(v any, keys *regexp.Regexp) string {
 	return ""
 }
 
-func Registry(raw any, eps []contract.Endpoint) ([]byte, error) {
-	if hit := dimension(raw, regexp.MustCompile(`(?i)"(user_id|order_id|request_id|trace_id|span_id|ip|email|token)"`)); hit != "" {
+func findGoModDir(start string) (string, bool) {
+	dir, err := filepath.Abs(start)
+	if err != nil {
+		return "", false
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, true
+		}
+		if parent := filepath.Dir(dir); parent == dir {
+			return "", false
+		} else {
+			dir = parent
+		}
+	}
+}
+
+func Registry(raw any, eps []contract.Endpoint, startDir string) ([]byte, error) {
+	if hit := dimension(raw, regexp.MustCompile(`(?i)"(user_id|order_id|request_id|trace_id|span_id|ip|email|token|user\.id|client\.address|enduser\.id|session\.id|url\.full)"`)); hit != "" {
 		return nil, fmt.Errorf("GGO014: unbounded metric attribute %s", hit)
 	}
-	if _, err := os.Stat("go.mod"); !os.IsNotExist(err) {
-		report, err := analyzer.Run(analyzer.Options{Root: ".", Mode: analyzer.ModeAudit, MaxItems: math.MaxInt})
+	if modDir, ok := findGoModDir(startDir); ok {
+		report, err := analyzer.Run(analyzer.Options{Root: modDir, Mode: analyzer.ModeAudit, MaxItems: math.MaxInt})
 		if err != nil {
 			return nil, err
 		}

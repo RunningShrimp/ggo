@@ -22,6 +22,16 @@ func joined(c *httpx.Context, other *Context) {
 	go func() { println(2) }() // want "untracked goroutine"
 }
 
-func fakeRecovery() {
+func handleCtx(*httpx.Context) {}
+func worker()                  {}
+func cleanup(any)              {}
+func safeRecover()             { recover() }
+
+func fakeRecovery(c *httpx.Context) {
 	go func() { go func() { defer func() { recover() }() }() }() // want "untracked goroutine"
+	go func() { defer recover() }()                              // want "untracked goroutine"
+	go func() { defer cleanup(recover()) }()                     // want "untracked goroutine"
+	go func() { defer safeRecover() }()
+	go handleCtx(c) // want "pooled.*Context"
+	go worker()     // want "untracked goroutine"
 }

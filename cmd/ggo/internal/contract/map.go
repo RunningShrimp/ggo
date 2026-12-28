@@ -2,6 +2,7 @@ package contract
 
 import (
 	"cmp"
+	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/types"
@@ -77,6 +78,9 @@ func Map(root, filter, snap, snapRoot string, workspace bool) (MapReport, error)
 	}
 	routes, deps := []Route{}, map[string][]string{}
 	for _, p := range pkgs {
+		if len(p.Errors) > 0 {
+			return MapReport{}, fmt.Errorf("%s: %s", p.PkgPath, p.Errors[0].Msg)
+		}
 		if p.TypesInfo == nil || strings.HasSuffix(p.PkgPath, ".test") {
 			continue
 		}
@@ -178,19 +182,34 @@ func collectGroups(files []*ast.File, info *types.Info) (map[*types.Var]string, 
 
 func extractRoute(p *packages.Package, c *ast.CallExpr, groups map[*types.Var]string, dyn map[*types.Var]bool, rel string) (Route, bool) {
 	fn, _ := typeutil.Callee(p.TypesInfo, c).(*types.Func)
-	if len(c.Args) < 3 || fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "github.com/RunningShrimp/ggo/core/httpx" {
+	if len(c.Args) < 2 || fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "github.com/RunningShrimp/ggo/core/httpx" {
 		return Route{}, false
 	}
-	method, rExpr := strings.ToUpper(fn.Name()), c.Args[0]
+	method, rExpr, optStart := strings.ToUpper(fn.Name()), c.Args[0], 3
 	pat, _ := strConst(p.TypesInfo, c.Args[1])
-	if fn.Name() == "Raw" {
+	switch fn.Name() {
+	case "Raw":
+		if len(c.Args) < 3 {
+			return Route{}, false
+		}
 		sel, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
 		if !ok {
 			return Route{}, false
 		}
 		m, _ := strConst(p.TypesInfo, c.Args[0])
 		method, rExpr = strings.ToUpper(m), sel.X
-	} else if !slices.Contains([]string{"Get", "Post", "Put", "Patch", "Delete"}, fn.Name()) {
+	case "Mount":
+		sel, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+		if !ok {
+			return Route{}, false
+		}
+		pat, _ = strConst(p.TypesInfo, c.Args[0])
+		method, rExpr, optStart = "MOUNT", sel.X, 2
+	case "Get", "Post", "Put", "Patch", "Delete":
+		if len(c.Args) < 3 {
+			return Route{}, false
+		}
+	default:
 		return Route{}, false
 	}
 	r := Route{Method: method, Path: pat, Module: p.PkgPath, File: rel, Line: p.Fset.Position(c.Pos()).Line}
@@ -199,7 +218,7 @@ func extractRoute(p *packages.Package, c *ast.CallExpr, groups map[*types.Var]st
 	} else if rv != nil && r.Path != "" {
 		r.Path = joinRoute(groups[rv], r.Path)
 	}
-	for _, arg := range c.Args[3:] {
+	for _, arg := range c.Args[optStart:] {
 		oc, _ := arg.(*ast.CallExpr)
 		if oc == nil {
 			continue

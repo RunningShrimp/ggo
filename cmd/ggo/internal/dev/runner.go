@@ -35,13 +35,19 @@ func (r *Runner) Status(ctx context.Context) (StatusReport, error) {
 	for k, i := range live {
 		out.Containers[k] = i.State
 	}
-	f, err := r.private(".state")
+	f, err := r.private(".state", os.O_RDONLY)
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
 	if err != nil {
 		return out, err
 	}
 	defer f.Close()
 	if err = lock(f); errors.Is(err, syscall.EWOULDBLOCK) {
 		err = json.NewDecoder(io.NewSectionReader(f, 1, 1<<20)).Decode(&out.Services)
+		if errors.Is(err, io.EOF) {
+			err = nil
+		}
 	}
 	return out, err
 }
@@ -49,7 +55,7 @@ func (r *Runner) Status(ctx context.Context) (StatusReport, error) {
 // Down asks the lock owner to signal its own process groups. The
 // first byte is a stop request, followed by a read-only snapshot of their PIDs.
 func (r *Runner) Down(ctx context.Context, removeContainers bool) error {
-	f, err := r.private(".state")
+	f, err := r.private(".state", os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return err
 	}
@@ -77,7 +83,7 @@ type process struct {
 }
 
 func (r *Runner) Run(parent context.Context) error {
-	f, err := r.private(".state")
+	f, err := r.private(".state", os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return err
 	}
@@ -86,6 +92,9 @@ func (r *Runner) Run(parent context.Context) error {
 		return fmt.Errorf("project already active: %w", err)
 	}
 	if _, err = f.WriteAt([]byte("\x00{}"), 0); err != nil {
+		return err
+	}
+	if err = f.Truncate(3); err != nil {
 		return err
 	}
 	root, err := os.OpenRoot(r.dir)
@@ -139,16 +148,20 @@ func (r *Runner) Run(parent context.Context) error {
 				<-old.done
 			}
 			dir, exe := filepath.Join(r.dir, s.Dir), filepath.Join(bin, s.Name)
+			buildErr := &lines{r: r, name: s.Name, out: r.err}
 			build := exec.CommandContext(ctx, "go", "build", "-o", exe, "--", ".")
-			build.Dir, build.Stderr = dir, &lines{r: r, name: s.Name, out: r.err}
+			build.Dir, build.Stderr = dir, buildErr
 			if err := build.Run(); err != nil {
+				buildErr.Flush()
 				return fmt.Errorf("build %s: %w", s.Name, err)
 			}
+			buildErr.Flush()
 			child, stop := context.WithCancel(ctx)
 			cmd := exec.CommandContext(child, exe, s.Args...)
 			cmd.Dir, cmd.SysProcAttr = dir, &syscall.SysProcAttr{Setpgid: true}
-			cmd.Stdout, cmd.Stderr = &lines{r: r, name: s.Name, out: r.out}, &lines{r: r, name: s.Name, out: r.err}
-			cmd.Env = append(append(cmd.Environ(), envList(s.Env)...), envList(r.env)...)
+			stdoutW, stderrW := &lines{r: r, name: s.Name, out: r.out}, &lines{r: r, name: s.Name, out: r.err}
+			cmd.Stdout, cmd.Stderr = stdoutW, stderrW
+			cmd.Env = append(append(cmd.Environ(), envList(s.Env)...), r.serviceEnv(s)...)
 			cmd.Env = append(cmd.Env, "GGO_DEV_TRACE_INSPECT=1", "OTEL_SERVICE_NAME="+s.Name, "GGO_DEV_HTTP_ADDR="+address(s.HTTPPort), "GGO_DEV_ADMIN_ADDR="+address(s.AdminPort))
 			cmd.Cancel = func() error {
 				pg := -cmd.Process.Pid
@@ -169,6 +182,8 @@ func (r *Runner) Run(parent context.Context) error {
 			supervise(func() {
 				defer close(done)
 				err := cmd.Wait()
+				stdoutW.Flush()
+				stderrW.Flush()
 				if child.Err() == nil {
 					_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 					cancel(fmt.Errorf("%s exited: %v", s.Name, err))
@@ -178,6 +193,9 @@ func (r *Runner) Run(parent context.Context) error {
 			pids[s.Name] = cmd.Process.Pid
 			data, _ := json.Marshal(pids)
 			if _, err = f.WriteAt(data, 1); err != nil {
+				return err
+			}
+			if err = f.Truncate(1 + int64(len(data))); err != nil {
 				return err
 			}
 			if s.ReadyURL != "" {
@@ -223,6 +241,27 @@ type lines struct {
 	out           io.Writer
 }
 
+func (w *lines) emit() error {
+	line := w.partial
+	w.partial = ""
+	if len(line) > 4096 {
+		line = "[line truncated]"
+	}
+	for _, v := range w.r.secrets {
+		line = strings.ReplaceAll(line, v, "[redacted]")
+	}
+	w.r.logs.Lock()
+	_, err := fmt.Fprintf(w.out, "[%s] %s\n", w.name, line)
+	w.r.logs.Unlock()
+	return err
+}
+
+func (w *lines) Flush() {
+	if w.partial != "" {
+		_ = w.emit()
+	}
+}
+
 func (w *lines) Write(p []byte) (int, error) {
 	for s := string(p); s != ""; {
 		text, tail, end := strings.Cut(s, "\n")
@@ -233,19 +272,9 @@ func (w *lines) Write(p []byte) (int, error) {
 		if !end {
 			continue
 		}
-		if len(w.partial) > 4096 {
-			w.partial = "[line truncated]"
-		}
-		for _, v := range w.r.secrets {
-			w.partial = strings.ReplaceAll(w.partial, v, "[redacted]")
-		}
-		w.r.logs.Lock()
-		_, err := fmt.Fprintf(w.out, "[%s] %s\n", w.name, w.partial)
-		w.r.logs.Unlock()
-		if err != nil {
+		if err := w.emit(); err != nil {
 			return 0, err
 		}
-		w.partial = ""
 	}
 	return len(p), nil
 }

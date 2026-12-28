@@ -3,11 +3,14 @@ package dev
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
 	"os/exec"
 	"slices"
+	"strconv"
+	"syscall"
 	"time"
 )
 
@@ -52,7 +55,7 @@ func (r *Runner) current(ctx context.Context) (map[string]instance, error) {
 	for _, i := range list {
 		for name, c := range r.deps {
 			if slices.Contains(i.Names, c.name) {
-				if i.Labels[prefix+"project"] != r.cfg.Project || i.Labels[prefix+"service"] != name || i.ID == "" {
+				if i.Labels[prefix+"project"] != r.cfg.Project || i.Labels[prefix+"dir_hash"] != r.dirHash || i.Labels[prefix+"service"] != name || i.ID == "" {
 					return nil, fmt.Errorf("unowned container %s", c.name)
 				}
 				found[name] = i
@@ -75,18 +78,21 @@ func (r *Runner) CheckPorts(ctx context.Context) ([]PortConflict, error) {
 	var out []PortConflict
 	for _, p := range slices.Sorted(maps.Keys(r.ports)) {
 		owner := live[r.ports[p]]
-		for network, addr := range map[string]string{"tcp4": address(p), "tcp6": fmt.Sprintf("[::1]:%d", p)} {
-			listener, err := new(net.ListenConfig).Listen(ctx, network, addr)
+		for _, target := range []struct{ network, addr, ip string }{{"tcp4", address(p), "127.0.0.1"}, {"tcp6", fmt.Sprintf("[::1]:%d", p), "::1"}} {
+			listener, err := new(net.ListenConfig).Listen(ctx, target.network, target.addr)
 			if err == nil {
 				_ = listener.Close()
 				continue
 			}
-			if network == "tcp4" && owner.State == "running" && slices.ContainsFunc(owner.Ports, func(v hostPort) bool {
-				return v.Protocol == "tcp" && v.IP == "127.0.0.1" && p >= v.Host && p-v.Host < max(v.Range, 1)
+			if target.network == "tcp6" && (errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EADDRNOTAVAIL)) {
+				continue
+			}
+			if owner.State == "running" && slices.ContainsFunc(owner.Ports, func(v hostPort) bool {
+				return v.Protocol == "tcp" && v.IP == target.ip && p >= v.Host && p-v.Host < max(v.Range, 1)
 			}) {
 				continue
 			}
-			out = append(out, PortConflict{p, network, err.Error()})
+			out = append(out, PortConflict{p, target.network, err.Error()})
 		}
 	}
 	return out, ctx.Err()
@@ -123,9 +129,9 @@ func (r *Runner) ensure(ctx context.Context) error {
 			if err := r.remove(ctx, i); err != nil {
 				return err
 			}
-			args := []string{"run", "-d", "--name", c.name, "--label", prefix + "project=" + r.cfg.Project, "--label", prefix + "service=" + name, "--label", prefix + "spec_hash=" + c.hash}
+			args := []string{"run", "-d", "--name", c.name, "--label", prefix + "project=" + r.cfg.Project, "--label", prefix + "dir_hash=" + r.dirHash, "--label", prefix + "service=" + name, "--label", prefix + "spec_hash=" + c.hash}
 			for _, p := range slices.Sorted(maps.Keys(c.ports)) {
-				args = append(args, "-p", fmt.Sprintf("%s:%d", address(p), c.ports[p]))
+				args = append(args, "-p", fmt.Sprintf("%s:%d", net.JoinHostPort(c.bindHost, strconv.Itoa(p)), c.ports[p]))
 			}
 			for _, k := range slices.Sorted(maps.Keys(c.Env)) {
 				args = append(args, "--env", k)

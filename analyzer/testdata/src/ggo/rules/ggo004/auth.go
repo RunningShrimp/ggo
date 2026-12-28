@@ -25,4 +25,9 @@ func register(s *httpx.Server, g *httpx.Group, h http.Handler) {
 	g.Raw(http.MethodPost, "/v2/group-raw-bad", h) // want `endpoint ANY /v2/group-raw-bad has no explicit auth policy option`
 	// ggo:allow GGO004 — sanctioned webhook
 	s.Raw(http.MethodPost, "/v2/webhook", h)
+	const emptyPerm = ""
+	httpx.Get[createReq, createResp](s, "/v2/const-empty", httpxHandler, httpx.RequirePerm(emptyPerm)) // want `empty RequirePerm`
+	httpx.Get[createReq, createResp](s, "/v2/mixed-empty", httpxHandler, httpx.RequirePerm("ok", ""))  // want `empty RequirePerm`
+	s.Mount("/v2/mount-bad", h)                                                                        // want `endpoint MOUNT /v2/mount-bad has no explicit auth policy option`
+	s.Mount("/v2/mount-ok", h, httpx.Public())
 }

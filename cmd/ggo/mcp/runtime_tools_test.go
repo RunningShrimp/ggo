@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/RunningShrimp/ggo/cmd/ggo/internal/contract"
 )
 
 func TestTraceInspectStructuredTruncation(t *testing.T) {
@@ -57,8 +59,10 @@ func TestSmokeCallBlocksSSRFVectors(t *testing.T) {
 			t.Errorf("accepted %q", bad)
 		}
 	}
-	if _, err := validateLoopbackURL("https://localhost", true); err == nil {
-		t.Error("admin URL must use http")
+	for _, badAdmin := range []string{"https://localhost", "http://127.0.0.1:9091/?", "http://127.0.0.1:9091/debug"} {
+		if _, err := validateLoopbackURL(badAdmin, true); err == nil {
+			t.Errorf("accepted admin URL %q", badAdmin)
+		}
 	}
 	for _, ok := range []string{"http://127.0.0.1", "https://[::1]:443", "http://LOCALHOST.:80"} {
 		if _, err := validateLoopbackURL(ok, false); err != nil {
@@ -78,6 +82,9 @@ func TestSmokeCallBlocksSSRFVectors(t *testing.T) {
 	s := connect(t, WithRoot(t.TempDir()))
 	for _, args := range []map[string]any{
 		{"method": "TRACE"}, {"headers": map[string]string{"hOsT": "localhost"}}, {"headers": map[string]string{"x-FORWARDED-for": "other"}},
+		{"headers": map[string]string{"Forwarded": "for=1.2.3.4"}}, {"headers": map[string]string{"X-Real-IP": "1.2.3.4"}},
+		{"headers": map[string]string{"X-Forwarded-Host": "evil"}}, {"headers": map[string]string{"X-Forwarded-Proto": "https"}},
+		{"headers": map[string]string{"Tracestate": "a=b"}}, {"headers": map[string]string{"Baggage": "k=v"}},
 		{"snapshot": "../outside.json"}, {"admin_url": "https://localhost"},
 	} {
 		args["url"] = server.URL
@@ -187,15 +194,31 @@ func TestSmokeCallDevPeerTrace(t *testing.T) {
 		return ts.URL
 	}
 	a, b := endpoint("order-svc"), endpoint("inventory-svc")
-	t.Setenv("GGO_DEV_TRACE_PEERS", b)
+	t.Setenv("GGO_DEV_TRACE_PEERS", b+", ,"+b+","+strings.TrimPrefix(a, "http://"))
 	s := connect(t, WithRoot(t.TempDir()))
 	args := map[string]any{"method": "GET", "url": a, "admin_url": a}
 	text, failed := callText(t, s, "ggo_smoke_call", args)
-	if failed || !strings.Contains(text, "order-svc") || !strings.Contains(text, "inventory-svc") {
-		t.Fatalf("missing peer span %s", text)
+	var peerOut struct{ Spans []map[string]any }
+	if failed || json.Unmarshal([]byte(text), &peerOut) != nil || !strings.Contains(text, "order-svc") || !strings.Contains(text, "inventory-svc") || len(peerOut.Spans) != 2 {
+		t.Fatalf("expected 2 deduplicated peer spans %s", text)
 	}
 	t.Setenv("GGO_DEV_TRACE_PEERS", "http://example.invalid")
 	if _, failed = callText(t, s, "ggo_smoke_call", args); !failed || calls.Load() != 1 {
 		t.Fatal("must validate every peer before sending the request")
+	}
+}
+
+func TestCheckResponseRootAndTypeBeforeRequired(t *testing.T) {
+	root := t.TempDir()
+	snap := `{"openapi":"3.1.0","paths":{"/":{"get":{"security":[],"responses":{"200":{"content":{"application/json":{"schema":{"type":"object","required":["id"],"properties":{"id":{"type":"string"}}}}}}}}}}}`
+	if err := os.WriteFile(filepath.Join(root, "root.json"), []byte(snap), 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc, _, _, err := contract.Load("root.json", contract.LoadOptions{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := doc.CheckResponse("GET", "", 200, "application/json", []byte(`["not","obj"]`)); err == nil || !strings.Contains(err.Error(), "unexpected top-level JSON type") {
+		t.Fatalf("expected type error before required field check on root path, got %v", err)
 	}
 }

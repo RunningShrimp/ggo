@@ -12,8 +12,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,8 +24,6 @@ import (
 )
 
 const version = "1.6.0"
-
-var pruneHintRe = regexp.MustCompile(`^(\S+)\s+(.+?)\s+\(owner ([^)]*)\): stale baseline`)
 
 func main() { os.Exit(run(os.Args[1:])) }
 
@@ -153,7 +151,7 @@ func cmdSDK(args []string) int {
 	}
 	fs := newFlags("ggo sdk gen")
 	lang, spec, out, format := fs.String("lang", "", "go|java|ts"), fs.String("spec", "", "OpenAPI spec"), fs.String("out", "", "output dir"), fs.String("format", "text", "text|json")
-	if fs.Parse(args[1:]) != nil || fs.NArg() > 0 || *spec == "" || *out == "" {
+	if fs.Parse(args[1:]) != nil || fs.NArg() > 0 || *spec == "" || strings.HasPrefix(*spec, "-") || *out == "" || (*format != "text" && *format != "json") {
 		return 2
 	}
 	var tool string
@@ -196,7 +194,7 @@ func cmdBaseline(args []string) int {
 	}
 	fs := newFlags("ggo baseline prune")
 	root, config, format := fs.String("root", ".", "project root"), fs.String("config", "", "ggo.json path"), fs.String("format", "text", "text|json")
-	if fs.Parse(args[1:]) != nil || fs.NArg() > 0 {
+	if fs.Parse(args[1:]) != nil || fs.NArg() > 0 || (*format != "text" && *format != "json") {
 		return 2
 	}
 	rootAbs, err := filepath.Abs(*root)
@@ -206,6 +204,15 @@ func cmdBaseline(args []string) int {
 	cfgPath := *config
 	if cfgPath == "" {
 		cfgPath = filepath.Join(rootAbs, "ggo.json")
+		for dir := rootAbs; ; dir = filepath.Dir(dir) {
+			if _, err := os.Stat(filepath.Join(dir, "ggo.json")); !errors.Is(err, os.ErrNotExist) {
+				cfgPath = filepath.Join(dir, "ggo.json")
+				break
+			}
+			if filepath.Dir(dir) == dir {
+				break
+			}
+		}
 	}
 	cfg, err := analyzer.LoadConfig(cfgPath)
 	if err != nil {
@@ -225,17 +232,14 @@ func cmdBaseline(args []string) int {
 		return 1
 	}
 	stale := map[string]int{}
-	for _, hint := range rep.PruneHints {
-		if m := pruneHintRe.FindStringSubmatch(hint); len(m) == 4 {
-			stale[m[1]+"\x00"+m[2]+"\x00"+m[3]]++
-		}
+	for _, fp := range rep.StaleFingerprints {
+		stale[fp]++
 	}
 	now, kept, removed := time.Now(), []analyzer.BaselineEntry{}, 0
 	for _, e := range base.Entries {
 		exp, perr := time.Parse(time.RFC3339, e.ExpiresAt)
-		k := e.Rule + "\x00" + e.File + "\x00" + e.Owner
-		if perr == nil && !now.After(exp) && stale[k] > 0 {
-			stale[k]--
+		if perr == nil && !now.After(exp) && stale[e.Fingerprint] > 0 {
+			stale[e.Fingerprint]--
 			removed++
 			continue
 		}

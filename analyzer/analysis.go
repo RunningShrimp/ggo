@@ -24,13 +24,14 @@ type Violation struct {
 }
 
 type Report struct {
-	Tool       string      `json:"tool"`
-	Mode       string      `json:"mode"`
-	Passed     bool        `json:"passed"`
-	Violations []Violation `json:"violations"`
-	Truncated  bool        `json:"truncated,omitempty"`
-	Total      int         `json:"total"`
-	PruneHints []string    `json:"prune_hints,omitempty"`
+	Tool              string      `json:"tool"`
+	Mode              string      `json:"mode"`
+	Passed            bool        `json:"passed"`
+	Violations        []Violation `json:"violations"`
+	Truncated         bool        `json:"truncated,omitempty"`
+	Total             int         `json:"total"`
+	PruneHints        []string    `json:"prune_hints,omitempty"`
+	StaleFingerprints []string    `json:"-"`
 }
 
 const toolName = "ggo-analyzer"

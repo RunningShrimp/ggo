@@ -217,6 +217,14 @@ func TestAdapterBoundaries(t *testing.T) {
 	if readAdapterFile(t, root, "go.work") != "invalid workspace" {
 		t.Fatal("overwrote invalid workspace")
 	}
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if got, err := releaseVersion(r); err != nil || got != "v"+version {
+		t.Fatalf("releaseVersion fallback = (%q, %v), want v%s", got, err, version)
+	}
 }
 
 func TestCmdAddPromotesIndirectAndRollsBackOnWorkspaceError(t *testing.T) {

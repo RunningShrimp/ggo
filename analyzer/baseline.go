@@ -61,8 +61,9 @@ func violationFingerprint(rule, relPath, enclosing, snippet string) string {
 }
 
 type baselineResult struct {
-	violations []Violation
-	pruneHints []string
+	violations        []Violation
+	pruneHints        []string
+	staleFingerprints []string
 }
 
 func applyBaseline(violations []Violation, base Baseline, enclosing map[string]string, now time.Time) (baselineResult, error) {
@@ -90,6 +91,7 @@ func applyBaseline(violations []Violation, base Baseline, enclosing map[string]s
 	for i, e := range base.Entries {
 		if !expired[i] && !matched[i] {
 			res.pruneHints = append(res.pruneHints, fmt.Sprintf("%s %s (owner %s): stale baseline — run `ggo baseline prune`", e.Rule, e.File, e.Owner))
+			res.staleFingerprints = append(res.staleFingerprints, e.Fingerprint)
 		}
 	}
 	slices.Sort(res.pruneHints)

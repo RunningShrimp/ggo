@@ -14,3 +14,4 @@ type Histogram interface {
 type Option struct{}
 
 func WithAttributes(...attribute.KeyValue) Option { return Option{} }
+func WithAttributeSet(attribute.Set) Option       { return Option{} }

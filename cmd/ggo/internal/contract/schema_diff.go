@@ -52,6 +52,13 @@ func (r *schemaResolver) lookup(ref string) object {
 	if !strings.HasPrefix(ref, "#/components/schemas/") && !strings.HasPrefix(ref, "#/$defs/") {
 		return nil
 	}
+	return r.lookupAny(ref)
+}
+
+func (r *schemaResolver) lookupAny(ref string) object {
+	if !strings.HasPrefix(ref, "#/components/") && !strings.HasPrefix(ref, "#/$defs/") {
+		return nil
+	}
 	n := r.doc
 	for part := range strings.SplitSeq(ref[2:], "/") {
 		n = obj(n[strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")])
@@ -61,12 +68,28 @@ func (r *schemaResolver) lookup(ref string) object {
 
 // Validate even newly introduced or removed branches which have no comparison peer.
 func (r *schemaResolver) validate(v any) error {
-	if ref, exists := obj(v)["$ref"]; exists {
-		if s, _ := ref.(string); r.lookup(s) == nil {
-			return fmt.Errorf("unsupported or unresolved $ref %q", s)
+	if m := obj(v); m != nil {
+		if ref, exists := m["$ref"]; exists {
+			if s, _ := ref.(string); r.lookupAny(s) == nil {
+				return fmt.Errorf("unsupported or unresolved $ref %q", s)
+			}
 		}
+		for k, child := range m {
+			if k == "properties" {
+				for prop := range maps.Values(obj(child)) {
+					if err := r.validate(prop); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if err := r.validate(child); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	for _, child := range slices.AppendSeq(elements(v), maps.Values(obj(v))) {
+	for _, child := range elements(v) {
 		if err := r.validate(child); err != nil {
 			return err
 		}

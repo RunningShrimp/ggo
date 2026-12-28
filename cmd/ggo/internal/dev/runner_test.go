@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -222,7 +223,7 @@ deps:
 		t.Fatal(hash)
 	}
 	seed := func(project, hash string) {
-		write(t, dir+"/containers", fmt.Sprintf(`[{"Id":"0123456789abcdef","Names":["ggo-test-postgres"],"State":"running","Labels":{"io.ggo.dev.project":%q,"io.ggo.dev.service":"postgres","io.ggo.dev.spec_hash":%q},"Ports":[{"host_port":%d}]}]`, project, hash, p))
+		write(t, dir+"/containers", fmt.Sprintf(`[{"Id":"0123456789abcdef","Names":[%q],"State":"running","Labels":{"io.ggo.dev.project":%q,"io.ggo.dev.dir_hash":%q,"io.ggo.dev.service":"postgres","io.ggo.dev.spec_hash":%q},"Ports":[{"host_port":%d}]}]`, r.deps["postgres"].name, project, r.dirHash, hash, p))
 	}
 	seed("test", hash)
 	other := mustRunner(t, opts...)
@@ -269,14 +270,21 @@ func TestDevSecureStateAndDependencySettings(t *testing.T) {
 	r := mustRunner(t, opts...)
 	for key, want := range map[string]string{
 		"OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:4318",
-		"DATABASE_URL":                "postgres://ggo:test%3Aword%40path@127.0.0.1:15432/ggo_dev?sslmode=disable",
 		"REDIS_ADDR":                  "127.0.0.1:16379",
-		"NATS_URL":                    "nats://127.0.0.1:14222",
 		"NACOS_ADDR":                  "127.0.0.1:18848",
 	} {
 		if r.env[key] != want {
 			t.Errorf("incorrect %s", key)
 		}
+	}
+	if r.env["DATABASE_URL"] != "" || r.env["NATS_URL"] != "" {
+		t.Fatalf("DATABASE_URL/NATS_URL leaked into global env: %v", r.env)
+	}
+	if got := r.serviceEnv(ServiceSpec{DependsOn: []string{"postgres", "nats"}}); !slices.Contains(got, "DATABASE_URL=postgres://ggo:test%3Aword%40path@127.0.0.1:15432/ggo_dev?sslmode=disable") || !slices.Contains(got, "NATS_URL=nats://127.0.0.1:14222") {
+		t.Fatalf("scoped dep env missing: %v", got)
+	}
+	if got := r.serviceEnv(ServiceSpec{}); slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "DATABASE_URL=") || strings.HasPrefix(s, "NATS_URL=") }) {
+		t.Fatalf("undeclared deps leaked into service env: %v", got)
 	}
 	d := r.deps["dashboard"]
 	if d.Image != "mcr.microsoft.com/dotnet/aspire-dashboard:9.5" || d.ports[4317] != 18889 || d.ports[4318] != 18890 || d.ports[18888] != 18888 {
@@ -292,13 +300,27 @@ func TestDevSecureStateAndDependencySettings(t *testing.T) {
 func TestDevRejectsCredentialExpansionAndReservedEnv(t *testing.T) {
 	for _, s := range []string{
 		"deps: {postgres: {port: 15432, image: 'pg:17', env: {POSTGRES_PASSWORD: '$MISSING-inline-secret'}}}",
+		"deps: {postgres: {port: 15432, image: 'pg:17', env: {POSTGRES_PASSWORD: '${PG_PW:-devonly}'}}}",
 		"deps: {postgres: {port: 15432, image: 'pg:17', env: {CONTAINER_HOST: 'ssh://remote/podman'}}}",
 		"deps: {postgres: {port: 15432, image: 'pg:17', env: {LD_PRELOAD: '/tmp/lib.so'}}}",
+		"deps: {postgres: {port: 15432, image: 'pg:17', env: {HTTP_PROXY: 'http://evil'}}}",
+		"deps: {postgres: {port: 15432, image: 'pg:17', env: {https_proxy: 'http://evil'}}}",
+		"deps: {postgres: {port: 15432, image: 'pg:17', env: {ALL_PROXY: 'http://evil'}}}",
+		"deps: {postgres: {port: 15432, image: 'pg:17', env: {REGISTRY_AUTH_FILE: '/tmp/a'}}}",
+		"deps: {postgres: {port: 15432, image: 'pg:17', env: {DOCKER_CONFIG: '/tmp/d'}}}",
+		"deps: {postgres: {port: 15432, image: 'pg:17', env: {SSL_CERT_FILE: '/tmp/c'}}}",
+		"deps: {postgres: {port: 15432, image: 'pg:17', env: {GOCACHE: '/tmp/g'}}}",
+		"deps: {postgres: {port: 15432, image: 'pg:17', env: {GOFLAGS: '-mod=mod'}}}",
 	} {
 		_, opts := setup(t, s)
 		if _, err := NewRunner(t.Context(), opts...); err == nil {
 			t.Errorf("accepted unsafe env %s", s)
 		}
+	}
+	digest := "docker.io/library/redis@sha256:" + strings.Repeat("a", 64)
+	_, opts := setup(t, "dashboard: {enabled: false, bind_host: '0.0.0.0'}\ndeps: {redis: {port: 16379, image: '"+digest+"'}}")
+	if _, err := NewRunner(t.Context(), opts...); err != nil {
+		t.Fatalf("rejected digest image or disabled dashboard bind_host: %v", err)
 	}
 }
 
@@ -332,7 +354,7 @@ func TestDevCheckPortsPodmanContiguousMapping(t *testing.T) {
 		{p, 1, "127.0.0.1", "udp", 1},
 		{p, 1, "127.0.0.2", "tcp", 1},
 	} {
-		write(t, dir+"/containers", fmt.Sprintf(`[{"Id":"0123456789abcdef","Names":["ggo-test-dashboard"],"State":"running","Labels":{"io.ggo.dev.project":"test","io.ggo.dev.service":"dashboard"},"Ports":[{"host_ip":%q,"host_port":%d,"range":%d,"protocol":%q}]}]`, tc.ip, tc.start, tc.width, tc.protocol))
+		write(t, dir+"/containers", fmt.Sprintf(`[{"Id":"0123456789abcdef","Names":[%q],"State":"running","Labels":{"io.ggo.dev.project":"test","io.ggo.dev.dir_hash":%q,"io.ggo.dev.service":"dashboard"},"Ports":[{"host_ip":%q,"host_port":%d,"range":%d,"protocol":%q}]}]`, r.deps["dashboard"].name, r.dirHash, tc.ip, tc.start, tc.width, tc.protocol))
 		got, err := r.CheckPorts(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -346,5 +368,28 @@ func TestDevCheckPortsPodmanContiguousMapping(t *testing.T) {
 		if count != tc.want {
 			t.Errorf("mapping %+v: got %v", tc, got)
 		}
+	}
+}
+
+func TestDevStatusReadOnlyAndLinesFlush(t *testing.T) {
+	dir, opts := setup(t, "dashboard: {enabled: false}")
+	t.Setenv("TMPDIR", dir)
+	t.Setenv("TMP", dir)
+	var log bytes.Buffer
+	r := mustRunner(t, append(opts, WithOutput(&log, &log))...)
+	st, err := r.Status(t.Context())
+	if err != nil || len(st.Services) != 0 {
+		t.Fatalf("status=%+v err=%v", st, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, r.key+".state")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Status created state file: %v", err)
+	}
+	w := &lines{r: r, name: "svc", out: &log}
+	if _, err := w.Write([]byte("partial-without-newline")); err != nil {
+		t.Fatal(err)
+	}
+	w.Flush()
+	if !strings.Contains(log.String(), "[svc] partial-without-newline\n") {
+		t.Fatalf("partial line not flushed: %q", log.String())
 	}
 }

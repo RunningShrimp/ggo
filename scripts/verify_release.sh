@@ -124,8 +124,10 @@ if [ "$HAS_TAG" -eq 1 ]; then
     missing_ "third-party notice file (NOTICE.md or THIRD_PARTY.md) absent at tag"
   else
     GOWORK_FILE=$(git_file go.work)
+    modtmp=$(mktemp -d)
     if [ -n "$GOWORK_FILE" ]; then
-      MOD_DIRS=$(printf "%s\n" "$GOWORK_FILE" | sed -n '/^use (/,/^)/p' | grep -vE '^use \(|^\)|^[[:space:]]*$' | sed 's/^[[:space:]]*//;s|^\./||')
+      printf "%s\n" "$GOWORK_FILE" > "$modtmp/go.work"
+      MOD_DIRS=$(go work edit -json "$modtmp/go.work" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(" ".join((u.get("DiskPath") or ".").lstrip("./") or "." for u in d.get("Use") or []))')
     else
       MOD_DIRS="."
     fi
@@ -133,15 +135,18 @@ if [ "$HAS_TAG" -eq 1 ]; then
     for md in $MOD_DIRS; do
       if [ "$md" = "." ]; then gm_path="go.mod"; else gm_path="$md/go.mod"; fi
       gm=$(git_file "$gm_path")
-      found=$(printf "%s\n" "$gm" | sed -n "/^require (/,/^)/p" | grep -v "indirect" | grep -oE "[a-zA-Z0-9._/-]+ +v[0-9][^ ]*" | awk '{print $1}' | grep -vE "^$MODULE(/|$)" || true)
+      [ -z "$gm" ] && continue
+      printf "%s\n" "$gm" > "$modtmp/go.mod"
+      found=$(go mod edit -json "$modtmp/go.mod" | python3 -c 'import json,sys; mod=sys.argv[1]; d=json.load(sys.stdin); print(" ".join(r["Path"] for r in d.get("Require") or [] if not r.get("Indirect") and r["Path"]!=mod and not r["Path"].startswith(mod+"/")))' "$MODULE")
       if [ -n "$found" ]; then DEPS="$DEPS $found"; fi
     done
+    rm -rf "$modtmp"
     DEPS=$(printf "%s\n" $DEPS | sort -u | tr '\n' ' ')
     if [ -z "${DEPS// /}" ]; then
       ok "no direct third-party dependencies to declare"
     else
       for d in $DEPS; do
-        if printf "%s" "$NOTICE" | grep -q "$d"; then
+        if printf "%s" "$NOTICE" | grep -Fq -- "$d"; then
           ok "third-party notice covers $d"
         else
           missing_ "third-party notice does not cover direct dependency $d"
@@ -162,6 +167,21 @@ if [ "$HAS_TAG" -eq 1 ]; then
     ok "CLI version $CLI_VER matches tag"
   else
     mismatch_ "CLI version $CLI_VER does not match tag $TAG"
+  fi
+  MCP_VER=$(git_file cmd/ggo/mcp/tools.go | grep -oE 'Version: *"[0-9]+\.[0-9]+\.[0-9]+[^"]*"' | head -1 | awk -F'"' '{print $2}')
+  if [ "$MCP_VER" = "${TAG#v}" ]; then
+    ok "MCP server version $MCP_VER matches tag"
+  else
+    mismatch_ "MCP server version ${MCP_VER:-missing} in cmd/ggo/mcp/tools.go does not match tag $TAG"
+  fi
+  ADAPTER_SRC=$(git_file cmd/ggo/adapter.go)
+  ADAPTER_VER=$(printf "%s\n" "$ADAPTER_SRC" | grep -oE 'return "v[0-9]+\.[0-9]+\.[0-9]+[^"]*"' | head -1 | awk -F'"' '{print $2}')
+  if [ -n "$ADAPTER_VER" ] && [ "$ADAPTER_VER" != "v${TAG#v}" ]; then
+    mismatch_ "adapter fallback version $ADAPTER_VER in cmd/ggo/adapter.go does not match tag $TAG"
+  elif [ -z "$ADAPTER_VER" ] && ! printf "%s\n" "$ADAPTER_SRC" | grep -Fq 'return "v" + version, nil' && ! printf "%s\n" "$ADAPTER_SRC" | grep -Fq 'return "v"+version, nil'; then
+    mismatch_ "cmd/ggo/adapter.go fallback version could not be verified against tag $TAG"
+  else
+    ok "cmd/ggo/adapter.go version fallback aligned with tag"
   fi
 else
   missing_ "CLI version match unverifiable without tag $TAG"
