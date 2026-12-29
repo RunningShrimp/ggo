@@ -22,14 +22,18 @@ type memoryEtcd struct {
 	clientv3.KV
 	clientv3.Lease
 	clientv3.Watcher
-	mu         sync.Mutex
-	rev        int64
-	key, value string
-	id         clientv3.LeaseID
-	renew      chan *clientv3.LeaseKeepAliveResponse
-	watch      chan clientv3.WatchResponse
-	watchRev   int64
-	offline    bool
+	mu             sync.Mutex
+	rev            int64
+	key, value     string
+	extraKvs       []*mvccpb.KeyValue
+	id             clientv3.LeaseID
+	renew          chan *clientv3.LeaseKeepAliveResponse
+	watch          chan clientv3.WatchResponse
+	watchRev       int64
+	watchCalls     int
+	offline        bool
+	lastRevokeErr  error
+	lastRevokeDead bool
 }
 
 func (m *memoryEtcd) Close() error { return nil }
@@ -37,8 +41,15 @@ func (m *memoryEtcd) Get(_ context.Context, key string, opts ...clientv3.OpOptio
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := &clientv3.GetResponse{Header: &pb.ResponseHeader{Revision: m.rev}}
-	if m.value != "" && strings.HasPrefix(m.key, key) && clientv3.OpGet(key, opts...).IsOptsWithPrefix() {
-		out.Kvs = []*mvccpb.KeyValue{{Key: []byte(m.key), Value: []byte(m.value)}}
+	if clientv3.OpGet(key, opts...).IsOptsWithPrefix() {
+		if m.value != "" && strings.HasPrefix(m.key, key) {
+			out.Kvs = append(out.Kvs, &mvccpb.KeyValue{Key: []byte(m.key), Value: []byte(m.value)})
+		}
+		for _, kv := range m.extraKvs {
+			if strings.HasPrefix(string(kv.Key), key) {
+				out.Kvs = append(out.Kvs, kv)
+			}
+		}
 	}
 	return out, nil
 }
@@ -70,9 +81,11 @@ func (m *memoryEtcd) KeepAlive(_ context.Context, _ clientv3.LeaseID) (<-chan *c
 	m.renew = make(chan *clientv3.LeaseKeepAliveResponse)
 	return m.renew, nil
 }
-func (m *memoryEtcd) Revoke(_ context.Context, id clientv3.LeaseID) (*clientv3.LeaseRevokeResponse, error) {
+func (m *memoryEtcd) Revoke(ctx context.Context, id clientv3.LeaseID) (*clientv3.LeaseRevokeResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.lastRevokeErr = ctx.Err()
+	_, m.lastRevokeDead = ctx.Deadline()
 	if id == m.id {
 		m.value = ""
 		m.rev++
@@ -85,6 +98,7 @@ func (m *memoryEtcd) Revoke(_ context.Context, id clientv3.LeaseID) (*clientv3.L
 func (m *memoryEtcd) Watch(_ context.Context, key string, opts ...clientv3.OpOption) clientv3.WatchChan {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.watchCalls++
 	m.watch = make(chan clientv3.WatchResponse, 4)
 	m.watchRev = clientv3.OpGet(key, opts...).Rev()
 	if m.watchRev <= m.rev {
@@ -241,5 +255,120 @@ func TestEtcdRegisterKeepAliveOutlivesCallerContext(t *testing.T) {
 	m.mu.Unlock()
 	if val == "" {
 		t.Fatal("lease revoked after Register ctx canceled")
+	}
+}
+
+func TestNewRequiresClientOrEndpoints(t *testing.T) {
+	if _, err := New(); err == nil {
+		t.Fatal("expected New() without client or endpoints to fail")
+	}
+}
+
+func TestEtcdReadSkipsMalformedAndInconsistentEntries(t *testing.T) {
+	r, m := testRegistry(t)
+	inst := spi.ServiceInstance{Name: "orders", ID: "good", Endpoints: []string{"http://a:80"}}
+	if err := r.Register(t.Context(), inst); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	m.extraKvs = []*mvccpb.KeyValue{
+		{Key: []byte("/ggo/services/east/orders/bad-json"), Value: []byte("{not-json")},
+		{Key: []byte("/ggo/services/east/orders/wrong-id"), Value: []byte(`{"name":"orders","id":"other","endpoints":["http://b:80"]}`)},
+	}
+	m.mu.Unlock()
+	rows, err := r.Instances(t.Context(), "orders")
+	if err != nil {
+		t.Fatalf("expected malformed entries skipped, got error: %v", err)
+	}
+	if len(rows) != 1 || rows[0].ID != "good" {
+		t.Fatalf("expected only valid instance, got %+v", rows)
+	}
+}
+
+func TestEtcdWatchReusesPersistentStreamAndDetachesOnCancel(t *testing.T) {
+	r, m := testRegistry(t)
+	wCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w, err := r.Watch(wCtx, "orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := w.Next(); err != nil || len(rows) != 0 {
+		t.Fatalf("initial: %+v %v", rows, err)
+	}
+	inst := spi.ServiceInstance{Name: "orders", ID: "one", Endpoints: []string{"http://a:80"}}
+	if err := r.Register(t.Context(), inst); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := w.Next(); err != nil || len(rows) != 1 {
+		t.Fatalf("after register: %+v %v", rows, err)
+	}
+	if err := r.Deregister(t.Context(), inst); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := w.Next(); err != nil || len(rows) != 0 {
+		t.Fatalf("after deregister: %+v %v", rows, err)
+	}
+	m.mu.Lock()
+	calls := m.watchCalls
+	m.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("expected single persistent watch stream, got %d Watch calls", calls)
+	}
+
+	// Cancel caller ctx without calling Stop(): lifeStop must detach automatically.
+	cancel()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		wt := w.(*watcher)
+		wt.stopMu.Lock()
+		stopped := wt.lifeStop != nil && !wt.lifeStop()
+		wt.stopMu.Unlock()
+		if stopped {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("r.life AfterFunc callback was not detached when caller ctx canceled")
+}
+
+func TestEtcdRevokeUsesDetachedBoundedContext(t *testing.T) {
+	r, m := testRegistry(t)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := r.revoke(canceled, 99); err != nil {
+		t.Fatalf("revoke failed: %v", err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.lastRevokeErr != nil || !m.lastRevokeDead {
+		t.Fatalf("expected detached bounded revoke ctx, got err=%v hasDeadline=%v", m.lastRevokeErr, m.lastRevokeDead)
+	}
+}
+
+func TestEtcdNilContextRejected(t *testing.T) {
+	r, _ := testRegistry(t)
+	var nilCtx context.Context
+	inst := spi.ServiceInstance{Name: "orders", ID: "one", Endpoints: []string{"http://a:80"}}
+	if err := r.Health(nilCtx); err == nil {
+		t.Fatal("Health accepted nil context")
+	}
+	if err := r.Register(nilCtx, inst); err == nil {
+		t.Fatal("Register accepted nil context")
+	}
+	if err := r.Deregister(nilCtx, inst); err == nil {
+		t.Fatal("Deregister accepted nil context")
+	}
+	if _, err := r.Instances(nilCtx, "orders"); err == nil {
+		t.Fatal("Instances accepted nil context")
+	}
+	if _, err := r.Watch(nilCtx, "orders"); err == nil {
+		t.Fatal("Watch accepted nil context")
+	}
+	if err := r.OnStart(nilCtx); err == nil {
+		t.Fatal("OnStart accepted nil context")
+	}
+	if err := r.OnStop(nilCtx); err == nil {
+		t.Fatal("OnStop accepted nil context")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,12 +20,14 @@ type fakeNamingClient struct {
 	registered   []vo.RegisterInstanceParam
 	deregistered []vo.DeregisterInstanceParam
 	instances    []model.Instance
+	selectErr    error
 	regOK        bool
 	regErr       error
 	deregOK      bool
 	deregErr     error
 	subCB        func(services []model.Instance, err error)
 	unsubCount   int
+	unsubErr     error
 	closed       bool
 	calls        []string
 }
@@ -49,6 +52,9 @@ func (f *fakeNamingClient) SelectInstances(param vo.SelectInstancesParam) ([]mod
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "select")
+	if f.selectErr != nil {
+		return nil, f.selectErr
+	}
 	cp := make([]model.Instance, len(f.instances))
 	copy(cp, f.instances)
 	return cp, nil
@@ -68,7 +74,7 @@ func (f *fakeNamingClient) Unsubscribe(param *vo.SubscribeParam) error {
 	f.calls = append(f.calls, "unsubscribe")
 	f.unsubCount++
 	f.subCB = nil
-	return nil
+	return f.unsubErr
 }
 
 func (f *fakeNamingClient) CloseClient() {
@@ -94,6 +100,7 @@ func TestInterfaceCompliance(t *testing.T) {
 	var _ host.Component = (*Registry)(nil)
 	var _ host.Starter = (*Registry)(nil)
 	var _ host.Stopper = (*Registry)(nil)
+	var _ host.HealthChecker = (*Registry)(nil)
 }
 
 func TestNewRejectsNilOption(t *testing.T) {
@@ -230,8 +237,8 @@ func TestRegisterFailClosedAndHostLifecycle(t *testing.T) {
 		t.Fatalf("host.Run: %v", err)
 	}
 	calls := fc2.calls
-	if len(calls) < 3 || calls[0] != "register" || calls[1] != "deregister" || calls[2] != "close" {
-		t.Fatalf("expected [register deregister close], got %v", calls)
+	if len(calls) != 2 || calls[0] != "register" || calls[1] != "deregister" {
+		t.Fatalf("expected [register deregister] for borrowed client, got %v", calls)
 	}
 }
 
@@ -443,11 +450,11 @@ func TestWatchCancellationPanicStillClosesClient(t *testing.T) {
 	if err := w.Stop(); err == nil || !strings.Contains(err.Error(), "panic") {
 		t.Fatalf("unsubscribe panic was not reported: %v", err)
 	}
-	if err := s.OnStop(t.Context()); err == nil || !strings.Contains(err.Error(), "panic") {
-		t.Fatalf("shutdown panic was not reported: %v", err)
+	if err := s.OnStop(t.Context()); err != nil {
+		t.Fatalf("already-stopped watcher error must not duplicate in OnStop: %v", err)
 	}
-	if !fc.closed {
-		t.Fatal("client leaked")
+	if fc.closed {
+		t.Fatal("OnStop closed a caller-borrowed client")
 	}
 }
 
@@ -541,7 +548,7 @@ func (c *blockingRPCClient) SelectInstances(vo.SelectInstancesParam) ([]model.In
 
 func TestRegistryOnStopWaitsForActiveRPCBeforeClose(t *testing.T) {
 	fc := &blockingRPCClient{entered: make(chan struct{}), release: make(chan struct{})}
-	reg, err := New(WithClient(fc))
+	reg, err := New(withClientFactory(func() (namingClient, error) { return fc, nil }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -572,6 +579,130 @@ func TestRegistryOnStopWaitsForActiveRPCBeforeClose(t *testing.T) {
 	fc.mu.Lock()
 	defer fc.mu.Unlock()
 	if !fc.closed {
-		t.Fatal("client not closed after RPC finished")
+		t.Fatal("owned client not closed after RPC finished")
+	}
+}
+
+func TestEnsureClientSingleflight(t *testing.T) {
+	var created atomic.Int32
+	gate := make(chan struct{})
+	fc := &fakeNamingClient{}
+	reg, err := New(withClientFactory(func() (namingClient, error) {
+		created.Add(1)
+		<-gate
+		return fc, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 8
+	clients := make([]namingClient, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			clients[idx], errs[idx] = reg.ensureClient(t.Context())
+		}(i)
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+	if got := created.Load(); got != 1 {
+		t.Fatalf("expected singleflight factory call count 1, got %d", got)
+	}
+	for i := range n {
+		if errs[i] != nil || clients[i] != fc {
+			t.Fatalf("caller %d got (%v, %v)", i, clients[i], errs[i])
+		}
+	}
+	if err := reg.OnStop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !fc.closed {
+		t.Fatal("owned client not closed on OnStop")
+	}
+}
+
+func TestWatchEmitsEmptyInitialOnEmptyServiceError(t *testing.T) {
+	fc := &fakeNamingClient{selectErr: errors.New("instance list is empty!")}
+	reg, err := New(WithClient(fc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := reg.Watch(t.Context(), "empty-svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Stop() }()
+	done := make(chan []spi.ServiceInstance, 1)
+	go func() {
+		snaps, err := w.Next()
+		if err != nil {
+			t.Errorf("Next: %v", err)
+			return
+		}
+		done <- snaps
+	}()
+	select {
+	case snaps := <-done:
+		if len(snaps) != 0 {
+			t.Fatalf("expected empty snapshot, got %+v", snaps)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Watch.Next hung on Nacos empty-service error")
+	}
+}
+
+func TestWatcherNextChecksDoneBeforeBufferedSnapshot(t *testing.T) {
+	for range 20 {
+		w := &nacosWatcher{
+			ch:   make(chan []spi.ServiceInstance, 1),
+			done: make(chan struct{}),
+		}
+		w.ch <- []spi.ServiceInstance{{ID: "stale"}}
+		_ = w.Stop()
+		if snaps, err := w.Next(); err == nil || snaps != nil {
+			t.Fatalf("expected stopped error after Stop, got (%+v, %v)", snaps, err)
+		}
+	}
+}
+
+func TestWatcherStopErrorNotDuplicatedInOnStopAndHealth(t *testing.T) {
+	unsubErr := errors.New("unsubscribe failed")
+	fc := &fakeNamingClient{unsubErr: unsubErr}
+	reg, err := New(WithClient(fc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nilCtx context.Context
+	if err := reg.Health(nilCtx); err == nil {
+		t.Fatal("Health accepted nil context")
+	}
+	if err := reg.OnStart(nilCtx); err == nil {
+		t.Fatal("OnStart accepted nil context")
+	}
+	if err := reg.OnStop(nilCtx); err == nil {
+		t.Fatal("OnStop accepted nil context")
+	}
+	if err := reg.Health(t.Context()); err != nil {
+		t.Fatalf("Health failed before stop: %v", err)
+	}
+	w, err := reg.Watch(t.Context(), "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Stop(); !errors.Is(err, unsubErr) {
+		t.Fatalf("expected unsubscribe error from Stop, got %v", err)
+	}
+	if err := reg.OnStop(t.Context()); err != nil {
+		t.Fatalf("OnStop duplicated prior watcher stop error: %v", err)
+	}
+	if fc.closed {
+		t.Fatal("OnStop closed caller-borrowed client")
+	}
+	if err := reg.Health(t.Context()); err == nil {
+		t.Fatal("expected Health error after OnStop")
 	}
 }

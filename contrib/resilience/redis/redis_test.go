@@ -1,8 +1,10 @@
 package redislimit
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"strings"
 	"testing"
@@ -16,7 +18,6 @@ import (
 type fakeRedis struct {
 	evalFn func(ctx context.Context, script string, keys []string, args ...any) (any, error)
 	pingFn func(ctx context.Context) error
-	setNX  func(ctx context.Context, key string, val any, ttl time.Duration) (bool, error)
 	closed bool
 }
 
@@ -29,9 +30,6 @@ func (f *fakeRedis) Ping(ctx context.Context) error {
 func (f *fakeRedis) Close() error { f.closed = true; return nil }
 func (f *fakeRedis) Eval(ctx context.Context, script string, keys []string, args ...any) (any, error) {
 	return f.evalFn(ctx, script, keys, args...)
-}
-func (f *fakeRedis) SetNX(ctx context.Context, key string, val any, ttl time.Duration) (bool, error) {
-	return f.setNX(ctx, key, val, ttl)
 }
 
 func TestInterfaceCompliance(t *testing.T) {
@@ -72,14 +70,22 @@ func TestAllowFailClosedDefaultAndFailOpenExplicit(t *testing.T) {
 		t.Fatalf("expected fail-closed (false, down), got (%v, %v)", allowed, err)
 	}
 
-	// Explicit fail-open allows request while still surfacing err.
+	// Explicit fail-open logs the error once and returns (true, 0, nil).
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(prev)
+
 	openLim, err := New(WithRate(10), WithBurst(5), WithFailOpen(true), withClient(fr))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	allowed, _, err = openLim.Allow(context.Background(), "tenant:1")
-	if !allowed || !errors.Is(err, down) {
-		t.Fatalf("expected fail-open (true, down), got (%v, %v)", allowed, err)
+	allowed, retry, err := openLim.Allow(context.Background(), "tenant:1")
+	if !allowed || retry != 0 || err != nil {
+		t.Fatalf("expected fail-open (true, 0, nil), got (%v, %v, %v)", allowed, retry, err)
+	}
+	if !strings.Contains(buf.String(), down.Error()) {
+		t.Fatalf("expected fail-open error logged once, got %q", buf.String())
 	}
 }
 
@@ -108,47 +114,6 @@ func TestAllowParsesGCRAResponse(t *testing.T) {
 	ok, retry, err = lim.Allow(context.Background(), "user-1")
 	if err != nil || ok || retry != 250*time.Millisecond {
 		t.Fatalf("call 2: got (%v, %v, %v)", ok, retry, err)
-	}
-}
-
-func TestTryLockAndOwnerCheckedUnlock(t *testing.T) {
-	store := map[string]string{}
-	fr := &fakeRedis{
-		setNX: func(_ context.Context, key string, val any, _ time.Duration) (bool, error) {
-			if _, exists := store[key]; exists {
-				return false, nil
-			}
-			store[key] = val.(string)
-			return true, nil
-		},
-		evalFn: func(_ context.Context, _ string, keys []string, args ...any) (any, error) {
-			if store[keys[0]] == args[0].(string) {
-				delete(store, keys[0])
-				return int64(1), nil
-			}
-			return int64(0), nil
-		},
-	}
-
-	lim, err := New(WithPrefix("lock:"), withClient(fr))
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	lock1, ok, err := lim.TryLock(context.Background(), "order:1", time.Second)
-	if err != nil || !ok {
-		t.Fatalf("TryLock 1 failed: %v %v", ok, err)
-	}
-	if _, ok2, err := lim.TryLock(context.Background(), "order:1", time.Second); err != nil || ok2 {
-		t.Fatalf("expected second TryLock contended, got %v %v", ok2, err)
-	}
-
-	// Simulate expiry + re-acquisition by caller 2: caller 1 Unlock must NOT delete caller 2's lock.
-	store["lock:order:1"] = "caller-2-token"
-	if err := lock1.Unlock(context.Background()); err != nil {
-		t.Fatalf("Unlock: %v", err)
-	}
-	if store["lock:order:1"] != "caller-2-token" {
-		t.Fatal("stale lock owner deleted another caller's lock")
 	}
 }
 
@@ -207,5 +172,48 @@ func TestNewRejectsEmissionAndBurstOverflow(t *testing.T) {
 	}
 	if _, err := New(WithRate(1), WithBurst(math.MaxInt), withClient(&fakeRedis{})); err == nil {
 		t.Fatal("expected error for huge burst overflowing int64")
+	}
+}
+
+func TestLimiterDoesNotCloseBorrowedClientOnStop(t *testing.T) {
+	fr := &fakeRedis{}
+	l, err := New(withClient(fr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.OnStop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if fr.closed {
+		t.Fatal("OnStop closed a caller-borrowed client")
+	}
+	c := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379"})
+	defer func() { _ = c.Close() }()
+	l2, err := New(WithClient(c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l2.OnStop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("borrowed native client was already closed by OnStop: %v", err)
+	}
+}
+
+func TestLimiterNilContextRejected(t *testing.T) {
+	l, err := New(withClient(&fakeRedis{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nilCtx context.Context
+	if err := l.OnStart(nilCtx); err == nil {
+		t.Fatal("expected OnStart to reject nil context")
+	}
+	if err := l.Health(nilCtx); err == nil {
+		t.Fatal("expected Health to reject nil context")
+	}
+	if _, _, err := l.Allow(nilCtx, "k"); err == nil {
+		t.Fatal("expected Allow to reject nil context")
 	}
 }

@@ -4,15 +4,17 @@
 package grpctransport
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/peer"
 	"log/slog"
 	"maps"
 	"net"
+	"net/http"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 
@@ -21,9 +23,11 @@ import (
 	"github.com/RunningShrimp/ggo/core/spi"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
-	"slices"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 const (
@@ -72,16 +76,17 @@ func AuthenticatorAdapter(a contract.Authenticator) Verifier {
 type Option func(*config) error
 
 type config struct {
-	name         string
-	addr         string
-	listener     net.Listener
-	logger       *slog.Logger
-	verifier     Verifier
-	policies     map[string]MethodPolicy
-	errorMapper  contract.ErrorMapper
-	serverOpts   []grpc.ServerOption
-	interceptors []grpc.UnaryServerInterceptor
-	register     func(*grpc.Server)
+	name               string
+	addr               string
+	listener           net.Listener
+	logger             *slog.Logger
+	verifier           Verifier
+	policies           map[string]MethodPolicy
+	errorMapper        contract.ErrorMapper
+	serverOpts         []grpc.ServerOption
+	interceptors       []grpc.UnaryServerInterceptor
+	streamInterceptors []grpc.StreamServerInterceptor
+	register           func(*grpc.Server)
 }
 
 func WithName(name string) Option {
@@ -168,11 +173,46 @@ func WithErrorMapper(mapper contract.ErrorMapper) Option {
 
 func WithServerOptions(opts ...grpc.ServerOption) Option {
 	return func(c *config) error {
+		for _, opt := range opts {
+			if opt == nil {
+				return errors.New("grpctransport: nil server option")
+			}
+		}
 		c.serverOpts = append(c.serverOpts, opts...)
 		return nil
 	}
 }
 
+func isSensitiveHeader(k string) bool {
+	switch k {
+	case "authorization", "cookie", "proxy-authorization", "x-api-key", "baggage":
+		return true
+	default:
+		return false
+	}
+}
+
+func callMetaFromContext(ctx context.Context, fullMethod string) *spi.CallMeta {
+	md, _ := metadata.FromIncomingContext(ctx)
+	fields := make(map[string]string, len(md))
+	for k, v := range md {
+		lk := strings.ToLower(k)
+		if len(v) > 0 && !strings.HasPrefix(lk, ":") && !isSensitiveHeader(lk) {
+			fields[lk] = v[0]
+		}
+	}
+	m := &spi.CallMeta{
+		Transport:      "grpc",
+		Operation:      fullMethod,
+		Metadata:       fields,
+		TraceParent:    fields["traceparent"],
+		IdempotencyKey: fields["idempotency-key"],
+	}
+	m.Principal, m.HasPrincipal = contract.PrincipalFromContext(ctx)
+	return m
+}
+
+// UnaryInvokerMiddleware adapts SPI middleware to a gRPC unary server interceptor.
 func UnaryInvokerMiddleware(mws ...spi.Middleware) grpc.UnaryServerInterceptor {
 	mws = slices.Clone(mws)
 	for _, mw := range mws {
@@ -181,21 +221,39 @@ func UnaryInvokerMiddleware(mws ...spi.Middleware) grpc.UnaryServerInterceptor {
 		}
 	}
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		md, _ := metadata.FromIncomingContext(ctx)
-		fields := make(map[string]string, len(md))
-		for k, v := range md {
-			lk := strings.ToLower(k)
-			if len(v) > 0 && !strings.HasPrefix(lk, ":") {
-				fields[lk] = v[0]
-			}
-		}
-		m := &spi.CallMeta{Transport: "grpc", Operation: info.FullMethod, Metadata: fields, TraceParent: fields["traceparent"], IdempotencyKey: fields["idempotency-key"]}
-		m.Principal, m.HasPrincipal = contract.PrincipalFromContext(ctx)
+		m := callMetaFromContext(ctx, info.FullMethod)
 		call := spi.Chain(func(ctx context.Context, _ *spi.CallMeta, v any) (any, error) { return handler(ctx, v) }, mws...)
 		return call(ctx, m, req)
 	}
 }
 
+// StreamInvokerMiddleware adapts SPI middleware to a gRPC stream server interceptor.
+func StreamInvokerMiddleware(mws ...spi.Middleware) grpc.StreamServerInterceptor {
+	mws = slices.Clone(mws)
+	for _, mw := range mws {
+		if mw == nil {
+			return nil
+		}
+	}
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		ctx := ss.Context()
+		m := callMetaFromContext(ctx, info.FullMethod)
+		call := spi.Chain(func(ctx context.Context, _ *spi.CallMeta, v any) (any, error) {
+			stream := ss
+			if ws, ok := v.(grpc.ServerStream); ok && !contract.IsNil(ws) {
+				stream = ws
+			}
+			if stream.Context() != ctx {
+				stream = wrappedServerStream{ServerStream: stream, ctx: ctx}
+			}
+			return nil, handler(srv, stream)
+		}, mws...)
+		_, err := call(ctx, m, ss)
+		return err
+	}
+}
+
+// WithUnaryInterceptors appends unary server interceptors after recovery, auth, and error mapping.
 func WithUnaryInterceptors(its ...grpc.UnaryServerInterceptor) Option {
 	return func(c *config) error {
 		for _, it := range its {
@@ -206,6 +264,41 @@ func WithUnaryInterceptors(its ...grpc.UnaryServerInterceptor) Option {
 		}
 		return nil
 	}
+}
+
+// WithStreamInterceptors appends stream server interceptors after recovery, auth, and error mapping.
+func WithStreamInterceptors(its ...grpc.StreamServerInterceptor) Option {
+	return func(c *config) error {
+		for _, it := range its {
+			if it == nil {
+				return errors.New("grpctransport: nil stream interceptor")
+			}
+			c.streamInterceptors = append(c.streamInterceptors, it)
+		}
+		return nil
+	}
+}
+
+func validateNoSingularInterceptor(opts []grpc.ServerOption) (err error) {
+	if len(opts) == 0 {
+		return nil
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = errors.New("grpctransport: use WithUnaryInterceptors/WithStreamInterceptors instead of grpc.UnaryInterceptor/grpc.StreamInterceptor")
+		}
+	}()
+	probe := append([]grpc.ServerOption{
+		grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			return handler(ctx, req)
+		}),
+		grpc.StreamInterceptor(func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+			return handler(srv, ss)
+		}),
+	}, opts...)
+	s := grpc.NewServer(probe...)
+	s.Stop()
+	return nil
 }
 
 func WithRegister(fn func(*grpc.Server)) Option {
@@ -224,6 +317,7 @@ type Transport struct {
 	server   *grpc.Server
 	mu       sync.Mutex
 	listener net.Listener
+	served   bool
 }
 
 // New constructs a validated gRPC Transport.
@@ -248,6 +342,9 @@ func New(opts ...Option) (*Transport, error) {
 			return nil, fmt.Errorf("grpctransport: protected method %s requires verifier", method)
 		}
 	}
+	if err := validateNoSingularInterceptor(cfg.serverOpts); err != nil {
+		return nil, err
+	}
 
 	policies := maps.Clone(cfg.policies)
 	chain := make([]grpc.UnaryServerInterceptor, 0, len(cfg.interceptors)+3)
@@ -258,11 +355,13 @@ func New(opts ...Option) (*Transport, error) {
 	)
 	chain = append(chain, cfg.interceptors...)
 
-	streamChain := []grpc.StreamServerInterceptor{
+	streamChain := make([]grpc.StreamServerInterceptor, 0, len(cfg.streamInterceptors)+3)
+	streamChain = append(streamChain,
 		streamRecoveryInterceptor(cfg.logger),
 		streamAuthInterceptor(policies, cfg.verifier, cfg.errorMapper),
 		streamErrorMappingInterceptor(cfg.errorMapper),
-	}
+	)
+	streamChain = append(streamChain, cfg.streamInterceptors...)
 
 	sOpts := append([]grpc.ServerOption{
 		grpc.ChainUnaryInterceptor(chain...),
@@ -296,10 +395,12 @@ func (t *Transport) Bind(ctx context.Context) (host.EndpointAddr, error) {
 func (t *Transport) Serve(_ context.Context) error {
 	t.mu.Lock()
 	l := t.listener
-	t.mu.Unlock()
 	if l == nil {
+		t.mu.Unlock()
 		return errors.New("grpctransport: Serve called before Bind")
 	}
+	t.served = true
+	t.mu.Unlock()
 	if err := t.server.Serve(l); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		return fmt.Errorf("grpctransport: serve: %w", err)
 	}
@@ -307,6 +408,18 @@ func (t *Transport) Serve(_ context.Context) error {
 }
 
 func (t *Transport) Drain(ctx context.Context) error {
+	t.mu.Lock()
+	l, served := t.listener, t.served
+	if !served {
+		t.listener = nil
+	}
+	t.mu.Unlock()
+	if !served && l != nil {
+		if err := l.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			return fmt.Errorf("grpctransport: close listener: %w", err)
+		}
+		return nil
+	}
 	done := make(chan struct{})
 	go func() {
 		t.server.GracefulStop()
@@ -322,23 +435,34 @@ func (t *Transport) Drain(ctx context.Context) error {
 	}
 }
 
-// ToGRPCStatus converts any error into a sanitized gRPC *status.Status.
+// ToGRPCStatus converts any error into a sanitized gRPC *status.Status with
+// structured code, hint, and field violations encoded in status details for public errors.
 func ToGRPCStatus(err error, mapper contract.ErrorMapper) *status.Status {
 	if err == nil {
 		return status.New(codes.OK, "")
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	ce, httpStatus := contract.ResolveError(err, mapper)
+	if httpStatus == http.StatusGatewayTimeout && ce.Code() == "GATEWAY_TIMEOUT" {
 		return status.New(codes.DeadlineExceeded, "deadline exceeded")
 	}
-	if errors.Is(err, context.Canceled) {
+	if httpStatus == 499 && ce.Code() == "REQUEST_CANCELED" {
 		return status.New(codes.Canceled, "request canceled")
 	}
-	ce, _ := contract.ResolveError(err, mapper)
-	msg := ce.Message()
 	if !ce.Kind().Public() {
-		msg = internalErrorMessage
+		return status.New(kindToCode(ce.Kind()), internalErrorMessage)
 	}
-	return status.New(kindToCode(ce.Kind()), msg)
+	st := status.New(kindToCode(ce.Kind()), ce.Message())
+	fields := make([]any, 0, len(ce.Fields()))
+	for _, v := range ce.Fields() {
+		fields = append(fields, map[string]any{"field": v.Field, "rule": v.Rule, "message": v.Message})
+	}
+	detail, detailErr := structpb.NewStruct(map[string]any{"code": ce.Code(), "hint": ce.Hint(), "fields": fields})
+	if detailErr == nil {
+		if withDetails, attachErr := st.WithDetails(detail); attachErr == nil {
+			st = withDetails
+		}
+	}
+	return st
 }
 
 // FromGRPCError converts a gRPC status error back into a *contract.Error.
@@ -350,10 +474,34 @@ func FromGRPCError(err error) *contract.Error {
 	if !ok {
 		return contract.NewError(contract.KindInternal, "INTERNAL_ERROR", internalErrorMessage).WithCause(err)
 	}
+	if st.Code() == codes.Canceled {
+		return contract.NewError(contract.KindUnknown, "REQUEST_CANCELED", cmp.Or(st.Message(), "request canceled")).WithCause(err)
+	}
+	if st.Code() == codes.DeadlineExceeded {
+		return contract.NewError(contract.KindUnavailable, "GATEWAY_TIMEOUT", cmp.Or(st.Message(), "deadline exceeded")).WithCause(err)
+	}
 	kind := codeToKind(st.Code())
 	msg := st.Message()
 	if !kind.Public() {
-		msg = internalErrorMessage
+		return contract.NewError(kind, kind.DefaultCode(), internalErrorMessage).WithCause(err)
+	}
+	for _, d := range st.Details() {
+		pb, ok := d.(*structpb.Struct)
+		if !ok {
+			continue
+		}
+		var info struct {
+			Code   string
+			Hint   string
+			Fields []contract.FieldViolation
+		}
+		raw, marshalErr := pb.MarshalJSON()
+		if marshalErr == nil && json.Unmarshal(raw, &info) == nil && info.Code != "" {
+			return contract.NewError(kind, info.Code, msg).
+				WithHint(info.Hint).
+				WithViolations(info.Fields...).
+				WithCause(err)
+		}
 	}
 	return contract.NewError(kind, kind.DefaultCode(), msg).WithCause(err)
 }
@@ -399,6 +547,8 @@ func codeToKind(c codes.Code) contract.ErrorKind {
 		return contract.KindInternal
 	case codes.Unavailable, codes.DeadlineExceeded:
 		return contract.KindUnavailable
+	case codes.Canceled:
+		return contract.KindUnknown
 	default:
 		return contract.KindUnknown
 	}
@@ -428,6 +578,14 @@ func mapGRPCError(err error, mapper contract.ErrorMapper) error {
 	return ToGRPCStatus(err, mapper).Err()
 }
 
+func authError(err error, mapper contract.ErrorMapper) error {
+	if _, ok := errors.AsType[*contract.Error](err); !ok &&
+		!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		return status.Error(codes.Unauthenticated, "authentication required")
+	}
+	return ToGRPCStatus(err, mapper).Err()
+}
+
 func authInterceptor(policies map[string]MethodPolicy, verifier Verifier, mapper contract.ErrorMapper) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		ctx = contract.ClearPrincipal(ctx)
@@ -444,7 +602,7 @@ func authInterceptor(policies map[string]MethodPolicy, verifier Verifier, mapper
 		md, _ := metadata.FromIncomingContext(ctx)
 		p, err := verifier(ctx, md)
 		if err != nil {
-			return nil, ToGRPCStatus(err, mapper).Err()
+			return nil, authError(err, mapper)
 		}
 		if policy.Policy == contract.PolicyRequirePerm && !p.HasPerm(policy.Perm) {
 			return nil, status.Error(codes.PermissionDenied, "permission denied")
@@ -499,7 +657,7 @@ func streamAuthInterceptor(policies map[string]MethodPolicy, verifier Verifier, 
 		md, _ := metadata.FromIncomingContext(ctx)
 		p, err := verifier(ctx, md)
 		if err != nil {
-			return ToGRPCStatus(err, mapper).Err()
+			return authError(err, mapper)
 		}
 		if policy.Policy == contract.PolicyRequirePerm && !p.HasPerm(policy.Perm) {
 			return status.Error(codes.PermissionDenied, "permission denied")

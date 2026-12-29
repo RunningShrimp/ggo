@@ -1,6 +1,6 @@
 // Package natsbroker adapts github.com/nats-io/nats.go to core/spi.Publisher,
 // core/spi.Subscriber, and core/host.Transport (RoleWorker) with W3C header
-// propagation, Inbox/Outbox idempotent deduplication, DLQ, and panic recovery.
+// propagation, Inbox idempotent deduplication, DLQ, and panic recovery.
 package natsbroker
 
 import (
@@ -25,7 +25,7 @@ import (
 
 const (
 	defaultName = "nats"
-	// HeaderIdempotencyKey carries the deduplication key in NATS message headers.
+	// HeaderIdempotencyKey is the legacy header read as a fallback for ce-idempotencykey.
 	HeaderIdempotencyKey = "X-Idempotency-Key"
 	// HeaderMessageKey carries spi.Message.Key in NATS message headers.
 	HeaderMessageKey = "X-Message-Key"
@@ -172,69 +172,6 @@ func (m *MemoryInbox) Delete(_ context.Context, key string) error {
 	return nil
 }
 
-// OutboxRecord mirrors a row persisted in a transactional Outbox table.
-//
-// Deprecated: use github.com/RunningShrimp/ggo/kit/outbox.
-type OutboxRecord struct {
-	ID             string
-	Topic          string
-	Key            string
-	IdempotencyKey string
-	Headers        map[string]string
-	Payload        []byte
-}
-
-// OutboxStore abstracts the SQL transactional outbox table.
-//
-// Deprecated: use github.com/RunningShrimp/ggo/kit/outbox.
-type OutboxStore interface {
-	Pending(ctx context.Context, limit int) ([]OutboxRecord, error)
-	MarkPublished(ctx context.Context, id string) error
-}
-
-// RelayOutbox publishes pending outbox rows and marks each published upon success.
-//
-// Deprecated: use github.com/RunningShrimp/ggo/kit/outbox.
-func RelayOutbox(ctx context.Context, store OutboxStore, pub spi.Publisher, limit int) (int, error) {
-	if store == nil || pub == nil {
-		return 0, errors.New("natsbroker: store and publisher are required")
-	}
-	if limit <= 0 {
-		limit = 100
-	}
-	recs, err := store.Pending(ctx, limit)
-	if err != nil {
-		return 0, fmt.Errorf("natsbroker: fetch pending outbox: %w", err)
-	}
-	sent := 0
-	var failures error
-	for _, r := range recs {
-		if err := ctx.Err(); err != nil {
-			return sent, errors.Join(failures, err)
-		}
-		err := pub.Publish(ctx, spi.Message{
-			ID: r.ID, Topic: r.Topic,
-			Key:            r.Key,
-			IdempotencyKey: r.IdempotencyKey,
-			Headers:        r.Headers,
-			Payload:        r.Payload,
-		})
-		if err != nil {
-			failures = errors.Join(failures, fmt.Errorf("natsbroker: publish outbox %s: %w", r.ID, err))
-			continue
-		}
-		ack, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		err = store.MarkPublished(ack, r.ID)
-		cancel()
-		if err != nil {
-			failures = errors.Join(failures, fmt.Errorf("natsbroker: mark outbox %s published: %w", r.ID, err))
-			continue
-		}
-		sent++
-	}
-	return sent, failures
-}
-
 // Option configures a NATS Broker.
 type Option func(*config) error
 
@@ -357,6 +294,7 @@ type Broker struct {
 	mu       sync.Mutex
 	conn     connIface
 	subs     []subscription
+	draining bool
 	closed   bool
 	serveEnd chan struct{}
 	wg       sync.WaitGroup
@@ -401,23 +339,29 @@ func (b *Broker) Serve(ctx context.Context) error {
 
 func (b *Broker) Drain(ctx context.Context) error {
 	b.mu.Lock()
-	if b.closed {
+	if b.draining || b.closed {
 		b.mu.Unlock()
 		return nil
 	}
-	b.closed = true
+	b.draining = true
 	close(b.serveEnd)
 	subs := append([]subscription(nil), b.subs...)
 	b.subs = nil
 	conn := b.conn
 	b.mu.Unlock()
 
+	// Drain subscriptions before setting b.closed so callbacks already queued
+	// for those subscriptions are still admitted and tracked by b.wg.
 	var errs []error
 	for _, s := range subs {
 		if err := s.Drain(); err != nil {
 			errs = append(errs, fmt.Errorf("natsbroker: drain sub: %w", err))
 		}
 	}
+
+	b.mu.Lock()
+	b.closed = true
+	b.mu.Unlock()
 
 	done := make(chan struct{})
 	go func() {
@@ -459,30 +403,35 @@ func (b *Broker) Publish(ctx context.Context, msg spi.Message) error {
 	nm := &nats.Msg{
 		Subject: msg.Topic,
 		Data:    msg.Payload,
-		Header:  make(nats.Header, len(msg.Headers)+2),
+		Header:  make(nats.Header, len(msg.Headers)+8),
 	}
 	for k, v := range msg.Headers {
 		nm.Header.Set(k, v)
 	}
 	if msg.IdempotencyKey != "" {
-		nm.Header.Set(HeaderIdempotencyKey, msg.IdempotencyKey)
+		nm.Header.Set("ce-idempotencykey", msg.IdempotencyKey)
 	}
 	if msg.Key != "" {
 		nm.Header.Set(HeaderMessageKey, msg.Key)
 	}
-	if nm.Header.Get("ce-id") == "" && msg.ID == "" {
+	if headerGet(nm.Header, "ce-id") == "" && msg.ID == "" {
 		msg.ID = rand.Text()
 	}
-	if msg.Time.IsZero() && nm.Header.Get("ce-time") == "" {
+	if msg.Time.IsZero() && headerGet(nm.Header, "ce-time") == "" {
 		msg.Time = time.Now().UTC()
 	}
 	if !msg.Time.IsZero() {
 		nm.Header.Set("ce-time", msg.Time.Format(time.RFC3339Nano))
 	}
 	nm.Header.Set("ce-specversion", "1.0")
-	nm.Header.Set("ce-source", cmp.Or(msg.Source, nm.Header.Get("ce-source"), "/"+b.cfg.name))
-	nm.Header.Set("ce-type", cmp.Or(msg.Type, nm.Header.Get("ce-type"), msg.Topic))
-	for k, v := range map[string]string{"ce-id": msg.ID, "ce-subject": msg.Subject, "ce-datacontenttype": msg.ContentType, "traceparent": msg.TraceParent} {
+	nm.Header.Set("ce-source", cmp.Or(msg.Source, headerGet(nm.Header, "ce-source"), "/"+b.cfg.name))
+	nm.Header.Set("ce-type", cmp.Or(msg.Type, headerGet(nm.Header, "ce-type"), msg.Topic))
+	for k, v := range map[string]string{
+		"ce-id":        msg.ID,
+		"ce-subject":   msg.Subject,
+		"content-type": msg.ContentType,
+		"traceparent":  msg.TraceParent,
+	} {
 		if v != "" {
 			nm.Header.Set(k, v)
 		}
@@ -510,7 +459,7 @@ func (b *Broker) Subscribe(ctx context.Context, topic string, fn func(ctx contex
 		return err
 	}
 	sub, err := conn.Subscribe(topic, func(nm *nats.Msg) {
-		if !b.begin() {
+		if !b.beginCallback() {
 			return
 		}
 		defer b.wg.Done()
@@ -521,7 +470,7 @@ func (b *Broker) Subscribe(ctx context.Context, topic string, fn func(ctx contex
 	}
 
 	b.mu.Lock()
-	if b.closed {
+	if b.draining || b.closed {
 		b.mu.Unlock()
 		return sub.Unsubscribe()
 	}
@@ -533,8 +482,8 @@ func (b *Broker) Subscribe(ctx context.Context, topic string, fn func(ctx contex
 		return nil
 	case <-ctx.Done():
 		b.mu.Lock()
-		defer b.mu.Unlock()
-		if b.closed {
+		if b.draining || b.closed {
+			b.mu.Unlock()
 			return nil
 		}
 		for i, s := range b.subs {
@@ -543,6 +492,7 @@ func (b *Broker) Subscribe(ctx context.Context, topic string, fn func(ctx contex
 				break
 			}
 		}
+		b.mu.Unlock()
 		return sub.Unsubscribe()
 	}
 }
@@ -597,7 +547,7 @@ func (b *Broker) deadLetter(msg spi.Message, cause error) *nats.Msg {
 	}
 	dlqMsg.Header.Set("X-Original-Topic", msg.Topic)
 	if msg.IdempotencyKey != "" {
-		dlqMsg.Header.Set(HeaderIdempotencyKey, msg.IdempotencyKey)
+		dlqMsg.Header.Set("ce-idempotencykey", msg.IdempotencyKey)
 	}
 	summary, _, _ := strings.Cut(cause.Error(), "\n")
 	summary, _, _ = strings.Cut(summary, "\r")
@@ -616,25 +566,53 @@ func (b *Broker) handlePoison(ctx context.Context, conn connIface, msg spi.Messa
 	}
 }
 
+func headerGet(h nats.Header, keys ...string) string {
+	for _, k := range keys {
+		if vals := h[k]; len(vals) > 0 && vals[0] != "" {
+			return vals[0]
+		}
+		if v := h.Get(k); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func fromNATSMsg(topic string, nm *nats.Msg) spi.Message {
 	hdrs := make(map[string]string, len(nm.Header))
 	for k := range nm.Header {
 		hdrs[k] = nm.Header.Get(k)
 	}
-	eventTime, _ := time.Parse(time.RFC3339Nano, hdrs["ce-time"])
+	eventTime, _ := time.Parse(time.RFC3339Nano, headerGet(nm.Header, "ce-time"))
 	return spi.Message{
-		ID: hdrs["ce-id"], Source: hdrs["ce-source"], Type: hdrs["ce-type"], Subject: hdrs["ce-subject"],
-		Time: eventTime, ContentType: hdrs["ce-datacontenttype"], TraceParent: cmp.Or(hdrs["traceparent"], hdrs["Traceparent"]),
+		ID:             headerGet(nm.Header, "ce-id"),
+		Source:         headerGet(nm.Header, "ce-source"),
+		Type:           headerGet(nm.Header, "ce-type"),
+		Subject:        headerGet(nm.Header, "ce-subject"),
+		Time:           eventTime,
+		ContentType:    headerGet(nm.Header, "content-type", "ce-datacontenttype"),
+		TraceParent:    headerGet(nm.Header, "traceparent", "Traceparent"),
 		Topic:          topic,
-		Key:            nm.Header.Get(HeaderMessageKey),
-		IdempotencyKey: nm.Header.Get(HeaderIdempotencyKey),
+		Key:            headerGet(nm.Header, HeaderMessageKey),
+		IdempotencyKey: headerGet(nm.Header, "ce-idempotencykey", HeaderIdempotencyKey),
 		Headers:        hdrs,
 		Payload:        append([]byte(nil), nm.Data...),
 	}
 }
 
-// Pair every callback or subscription with Drain under the same lock.
+// Pair every new subscription with Drain under the same lock.
 func (b *Broker) begin() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.draining || b.closed {
+		return false
+	}
+	b.wg.Add(1)
+	return true
+}
+
+// Admit callbacks delivered while Drain is flushing buffered subscriptions.
+func (b *Broker) beginCallback() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
@@ -644,13 +622,22 @@ func (b *Broker) begin() bool {
 	return true
 }
 
+func (b *Broker) isDraining() bool {
+	select {
+	case <-b.serveEnd:
+		return true
+	default:
+		return false
+	}
+}
+
 func (b *Broker) ensureConn(ctx context.Context) (connIface, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.draining || b.closed {
 		return nil, errors.New("natsbroker: broker closed")
 	}
 	if b.conn == nil {
@@ -678,17 +665,31 @@ func (b *Broker) ensureConn(ctx context.Context) (connIface, error) {
 	return b.conn, nil
 }
 
+func isSensitiveHeader(k string) bool {
+	switch k {
+	case "authorization", "cookie", "proxy-authorization", "x-api-key", "baggage":
+		return true
+	default:
+		return false
+	}
+}
+
 func (b *Broker) invoke(ctx context.Context, msg spi.Message, fn spi.Invoker, req any) error {
+	ctx = contract.ClearPrincipal(ctx)
 	fields := make(map[string]string, len(msg.Headers))
 	for k, v := range msg.Headers {
-		if strings.HasPrefix(k, ":") {
+		lk := strings.ToLower(k)
+		if strings.HasPrefix(lk, ":") || isSensitiveHeader(lk) {
 			continue
 		}
-		fields[strings.ToLower(k)] = v
+		fields[lk] = v
 	}
-	m := &spi.CallMeta{Transport: "mq", Operation: msg.Topic, Metadata: fields, IdempotencyKey: msg.IdempotencyKey, TraceParent: fields["traceparent"]}
-	if msg.TraceParent != "" {
-		m.TraceParent = msg.TraceParent
+	m := &spi.CallMeta{
+		Transport:      "mq",
+		Operation:      msg.Topic,
+		Metadata:       fields,
+		IdempotencyKey: msg.IdempotencyKey,
+		TraceParent:    cmp.Or(msg.TraceParent, fields["traceparent"]),
 	}
 	m.Principal, m.HasPrincipal = contract.PrincipalFromContext(ctx)
 	_, err := spi.Chain(fn, b.cfg.invokers...)(ctx, m, req)

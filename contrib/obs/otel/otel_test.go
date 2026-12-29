@@ -337,3 +337,76 @@ func TestWrapRoundTripperSanitizesURLError(t *testing.T) {
 		}
 	}
 }
+
+func TestBaggageMethodNormalizationAndPanicSpan(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	p, err := otelobs.NewProvider(t.Context(), otelobs.WithSpanProcessor(rec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.OnStop(t.Context()) })
+
+	var gotBaggage string
+	downstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotBaggage = r.Header.Get("Baggage")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer downstream.Close()
+
+	client := &http.Client{Transport: p.WrapRoundTripper(http.DefaultTransport)}
+	h := p.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req, err := http.NewRequestWithContext(r.Context(), "BREW", downstream.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest("BREW", "/teapot", nil)
+	req.Header.Set("Baggage", "tenant=acme")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if gotBaggage != "tenant=acme" {
+		t.Fatalf("expected Baggage propagated downstream, got %q", gotBaggage)
+	}
+
+	// Unrecovered panic must still record codes.Error and HTTP 500 on span before End().
+	panicHandler := p.Middleware()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic("boom")
+	}))
+	func() {
+		defer func() { _ = recover() }()
+		panicHandler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/panic", nil))
+	}()
+
+	spans := rec.Ended()
+	if len(spans) != 3 {
+		t.Fatalf("expected 3 spans (client, server, panic), got %d", len(spans))
+	}
+	for _, s := range spans[:2] {
+		if s.Name() != "OTHER" {
+			t.Fatalf("expected non-standard method normalized to OTHER, got %q", s.Name())
+		}
+		for _, a := range s.Attributes() {
+			if string(a.Key) == "http.request.method" && a.Value.AsString() != "OTHER" {
+				t.Fatalf("expected http.request.method=OTHER, got %q", a.Value.AsString())
+			}
+		}
+	}
+	panicSpan := spans[2]
+	if panicSpan.Status().Code != codes.Error {
+		t.Fatalf("expected panic span status Error, got %v", panicSpan.Status().Code)
+	}
+	var statusCode int64
+	for _, a := range panicSpan.Attributes() {
+		if string(a.Key) == "http.response.status_code" {
+			statusCode = a.Value.AsInt64()
+		}
+	}
+	if statusCode != http.StatusInternalServerError {
+		t.Fatalf("expected panic span http.response.status_code=500, got %d", statusCode)
+	}
+}

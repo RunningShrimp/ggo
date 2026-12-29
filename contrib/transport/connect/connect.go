@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"reflect"
+	"runtime/debug"
 	"strings"
 
 	"connectrpc.com/connect"
@@ -105,11 +107,35 @@ func (a *Adapter) HandlerOptions() []connect.HandlerOption {
 	return append(opts, connect.WithReadMaxBytes(int(a.max)))
 }
 
+func isSensitiveHeader(k string) bool {
+	switch k {
+	case "authorization", "cookie", "proxy-authorization", "x-api-key", "baggage":
+		return true
+	default:
+		return false
+	}
+}
+
+type tlsStateKey struct{}
+
 // checkedProcedure prevents repeat authentication when the mount and the
 // Connect interceptor checked the same procedure with the same policy table.
 type checkedProcedure struct {
 	adapter   *Adapter
 	procedure string
+}
+
+func (a *Adapter) resolveProcedure(pattern, path string) string {
+	if _, ok := a.policies[path]; ok {
+		return path
+	}
+	// Allow http.StripPrefix sub-prefix mounts (e.g. /rpc/pkg.Svc/Method -> /pkg.Svc/Method)
+	// without matching unknown 2-slash procedures under a direct service mount.
+	if prefix := strings.TrimSuffix(pattern, "/"); prefix != "" &&
+		strings.Count(path, "/") > 2 && strings.HasPrefix(path, prefix+"/") {
+		return strings.TrimPrefix(path, prefix)
+	}
+	return path
 }
 
 func (a *Adapter) authorize(ctx context.Context, procedure string, h http.Header, addr string, state *tls.ConnectionState) (context.Context, error) {
@@ -133,7 +159,12 @@ func (a *Adapter) authorize(ctx context.Context, procedure string, h http.Header
 		}
 		p, err := a.auth.Authenticate(ctx, cred)
 		if err != nil {
-			return ctx, err
+			if _, isContract := errors.AsType[*contract.Error](err); isContract ||
+				errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+				return ctx, err
+			}
+			a.log.WarnContext(ctx, "connect: auth verifier error", "procedure", procedure, "error", err)
+			return ctx, contract.NewError(contract.KindUnauthenticated, "UNAUTHENTICATED", "authentication required")
 		}
 		if policy.Policy == contract.PolicyRequirePerm && !p.HasPerm(policy.Perm) {
 			return ctx, contract.NewError(contract.KindForbidden, "", "permission denied")
@@ -162,12 +193,24 @@ func (a *Adapter) Mount(srv *httpx.Server, pattern string, h http.Handler, opts 
 	writer := connect.NewErrorWriter()
 	// Guard the HTTP boundary too, even when a caller omitted HandlerOptions.
 	guard := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx, err := a.authorize(r.Context(), r.URL.Path, r.Header, r.RemoteAddr, r.TLS)
+		procedure := a.resolveProcedure(pattern, r.URL.Path)
+		baseCtx := r.Context()
+		if r.TLS != nil {
+			baseCtx = context.WithValue(baseCtx, tlsStateKey{}, r.TLS)
+		}
+		ctx, err := a.authorize(baseCtx, procedure, r.Header, r.RemoteAddr, r.TLS)
 		if err != nil {
 			if !writer.IsSupported(r) {
-				if ToConnectError(err, a.mapper).Code() == connect.CodeUnauthenticated {
+				switch ToConnectError(err, a.mapper).Code() {
+				case connect.CodeUnauthenticated:
 					w.WriteHeader(http.StatusUnauthorized)
-				} else {
+				case connect.CodeDeadlineExceeded:
+					w.WriteHeader(http.StatusGatewayTimeout)
+				case connect.CodeCanceled:
+					w.WriteHeader(499)
+				case connect.CodeUnavailable:
+					w.WriteHeader(http.StatusServiceUnavailable)
+				default:
 					w.WriteHeader(http.StatusForbidden)
 				}
 				return
@@ -177,13 +220,18 @@ func (a *Adapter) Mount(srv *httpx.Server, pattern string, h http.Handler, opts 
 			}
 			return
 		}
+		if p, ok := contract.PrincipalFromContext(ctx); ok {
+			httpx.RecordPrincipal(ctx, p)
+		}
 		// Cap non-streaming bodies to a.max+5 without capping total multi-message streams.
 		if r.Body != nil && r.Body != http.NoBody && !isStreamingContentType(r.Header.Get("Content-Type")) {
 			r.Body = http.MaxBytesReader(w, r.Body, a.max+5)
 		}
 		h.ServeHTTP(streamingWriter{w}, r.WithContext(ctx))
 	})
-	srv.Mount(pattern, guard, append([]httpx.EndpointOption{httpx.Public(), httpx.MaxBodyBytes(max(4<<20, a.max) + 5)}, opts...)...)
+	srv.Mount(pattern, guard, append([]httpx.EndpointOption{
+		httpx.Public(), httpx.MaxBodyBytes(0), httpx.WithoutServerMiddleware(),
+	}, opts...)...)
 	return nil
 }
 
@@ -191,21 +239,33 @@ type interceptor struct{ a *Adapter }
 
 func (i interceptor) invoke(ctx context.Context, op string, h http.Header, peer connect.Peer, msg any, base spi.Invoker) (resp any, err error) {
 	defer func() {
-		if recover() != nil {
+		if rec := recover(); rec != nil {
+			i.a.log.ErrorContext(ctx, "connect handler panic",
+				"procedure", op, "panic", rec, "stack", string(debug.Stack()))
 			resp = nil
 			err = connect.NewError(connect.CodeInternal, errors.New("internal server error"))
 		}
 	}()
 	if ctx.Value(checkedProcedure{i.a, op}) != true {
-		ctx, err = i.a.authorize(ctx, op, h, peer.Addr, nil)
+		tlsState, _ := ctx.Value(tlsStateKey{}).(*tls.ConnectionState)
+		ctx, err = i.a.authorize(ctx, op, h, peer.Addr, tlsState)
 		if err != nil {
 			return nil, ToConnectError(err, i.a.mapper)
 		}
+		if p, ok := contract.PrincipalFromContext(ctx); ok {
+			httpx.RecordPrincipal(ctx, p)
+		}
 	}
-	m := &spi.CallMeta{Transport: "connect", Operation: op, Metadata: make(map[string]string, len(h)), IdempotencyKey: h.Get("Idempotency-Key"), TraceParent: h.Get("Traceparent")}
+	m := &spi.CallMeta{
+		Transport:      "connect",
+		Operation:      op,
+		Metadata:       make(map[string]string, len(h)),
+		IdempotencyKey: h.Get("Idempotency-Key"),
+		TraceParent:    h.Get("Traceparent"),
+	}
 	for k := range h {
 		lk := strings.ToLower(k)
-		if !strings.HasPrefix(lk, ":") {
+		if !strings.HasPrefix(lk, ":") && !isSensitiveHeader(lk) {
 			m.Metadata[lk] = h.Get(k)
 		}
 	}
@@ -224,7 +284,11 @@ func (i interceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 					return nil, err
 				}
 			}
-			return next(ctx, r)
+			req, err := applyUnaryMsg(r, msg)
+			if err != nil {
+				return nil, err
+			}
+			return next(ctx, req)
 		})
 		if err != nil {
 			return nil, err
@@ -235,6 +299,39 @@ func (i interceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 		}
 		return out, nil
 	}
+}
+
+func applyUnaryMsg(r connect.AnyRequest, msg any) (connect.AnyRequest, error) {
+	if replaced, ok := msg.(connect.AnyRequest); ok && !contract.IsNil(replaced) {
+		return replaced, nil
+	}
+	rv := reflect.ValueOf(r)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return r, nil
+	}
+	dst := rv.Elem().FieldByName("Msg")
+	if !dst.IsValid() || !dst.CanSet() {
+		return r, nil
+	}
+	val := reflect.ValueOf(msg)
+	if !val.IsValid() {
+		if dst.Kind() == reflect.Pointer {
+			dst.SetZero()
+			return r, nil
+		}
+		return nil, errors.New("connect: middleware returned nil for non-pointer request")
+	}
+	if dst.Kind() == reflect.Pointer && val.Kind() == reflect.Pointer && val.Type().AssignableTo(dst.Type()) {
+		if dst.Pointer() != val.Pointer() {
+			dst.Set(val)
+		}
+		return r, nil
+	}
+	if val.Type().AssignableTo(dst.Type()) {
+		dst.Set(val)
+		return r, nil
+	}
+	return nil, errors.New("connect: middleware returned incompatible request type")
 }
 func (i interceptor) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
 	return next

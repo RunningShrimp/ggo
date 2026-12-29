@@ -38,8 +38,8 @@ func TestRedisLockerIntegration(t *testing.T) {
 	if got, err := client.Get(ctx, value).Result(); err != nil || !strings.HasSuffix(got, ":9007199254740993") || old.Token() != initial+1 {
 		t.Fatalf("lost precision: token=%d value=%q err=%v", old.Token(), got, err)
 	}
-	if _, ok, err := l.Acquire(ctx, "orders", time.Second); ok || !errors.Is(err, ErrLockNotAcquired) {
-		t.Fatalf("contention: %v", err)
+	if _, ok, err := l.Acquire(ctx, "orders", time.Second); ok || err != nil {
+		t.Fatalf("contention: ok=%t err=%v", ok, err)
 	}
 	if err := old.Renew(ctx); err != nil {
 		t.Fatal(err)
@@ -74,8 +74,8 @@ func TestRedisLockerIntegration(t *testing.T) {
 		t.Fatalf("stale renewal changed TTL: %v %v", ttl, err)
 	}
 	time.Sleep(1100 * time.Millisecond)
-	if _, ok, err := l.Acquire(ctx, "orders", time.Second); ok || !errors.Is(err, ErrLockNotAcquired) {
-		t.Fatalf("watchdog lost lease: %v", err)
+	if _, ok, err := l.Acquire(ctx, "orders", time.Second); ok || err != nil {
+		t.Fatalf("watchdog lost lease: ok=%t err=%v", ok, err)
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()

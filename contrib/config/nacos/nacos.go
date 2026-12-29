@@ -5,7 +5,7 @@ package nacosconfig
 
 import (
 	"context"
-	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
 	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/nacos-group/nacos-sdk-go/v2/clients"
@@ -21,9 +22,10 @@ import (
 )
 
 const (
-	defaultName        = "nacos-config"
-	defaultGroup       = "DEFAULT_GROUP"
-	defaultInitTimeout = 5 * time.Second
+	defaultName              = "nacos-config"
+	defaultGroup             = "DEFAULT_GROUP"
+	defaultInitTimeout       = 5 * time.Second
+	defaultMaxBytes    int64 = 4 << 20
 )
 
 var (
@@ -56,6 +58,7 @@ type config struct {
 	serverConfigs []constant.ServerConfig
 	clientConfig  *constant.ClientConfig
 	initTimeout   time.Duration
+	maxBytes      int64
 	validator     func(data []byte) error
 	versionParser func(data []byte) (int64, error)
 	onError       func(error)
@@ -102,6 +105,9 @@ func WithNamespace(ns string) Option {
 
 func WithFormat(f spi.ConfigFormat) Option {
 	return func(c *config) error {
+		if f != spi.FormatJSON && f != spi.FormatYAML {
+			return fmt.Errorf("nacosconfig: unsupported config format %d", f)
+		}
 		c.format = f
 		return nil
 	}
@@ -131,6 +137,17 @@ func WithInitTimeout(d time.Duration) Option {
 			return errors.New("nacosconfig: init timeout must be positive")
 		}
 		c.initTimeout = d
+		return nil
+	}
+}
+
+// WithMaxBytes bounds the maximum config payload size accepted from Nacos.
+func WithMaxBytes(n int64) Option {
+	return func(c *config) error {
+		if n <= 0 {
+			return errors.New("nacosconfig: max bytes must be positive")
+		}
+		c.maxBytes = n
 		return nil
 	}
 }
@@ -172,7 +189,7 @@ func WithClient(cl ConfigClient) Option {
 
 func withClient(cl configClient) Option {
 	return func(c *config) error {
-		if cl == nil {
+		if contract.IsNil(cl) {
 			return errors.New("nacosconfig: client must not be nil")
 		}
 		c.client = cl
@@ -190,6 +207,13 @@ func withClientFactory(fn func() (configClient, error)) Option {
 	}
 }
 
+type clientInit struct {
+	done    chan struct{}
+	cl      configClient
+	err     error
+	waiters int
+}
+
 // Source implements spi.ConfigSource backed by Nacos config center.
 type Source struct {
 	workers  sync.WaitGroup
@@ -199,6 +223,7 @@ type Source struct {
 
 	mu         sync.Mutex
 	client     configClient
+	initJob    *clientInit
 	watchErr   error
 	stopped    bool
 	cancelSub  context.CancelFunc
@@ -216,6 +241,8 @@ func New(opts ...Option) (*Source, error) {
 		group:       defaultGroup,
 		format:      spi.FormatJSON,
 		initTimeout: defaultInitTimeout,
+		maxBytes:    defaultMaxBytes,
+		onError:     func(err error) { slog.Error("nacosconfig: reload failed", "error", err) },
 	}
 	for _, opt := range opts {
 		if opt == nil {
@@ -228,23 +255,37 @@ func New(opts ...Option) (*Source, error) {
 	if cfg.dataID == "" {
 		return nil, errors.New("nacosconfig: dataID is required")
 	}
+	if cfg.format != spi.FormatJSON && cfg.format != spi.FormatYAML {
+		return nil, fmt.Errorf("nacosconfig: unsupported config format %d", cfg.format)
+	}
+	if contract.IsNil(cfg.client) && cfg.clientFactory == nil && len(cfg.serverConfigs) == 0 {
+		return nil, errors.New("nacosconfig: serverConfigs or client is required")
+	}
 	return &Source{cfg: cfg, client: cfg.client, stopDone: make(chan struct{})}, nil
 }
 
 func (s *Source) Name() string { return s.cfg.name }
 
 func (s *Source) OnStart(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("nacosconfig: OnStart requires non-nil context")
+	}
 	_, err := s.ensureClient(ctx)
 	return err
 }
 
 func (s *Source) OnStop(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("nacosconfig: OnStop requires non-nil context")
+	}
 	s.mu.Lock()
 	if !s.stopped {
 		s.stopped = true
 		cl := s.client
-		if s.cancelSub != nil {
-			s.cancelSub()
+		cancelSub := s.cancelSub
+		s.mu.Unlock()
+		if cancelSub != nil {
+			cancelSub()
 		}
 		go func() {
 			defer close(s.stopDone)
@@ -254,13 +295,19 @@ func (s *Source) OnStop(ctx context.Context) error {
 				}
 			}()
 			s.workers.Wait()
+			s.mu.Lock()
 			s.stopErr = s.watchErr
+			if cl == nil {
+				cl = s.client
+			}
+			s.mu.Unlock()
 			if cl != nil {
 				cl.CloseClient()
 			}
 		}()
+	} else {
+		s.mu.Unlock()
 	}
-	s.mu.Unlock()
 	select {
 	case <-s.stopDone:
 		return s.stopErr
@@ -280,6 +327,9 @@ func (s *Source) beginOp() bool {
 }
 
 func (s *Source) Load(ctx context.Context) (spi.ConfigEvent, error) {
+	if ctx == nil {
+		return spi.ConfigEvent{}, errors.New("nacosconfig: Load requires non-nil context")
+	}
 	if err := ctx.Err(); err != nil {
 		return spi.ConfigEvent{}, err
 	}
@@ -318,6 +368,9 @@ func (s *Source) Load(ctx context.Context) (spi.ConfigEvent, error) {
 // Watch subscribes to Nacos changes first and then re-reads the current config
 // to close the listen/read race gap.
 func (s *Source) Watch(ctx context.Context) (<-chan spi.ConfigEvent, error) {
+	if ctx == nil {
+		return nil, errors.New("nacosconfig: Watch requires non-nil context")
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -326,10 +379,11 @@ func (s *Source) Watch(ctx context.Context) (<-chan spi.ConfigEvent, error) {
 		return nil, err
 	}
 	watchCtx, cancel := context.WithCancel(ctx)
-	out := make(chan spi.ConfigEvent, 8)
+	out := make(chan spi.ConfigEvent, 1)
 	var sendMu sync.Mutex
 	closed := false
 
+	// Coalesce to the latest snapshot without blocking the Nacos SDK dispatcher thread.
 	emit := func(ev spi.ConfigEvent) {
 		sendMu.Lock()
 		defer sendMu.Unlock()
@@ -338,7 +392,15 @@ func (s *Source) Watch(ctx context.Context) (<-chan spi.ConfigEvent, error) {
 		}
 		select {
 		case out <- ev:
-		case <-watchCtx.Done():
+		default:
+			select {
+			case <-out:
+			default:
+			}
+			select {
+			case out <- ev:
+			default:
+			}
 		}
 	}
 
@@ -418,10 +480,13 @@ func (s *Source) accept(data []byte) (event spi.ConfigEvent, accepted bool, err 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if int64(len(data)) > s.cfg.maxBytes {
+		return spi.ConfigEvent{}, false, fmt.Errorf("nacosconfig: payload exceeds max size %d", s.cfg.maxBytes)
+	}
 	if len(data) == 0 && s.hasSnap {
 		return spi.ConfigEvent{}, false, errors.New("nacosconfig: rejected empty update after versioned snapshot")
 	}
-	sum := md5.Sum(data)
+	sum := sha256.Sum256(data)
 	digest := hex.EncodeToString(sum[:])
 
 	var ver int64
@@ -493,6 +558,9 @@ func timeoutMs(d time.Duration) uint64 {
 }
 
 func (s *Source) ensureClient(ctx context.Context) (configClient, error) {
+	if ctx == nil {
+		return nil, errors.New("nacosconfig: nil context")
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -506,83 +574,95 @@ func (s *Source) ensureClient(ctx context.Context) (configClient, error) {
 		s.mu.Unlock()
 		return cl, nil
 	}
-	// Reserve the init operation before Stop can begin waiting.
-	s.workers.Add(1)
-	defer s.workers.Done()
-	factory := s.cfg.clientFactory
-	s.mu.Unlock()
-
-	if factory == nil {
-		factory = func() (configClient, error) {
-			cc := constant.ClientConfig{
-				NamespaceId:         s.cfg.namespace,
-				TimeoutMs:           timeoutMs(s.cfg.initTimeout),
-				NotLoadCacheAtStart: true,
-			}
-			if s.cfg.clientConfig != nil {
-				cc = *s.cfg.clientConfig
-				if cc.NamespaceId == "" {
-					cc.NamespaceId = s.cfg.namespace
+	job := s.initJob
+	if job == nil {
+		factory := s.cfg.clientFactory
+		if factory == nil {
+			factory = func() (configClient, error) {
+				cc := constant.ClientConfig{
+					NamespaceId:         s.cfg.namespace,
+					TimeoutMs:           timeoutMs(s.cfg.initTimeout),
+					NotLoadCacheAtStart: true,
 				}
+				if s.cfg.clientConfig != nil {
+					cc = *s.cfg.clientConfig
+					if cc.NamespaceId == "" {
+						cc.NamespaceId = s.cfg.namespace
+					}
+				}
+				return clients.NewConfigClient(vo.NacosClientParam{
+					ClientConfig:  &cc,
+					ServerConfigs: s.cfg.serverConfigs,
+				})
 			}
-			return clients.NewConfigClient(vo.NacosClientParam{
-				ClientConfig:  &cc,
-				ServerConfigs: s.cfg.serverConfigs,
-			})
 		}
+		job = &clientInit{done: make(chan struct{}), waiters: 1}
+		s.initJob = job
+		s.workers.Add(1)
+		s.mu.Unlock()
+		go s.runClientInit(job, factory)
+	} else {
+		job.waiters++
+		s.mu.Unlock()
 	}
 
 	initCtx, cancel := context.WithTimeout(ctx, s.cfg.initTimeout)
 	defer cancel()
-
-	type result struct {
-		cl  configClient
-		err error
+	select {
+	case <-job.done:
+		if job.err != nil {
+			return nil, fmt.Errorf("nacosconfig: create client: %w", job.err)
+		}
+		return job.cl, nil
+	case <-initCtx.Done():
+		s.mu.Lock()
+		job.waiters--
+		s.mu.Unlock()
+		return nil, fmt.Errorf("nacosconfig: init timeout after %s: %w", s.cfg.initTimeout, initCtx.Err())
 	}
-	// An unbuffered handoff leaves the factory responsible for late clients.
-	ch := make(chan result)
-	s.workers.Go(func() {
+}
+
+func (s *Source) runClientInit(job *clientInit, factory func() (configClient, error)) {
+	defer s.workers.Done()
+	var cl configClient
+	var err error
+	func() {
 		defer func() {
 			if recover() != nil {
-				err := errors.New("nacosconfig: client factory or cleanup panic")
-				select {
-				case ch <- result{err: err}:
-				case <-initCtx.Done():
-					slog.Error("nacosconfig: abandoned client cleanup failed", "error", err)
-				}
+				err = errors.New("nacosconfig: client factory or cleanup panic")
 			}
 		}()
-		cl, err := factory()
-		select {
-		case ch <- result{cl: cl, err: err}:
-		case <-initCtx.Done():
-			if cl != nil {
-				cl.CloseClient()
-			}
-		}
-	})
-	select {
-	case <-initCtx.Done():
-		return nil, fmt.Errorf("nacosconfig: init timeout after %s: %w", s.cfg.initTimeout, initCtx.Err())
-	case res := <-ch:
-		if res.err != nil {
-			return nil, fmt.Errorf("nacosconfig: create client: %w", res.err)
-		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.stopped {
-			if res.cl != nil {
-				res.cl.CloseClient()
-			}
-			return nil, errors.New("nacosconfig: source stopped during init")
-		}
-		if s.client != nil {
-			if res.cl != nil {
-				res.cl.CloseClient()
-			}
-			return s.client, nil
-		}
-		s.client = res.cl
-		return res.cl, nil
+		cl, err = factory()
+	}()
+	var closeLate configClient
+	s.mu.Lock()
+	s.initJob = nil
+	switch {
+	case err != nil:
+		job.err = err
+	case s.stopped:
+		closeLate = cl
+		job.err = errors.New("nacosconfig: source stopped during init")
+	case job.waiters == 0:
+		closeLate = cl
+		job.err = errors.New("nacosconfig: init abandoned")
+	case s.client != nil:
+		closeLate = cl
+		job.cl = s.client
+	default:
+		s.client = cl
+		job.cl = cl
+	}
+	close(job.done)
+	s.mu.Unlock()
+	if closeLate != nil {
+		func() {
+			defer func() {
+				if recover() != nil {
+					slog.Error("nacosconfig: abandoned client cleanup failed")
+				}
+			}()
+			closeLate.CloseClient()
+		}()
 	}
 }

@@ -26,6 +26,7 @@ const (
 	defaultServiceName     = "ggo-service"
 	defaultShutdownTimeout = 5 * time.Second
 	instrumentationName    = "github.com/RunningShrimp/ggo/contrib/obs/otel"
+	otherMethod            = "OTHER"
 )
 
 // Option configures an OpenTelemetry tracing Provider.
@@ -122,7 +123,7 @@ func WithSpanProcessor(sp sdktrace.SpanProcessor) Option {
 	}
 }
 
-// Provider manages an isolated OpenTelemetry TracerProvider and W3C propagator.
+// Provider manages an isolated OpenTelemetry TracerProvider and composite W3C propagator.
 type Provider struct {
 	name            string
 	shutdownTimeout time.Duration
@@ -179,7 +180,7 @@ func NewProvider(ctx context.Context, opts ...Option) (*Provider, error) {
 		shutdownTimeout: cfg.shutdownTimeout,
 		tp:              tp,
 		tracer:          tp.Tracer(instrumentationName),
-		propagator:      propagation.TraceContext{},
+		propagator:      propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}),
 	}, nil
 }
 
@@ -245,33 +246,50 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
-// Middleware propagates W3C traceparent/tracestate headers and records a server span.
+func normalizeMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodHead, http.MethodOptions:
+		return method
+	default:
+		return otherMethod
+	}
+}
+
+// Middleware propagates W3C tracecontext and baggage headers and records a server span.
 func (p *Provider) Middleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			method := normalizeMethod(r.Method)
 			ctx := p.propagator.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
-			ctx, span := p.tracer.Start(ctx, r.Method,
+			ctx, span := p.tracer.Start(ctx, method,
 				trace.WithSpanKind(trace.SpanKindServer),
-				trace.WithAttributes(attribute.String("http.request.method", r.Method)),
+				trace.WithAttributes(attribute.String("http.request.method", method)),
 			)
-			defer span.End()
 
 			rec := &statusRecorder{ResponseWriter: w}
 			req := r.WithContext(ctx)
+			panicked := true
+			defer func() {
+				status := rec.status
+				if panicked {
+					status = http.StatusInternalServerError
+					span.SetStatus(codes.Error, "panic")
+				} else if status == 0 {
+					status = http.StatusOK
+				}
+				span.SetAttributes(attribute.Int("http.response.status_code", status))
+				if route := httpx.RoutePattern(req.Context()); route != "" {
+					span.SetName(method + " " + route)
+					span.SetAttributes(attribute.String("http.route", route))
+				}
+				if !panicked && status >= http.StatusInternalServerError {
+					span.SetStatus(codes.Error, http.StatusText(status))
+				}
+				span.End()
+			}()
 			next.ServeHTTP(rec, req)
-
-			status := rec.status
-			if status == 0 {
-				status = http.StatusOK
-			}
-			span.SetAttributes(attribute.Int("http.response.status_code", status))
-			if route := httpx.RoutePattern(req.Context()); route != "" {
-				span.SetName(r.Method + " " + route)
-				span.SetAttributes(attribute.String("http.route", route))
-			}
-			if status >= http.StatusInternalServerError {
-				span.SetStatus(codes.Error, http.StatusText(status))
-			}
+			panicked = false
 		})
 	}
 }
@@ -305,9 +323,10 @@ func sanitizeRoundTripError(err error) error {
 }
 
 func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	ctx, span := rt.tracer.Start(req.Context(), req.Method,
+	method := normalizeMethod(req.Method)
+	ctx, span := rt.tracer.Start(req.Context(), method,
 		trace.WithSpanKind(trace.SpanKindClient),
-		trace.WithAttributes(attribute.String("http.request.method", req.Method)),
+		trace.WithAttributes(attribute.String("http.request.method", method)),
 	)
 	defer span.End()
 

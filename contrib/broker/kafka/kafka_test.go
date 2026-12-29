@@ -8,9 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
 	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/RunningShrimp/ggo/testkit/spitest"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
@@ -344,5 +346,221 @@ func TestKafkaCheckFetchErrorsAllowsTransient(t *testing.T) {
 	fatal := kgo.Fetches{{Topics: []kgo.FetchTopic{{Topic: "orders", Partitions: []kgo.FetchPartition{{Partition: 0, Err: kgo.ErrClientClosed}}}}}}
 	if err := b.checkFetchErrors(t.Context(), fatal); !errors.Is(err, kgo.ErrClientClosed) {
 		t.Fatalf("expected fatal ErrClientClosed, got %v", err)
+	}
+}
+
+func TestKafkaCheckFetchErrorsClassifiesAuthAndACL(t *testing.T) {
+	b, err := New(WithBrokers("localhost:9092"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sentinel := range []*kerr.Error{
+		kerr.TopicAuthorizationFailed,
+		kerr.GroupAuthorizationFailed,
+		kerr.ClusterAuthorizationFailed,
+		kerr.TransactionalIDAuthorizationFailed,
+		kerr.DelegationTokenAuthorizationFailed,
+		kerr.SaslAuthenticationFailed,
+		kerr.UnsupportedSaslMechanism,
+		kerr.IllegalSaslState,
+		kerr.InvalidTopicException,
+		kerr.SecurityDisabled,
+	} {
+		fs := kgo.Fetches{{Topics: []kgo.FetchTopic{{Topic: "orders", Partitions: []kgo.FetchPartition{{Partition: 0, Err: sentinel}}}}}}
+		if err := b.checkFetchErrors(t.Context(), fs); !errors.Is(err, sentinel) {
+			t.Fatalf("expected fatal error %v, got %v", sentinel, err)
+		}
+	}
+}
+
+func TestKafkaNoDLQOrCommitOnShutdownCancel(t *testing.T) {
+	c := cluster(t, 1, "cancel-orders", "cancel-dead")
+	b := newBroker(t, WithBrokers(c.ListenAddrs()...), WithConsumerGroup("cancel-grp"), WithDLQTopic("cancel-dead"))
+	if err := b.Publish(t.Context(), spi.Message{Topic: "cancel-orders", ID: "m1", Payload: []byte("p")}); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	subDone := make(chan error, 1)
+	go func() {
+		subDone <- b.SubscribeDelivery(t.Context(), "cancel-orders", func(_ context.Context, _ spi.Delivery) error {
+			close(entered)
+			<-release
+			return errors.New("interrupted by shutdown")
+		})
+	}()
+	<-entered
+	b.signal()
+	close(release)
+	if err := <-subDone; err != nil {
+		t.Fatalf("unexpected subscribe error on shutdown: %v", err)
+	}
+	if info := c.GroupInfo("cancel-grp"); info != nil && info.Commits["cancel-orders"][0].Offset > 0 {
+		t.Fatalf("committed offset on shutdown cancellation: %+v", info.Commits)
+	}
+	// Verify nothing was sent to the DLQ topic.
+	checkCtx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	cl, err := kgo.NewClient(kgo.SeedBrokers(c.ListenAddrs()...), kgo.ConsumeTopics("cancel-dead"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	if fs := cl.PollRecords(checkCtx, 10); fs.NumRecords() != 0 {
+		t.Fatalf("message wrongly dead-lettered on shutdown cancel: %d records", fs.NumRecords())
+	}
+}
+
+func TestKafkaFailureWithoutDLQRewindsAndContinuesOtherPartitions(t *testing.T) {
+	c := cluster(t, 2, "iso")
+	b := newBroker(t,
+		WithBrokers(c.ListenAddrs()...),
+		WithConsumerGroup("iso-grp"),
+		WithClientOptions(kgo.RecordPartitioner(kgo.ManualPartitioner()), kgo.FetchMaxWait(30*time.Millisecond)),
+	)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	records := []*kgo.Record{
+		{Topic: "iso", Partition: 0, Value: []byte("bad")},
+		{Topic: "iso", Partition: 1, Value: []byte("good")},
+	}
+	if err := b.Client().ProduceSync(ctx, records...).FirstErr(); err != nil {
+		t.Fatal(err)
+	}
+	var p0Attempts, p1Done atomic.Int32
+	sub, stop := context.WithCancel(ctx)
+	defer stop()
+	err := b.SubscribeDelivery(sub, "iso", func(ctx context.Context, d spi.Delivery) error {
+		if string(d.Message().Payload) == "bad" {
+			if p0Attempts.Add(1) <= 3 {
+				return errors.New("transient p0 failure")
+			}
+			if err := d.Ack(ctx); err != nil {
+				return err
+			}
+			if p1Done.Load() == 1 {
+				stop()
+			}
+			return nil
+		}
+		p1Done.Store(1)
+		if err := d.Ack(ctx); err != nil {
+			return err
+		}
+		if p0Attempts.Load() > 3 {
+			stop()
+		}
+		return nil
+	}, spi.WithConcurrency(2))
+	if err != nil {
+		t.Fatalf("consumer loop aborted instead of rewinding failing partition: %v", err)
+	}
+	if p1Done.Load() != 1 || p0Attempts.Load() < 4 {
+		t.Fatalf("p1Done=%d p0Attempts=%d", p1Done.Load(), p0Attempts.Load())
+	}
+}
+
+func TestKafkaNackFalseSkipsRetriesAndGoesToDLQ(t *testing.T) {
+	c := cluster(t, 1, "rej", "rej-dlq")
+	b := newBroker(t, WithBrokers(c.ListenAddrs()...), WithConsumerGroup("rej-grp"), WithDLQTopic("rej-dlq"))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := b.Publish(ctx, spi.Message{Topic: "rej", ID: "p1"}); err != nil {
+		t.Fatal(err)
+	}
+	var attempts atomic.Int32
+	sub, stop := context.WithCancel(ctx)
+	defer stop()
+	err := b.SubscribeDelivery(sub, "rej", func(ctx context.Context, d spi.Delivery) error {
+		attempts.Add(1)
+		defer stop()
+		return d.Nack(ctx, false)
+	})
+	if err != nil || attempts.Load() != 1 {
+		t.Fatalf("expected 1 attempt on Nack(false), got %d err=%v", attempts.Load(), err)
+	}
+}
+
+func TestKafkaConsumerDoesNotInheritProducerOnlyOpts(t *testing.T) {
+	opts := consumerClientOpts([]kgo.Opt{
+		kgo.SeedBrokers("localhost:9092"),
+		kgo.TransactionalID("tx-1"),
+		kgo.DefaultProduceTopic("prod"),
+		kgo.RequiredAcks(kgo.AllISRAcks()),
+		kgo.RecordPartitioner(kgo.ManualPartitioner()),
+		kgo.FetchMaxWait(50 * time.Millisecond),
+	}, "grp", "orders")
+	for _, opt := range opts {
+		if _, isProducer := opt.(kgo.ProducerOpt); isProducer {
+			t.Fatalf("producer-only option leaked into consumer options: %T", opt)
+		}
+	}
+}
+
+func TestKafkaInvokerMiddlewareClearsPrincipalStripsSensitiveAndCloudEvents(t *testing.T) {
+	if _, err := New(WithBrokers("localhost:9092"), WithInvokerMiddleware(nil)); err == nil {
+		t.Fatal("nil invoker middleware accepted")
+	}
+	c := cluster(t, 1, "mw-orders")
+	var gotMeta *spi.CallMeta
+	var sawPrincipal bool
+	var gotMsg spi.Message
+	b := newBroker(t,
+		WithBrokers(c.ListenAddrs()...),
+		WithConsumerGroup("mw-grp"),
+		WithInvokerMiddleware(func(next spi.Invoker) spi.Invoker {
+			return func(ctx context.Context, m *spi.CallMeta, v any) (any, error) {
+				gotMeta = m
+				_, sawPrincipal = contract.PrincipalFromContext(ctx)
+				return next(ctx, m, v)
+			}
+		}),
+	)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := b.Publish(ctx, spi.Message{
+		Topic:          "mw-orders",
+		IdempotencyKey: "idem-9",
+		ContentType:    "application/json",
+		TraceParent:    "tp-9",
+		Headers: map[string]string{
+			"Authorization":       "Bearer secret",
+			"Cookie":              "sid=secret",
+			"Proxy-Authorization": "Basic secret",
+			"X-Api-Key":           "k-secret",
+			"Baggage":             "tenant=secret",
+			":authority":          "spoof",
+			"X-Safe":              "ok",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	spoofed, stop := context.WithCancel(contract.ContextWithPrincipal(ctx, contract.Principal{Subject: "spoofed"}))
+	defer stop()
+	err := b.Subscribe(spoofed, "mw-orders", func(_ context.Context, m spi.Message) error {
+		gotMsg = m
+		stop()
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sawPrincipal || gotMeta == nil || gotMeta.HasPrincipal {
+		t.Fatalf("ambient principal leaked: saw=%v meta=%+v", sawPrincipal, gotMeta)
+	}
+	if gotMeta.Transport != "mq" || gotMeta.Operation != "mw-orders" || gotMeta.IdempotencyKey != "idem-9" || gotMeta.TraceParent != "tp-9" {
+		t.Fatalf("unexpected CallMeta: %+v", gotMeta)
+	}
+	for _, k := range []string{"authorization", "cookie", "proxy-authorization", "x-api-key", "baggage", ":authority"} {
+		if _, exists := gotMeta.Metadata[k]; exists {
+			t.Fatalf("CallMeta.Metadata leaked %q", k)
+		}
+	}
+	if gotMeta.Metadata["x-safe"] != "ok" {
+		t.Fatalf("missing x-safe: %+v", gotMeta.Metadata)
+	}
+	if gotMsg.IdempotencyKey != "idem-9" || gotMsg.ContentType != "application/json" ||
+		gotMsg.Headers["ce-idempotencykey"] != "idem-9" || gotMsg.Headers["content-type"] != "application/json" {
+		t.Fatalf("CloudEvents headers mismatch: %+v", gotMsg)
 	}
 }

@@ -2,6 +2,7 @@ package promobs_test
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -9,9 +10,16 @@ import (
 	"testing"
 
 	promobs "github.com/RunningShrimp/ggo/contrib/obs/prom"
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/httpx"
 	"github.com/prometheus/client_golang/prometheus"
 )
+
+type denyAuth struct{}
+
+func (denyAuth) Verify(context.Context, *http.Request) (contract.Principal, error) {
+	return contract.Principal{}, errors.New("unauthorized")
+}
 
 func TestNewMetrics_OptionValidation(t *testing.T) {
 	if _, err := promobs.NewMetrics(nil); err == nil {
@@ -156,5 +164,90 @@ func TestObserveRequestSkipsInvalidUTF8TraceID(t *testing.T) {
 	m.Handler().ServeHTTP(scrape, sreq)
 	if strings.Contains(scrape.Body.String(), "trace_id=") {
 		t.Fatalf("invalid UTF-8 trace_id emitted as exemplar:\n%s", scrape.Body.String())
+	}
+}
+
+func TestMaxRoutesOverflowInvalidUTF8RoutePanicAndPreAuth(t *testing.T) {
+	if _, err := promobs.NewMetrics(promobs.WithMaxRoutes(0)); err == nil {
+		t.Fatal("expected error for non-positive max routes")
+	}
+	m, err := promobs.NewMetrics(promobs.WithGoCollectors(false), promobs.WithMaxRoutes(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ObserveRequest(t.Context(), http.MethodGet, "/r1", 200, 0.01); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ObserveRequest(t.Context(), http.MethodGet, "/r2", 200, 0.01); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ObserveRequest(t.Context(), http.MethodGet, "/r3", 200, 0.01); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ObserveRequest(t.Context(), http.MethodGet, "\xff\xfe", 200, 0.01); err != nil {
+		t.Fatal(err)
+	}
+
+	// Raw panic records status 500 and decrements in_flight.
+	panicMW := m.Middleware()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic("boom")
+	}))
+	func() {
+		defer func() { _ = recover() }()
+		panicMW.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/panic", nil))
+	}()
+
+	scrape := httptest.NewRecorder()
+	m.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := scrape.Body.String()
+	for _, want := range []string{
+		`http_requests_total{method="GET",route="/r1",status="200"} 1`,
+		`http_requests_total{method="GET",route="/r2",status="200"} 1`,
+		`http_requests_total{method="GET",route="OVERFLOW",status="200"} 1`,
+		`http_requests_total{method="GET",route="UNMATCHED",status="200"} 1`,
+		`http_requests_total{method="GET",route="UNMATCHED",status="500"} 1`,
+		`http_requests_in_flight 0`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("metrics missing %q\n---\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, `route="/r3"`) {
+		t.Fatalf("overflow route leaked:\n%s", body)
+	}
+
+	// Pre-auth WithMiddleware captures 401/404/405 with matched route pattern.
+	pm, err := promobs.NewMetrics(promobs.WithGoCollectors(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := httpx.New(
+		httpx.WithMiddleware(pm.Middleware()),
+		httpx.WithAuthVerifier(denyAuth{}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpx.Get(srv, "/secret/{id}", func(context.Context, httpx.Empty) (httpx.Empty, error) {
+		return httpx.Empty{}, nil
+	}, httpx.RequireAuth())
+	if err := srv.Build(); err != nil {
+		t.Fatal(err)
+	}
+	srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/secret/99", nil))
+	srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/missing", nil))
+	srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/secret/99", nil))
+
+	pscrape := httptest.NewRecorder()
+	pm.Handler().ServeHTTP(pscrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	pbody := pscrape.Body.String()
+	for _, want := range []string{
+		`http_requests_total{method="GET",route="/secret/{id}",status="401"} 1`,
+		`http_requests_total{method="GET",route="UNMATCHED",status="404"} 1`,
+		`http_requests_total{method="POST",route="UNMATCHED",status="405"} 1`,
+	} {
+		if !strings.Contains(pbody, want) {
+			t.Fatalf("pre-auth metrics missing %q\n---\n%s", want, pbody)
+		}
 	}
 }

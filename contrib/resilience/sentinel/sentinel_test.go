@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,7 +34,11 @@ func limiter(t *testing.T, opts ...Option) *Limiter {
 
 func TestLimiter(t *testing.T) {
 	spitest.TestLimiter(t, func(t *testing.T) spi.Limiter {
-		return limiter(t, WithRules([]*flow.Rule{{Resource: "a", Threshold: 2}, {Resource: "b", Threshold: 2}, {Resource: "contended", Threshold: 2}}))
+		l := limiter(t, WithRules([]*flow.Rule{{Resource: "a", Threshold: 2}, {Resource: "b", Threshold: 2}, {Resource: "contended", Threshold: 2}}))
+		if err := l.OnStart(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return l
 	})
 	spitest.TestComponentLifecycle(t, func(t *testing.T) host.Component {
 		return limiter(t, WithRuleSource(&source{initial: `[{"resource":"a","threshold":1}]`, events: make(chan spi.ConfigEvent)}))
@@ -94,6 +99,9 @@ func TestSentinelRuleReloadRetainsOldOnInvalid(t *testing.T) {
 
 func TestSentinelMapsToKindRateLimited429(t *testing.T) {
 	l := limiter(t, WithRules([]*flow.Rule{{Resource: "orders", Threshold: 0}}))
+	if err := l.OnStart(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	n := 0
 	call := l.Middleware()(func(_ context.Context, _ *spi.CallMeta, req any) (any, error) { n++; return req, nil })
 	for _, transport := range []string{"http", "grpc", "connect"} {
@@ -114,6 +122,12 @@ func TestRuleIsolationAndCancellation(t *testing.T) {
 	l := limiter(t, WithRules([]*flow.Rule{rule}))
 	rule.Threshold = 5
 	other := limiter(t, WithRules([]*flow.Rule{rule}))
+	if err := l.OnStart(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.OnStart(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if err := l.ReloadRules([]*flow.Rule{rule, nil}); err == nil {
 		t.Fatal("partially valid snapshot accepted")
 	}
@@ -181,6 +195,9 @@ func TestWatchSurvivesStartupContextCancel(t *testing.T) {
 
 func TestReloadRulesDoesNotLeakKnownKeysOnFailure(t *testing.T) {
 	l := limiter(t, WithRules([]*flow.Rule{{Resource: "seed", Threshold: 1}}))
+	if err := l.OnStart(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if err := l.ReloadRules([]*flow.Rule{{Resource: "bad", Threshold: -1}}); err == nil {
 		t.Fatal("expected invalid rule rejected")
 	}
@@ -193,5 +210,121 @@ func TestReloadRulesDoesNotLeakKnownKeysOnFailure(t *testing.T) {
 	}
 	if len(l.known) != 1 || !l.known["seed"] {
 		t.Fatalf("unexpected known keys: %v", l.known)
+	}
+}
+
+type scriptSource struct {
+	mu      sync.Mutex
+	initial string
+	watchFn func(ctx context.Context, call int) (<-chan spi.ConfigEvent, error)
+	calls   int
+}
+
+func (*scriptSource) Name() string { return "script" }
+func (s *scriptSource) Load(context.Context) (spi.ConfigEvent, error) {
+	return snapshot(s.initial), nil
+}
+func (s *scriptSource) Watch(ctx context.Context) (<-chan spi.ConfigEvent, error) {
+	s.mu.Lock()
+	s.calls++
+	call := s.calls
+	fn := s.watchFn
+	s.mu.Unlock()
+	return fn(ctx, call)
+}
+
+func TestWithRulesInstalledInOnStartAndRolledBackOnFailure(t *testing.T) {
+	l := limiter(t, WithRules([]*flow.Rule{{Resource: "orders", Threshold: 2}}))
+	if got := flow.GetRulesOfResource(l.prefix + "orders"); len(got) != 0 {
+		t.Fatalf("expected no global Sentinel rules before OnStart, got %d", len(got))
+	}
+	if _, _, err := l.Allow(t.Context(), "orders"); err == nil {
+		t.Fatal("expected Allow error before OnStart")
+	}
+	if err := l.OnStart(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := flow.GetRulesOfResource(l.prefix + "orders"); len(got) != 1 {
+		t.Fatalf("expected 1 global Sentinel rule after OnStart, got %d", len(got))
+	}
+
+	watchErr := errors.New("watch failed")
+	src := &scriptSource{
+		initial: `[{"resource":"orders","threshold":2}]`,
+		watchFn: func(context.Context, int) (<-chan spi.ConfigEvent, error) {
+			return nil, watchErr
+		},
+	}
+	l2 := limiter(t, WithRuleSource(src))
+	if err := l2.OnStart(t.Context()); !errors.Is(err, watchErr) {
+		t.Fatalf("expected watch error, got %v", err)
+	}
+	if got := flow.GetRulesOfResource(l2.prefix + "orders"); len(got) != 0 {
+		t.Fatalf("expected rules rolled back on OnStart failure, got %d", len(got))
+	}
+}
+
+func TestWatchRewatchesWithBackoffWhenChannelCloses(t *testing.T) {
+	ch1 := make(chan spi.ConfigEvent)
+	ch2 := make(chan spi.ConfigEvent, 1)
+	errs := make(chan error, 4)
+	src := &scriptSource{
+		initial: `[{"resource":"orders","threshold":5}]`,
+		watchFn: func(_ context.Context, call int) (<-chan spi.ConfigEvent, error) {
+			switch call {
+			case 1:
+				return ch1, nil
+			case 2:
+				return nil, errors.New("transient rewatch failure")
+			default:
+				return ch2, nil
+			}
+		},
+	}
+	l := limiter(t, WithRuleSource(src), WithOnError(func(err error) { errs <- err }))
+	if err := l.OnStart(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	close(ch1)
+	select {
+	case err := <-errs:
+		if err == nil {
+			t.Fatal("expected rewatch error callback")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected transient rewatch error reported")
+	}
+	if err := l.Health(t.Context()); err != nil {
+		t.Fatalf("Health must stay healthy during re-watch backoff, got %v", err)
+	}
+	ch2 <- snapshot(`[{"resource":"orders","threshold":0}]`)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		ok, _, err := l.Allow(t.Context(), "orders")
+		if err == nil && !ok {
+			if err := l.Health(t.Context()); err != nil {
+				t.Fatalf("Health failed after re-watch recovery: %v", err)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("rule update after re-watch was not applied")
+}
+
+func TestSentinelNilContextRejected(t *testing.T) {
+	l := limiter(t, WithRules([]*flow.Rule{{Resource: "orders", Threshold: 1}}))
+	var nilCtx context.Context
+	if err := l.OnStart(nilCtx); err == nil {
+		t.Fatal("OnStart accepted nil context")
+	}
+	if err := l.OnStop(nilCtx); err == nil {
+		t.Fatal("OnStop accepted nil context")
+	}
+	if _, _, err := l.Allow(nilCtx, "orders"); err == nil {
+		t.Fatal("Allow accepted nil context")
+	}
+	if err := l.Health(nilCtx); err == nil {
+		t.Fatal("Health accepted nil context")
 	}
 }

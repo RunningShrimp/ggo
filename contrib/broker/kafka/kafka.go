@@ -21,6 +21,7 @@ import (
 	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
 	"github.com/RunningShrimp/ggo/core/spi"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -29,6 +30,7 @@ type config struct {
 	name, group, dlq string
 	brokers          []string
 	opts             []kgo.Opt
+	invokers         []spi.Middleware
 	producer         *kgo.Client
 	limit            int
 	log              *slog.Logger
@@ -64,6 +66,28 @@ func WithDLQTopic(topic string) Option {
 	return option(strings.TrimSpace(topic) != "", func(c *config) { c.dlq = topic })
 }
 func WithLogger(l *slog.Logger) Option { return option(l != nil, func(c *config) { c.log = l }) }
+
+// WithInvokerMiddleware installs SPI middleware invoked around Kafka message handlers.
+func WithInvokerMiddleware(mws ...spi.Middleware) Option {
+	return func(c *config) error {
+		for _, mw := range mws {
+			if mw == nil {
+				return errors.New("kafka: nil invoker middleware")
+			}
+		}
+		c.invokers = append(c.invokers, mws...)
+		return nil
+	}
+}
+
+func isSensitiveHeader(k string) bool {
+	switch k {
+	case "authorization", "cookie", "proxy-authorization", "x-api-key", "baggage":
+		return true
+	default:
+		return false
+	}
+}
 
 type Broker struct {
 	cfg      config
@@ -161,16 +185,13 @@ func (b *Broker) OnStop(ctx context.Context) error {
 			defer close(b.stopDone)
 			defer func() {
 				if rec := recover(); rec != nil {
-					b.cfg.log.ErrorContext(context.WithoutCancel(ctx), "kafka: shutdown panic", "panic", rec)
+					b.cfg.log.ErrorContext(context.WithoutCancel(ctx), "kafka: shutdown panic",
+						"panic", rec, "stack", string(debug.Stack()))
 				}
 			}()
 			<-b.idle
-			flushCtx := ctx
-			var cancel context.CancelFunc
-			if _, ok := flushCtx.Deadline(); !ok || flushCtx.Err() != nil {
-				flushCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				defer cancel()
-			}
+			flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
 			b.closeErr = b.Client().Flush(flushCtx)
 			b.Client().Close()
 		}()
@@ -277,6 +298,59 @@ func (b *Broker) Subscribe(ctx context.Context, topic string, fn func(context.Co
 	})
 }
 
+type topicPartition struct {
+	topic     string
+	partition int32
+}
+
+type partitionBackoff struct {
+	delay    time.Duration
+	resumeAt time.Time
+}
+
+const (
+	minPartitionBackoff = 50 * time.Millisecond
+	maxPartitionBackoff = time.Second
+)
+
+func consumerClientOpts(base []kgo.Opt, group, topic string) []kgo.Opt {
+	out := make([]kgo.Opt, 0, len(base)+4)
+	for _, opt := range base {
+		if _, isProducerOnly := opt.(kgo.ProducerOpt); isProducerOnly {
+			continue
+		}
+		out = append(out, opt)
+	}
+	return append(out,
+		kgo.ConsumerGroup(group),
+		kgo.ConsumeTopics(topic),
+		kgo.DisableAutoCommit(),
+		kgo.BlockRebalanceOnPoll(),
+	)
+}
+
+func (b *Broker) invoke(ctx context.Context, msg spi.Message, fn spi.Invoker, req any) error {
+	ctx = contract.ClearPrincipal(ctx)
+	fields := make(map[string]string, len(msg.Headers))
+	for k, v := range msg.Headers {
+		lk := strings.ToLower(k)
+		if strings.HasPrefix(lk, ":") || isSensitiveHeader(lk) {
+			continue
+		}
+		fields[lk] = v
+	}
+	m := &spi.CallMeta{
+		Transport:      "mq",
+		Operation:      msg.Topic,
+		Metadata:       fields,
+		IdempotencyKey: msg.IdempotencyKey,
+		TraceParent:    cmp.Or(msg.TraceParent, fields["traceparent"]),
+	}
+	m.Principal, m.HasPrincipal = contract.PrincipalFromContext(ctx)
+	_, err := spi.Chain(fn, b.cfg.invokers...)(ctx, m, req)
+	return err
+}
+
 func (b *Broker) SubscribeDelivery(ctx context.Context, topic string, fn func(context.Context, spi.Delivery) error, opts ...spi.SubscribeOption) error {
 	if topic == "" || fn == nil {
 		return errors.New("kafka: topic and handler required")
@@ -300,18 +374,75 @@ func (b *Broker) SubscribeDelivery(ctx context.Context, topic string, fn func(co
 	pull, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(b.pulls, cancel)()
-	clientOpts := append(slices.Clone(b.cfg.opts), kgo.ConsumerGroup(o.ConsumerGroup), kgo.ConsumeTopics(topic), kgo.DisableAutoCommit(), kgo.BlockRebalanceOnPoll())
+	clientOpts := consumerClientOpts(b.cfg.opts, o.ConsumerGroup, topic)
+	var assignMu sync.Mutex
+	assigned := make(map[topicPartition]struct{})
+	paused := make(map[topicPartition]time.Time)
+	backoffs := make(map[topicPartition]partitionBackoff)
+	removePartitions := func(parts map[string][]int32) {
+		assignMu.Lock()
+		for t, ps := range parts {
+			for _, p := range ps {
+				tp := topicPartition{topic: t, partition: p}
+				delete(assigned, tp)
+				delete(paused, tp)
+				delete(backoffs, tp)
+			}
+		}
+		assignMu.Unlock()
+	}
+	clientOpts = append(clientOpts,
+		kgo.OnPartitionsAssigned(func(_ context.Context, _ *kgo.Client, parts map[string][]int32) {
+			assignMu.Lock()
+			for t, ps := range parts {
+				for _, p := range ps {
+					assigned[topicPartition{topic: t, partition: p}] = struct{}{}
+				}
+			}
+			assignMu.Unlock()
+		}),
+		kgo.OnPartitionsRevoked(func(_ context.Context, _ *kgo.Client, parts map[string][]int32) {
+			removePartitions(parts)
+		}),
+		kgo.OnPartitionsLost(func(_ context.Context, _ *kgo.Client, parts map[string][]int32) {
+			removePartitions(parts)
+		}),
+	)
 	cl, err := kgo.NewClient(clientOpts...)
 	if err != nil {
 		return fmt.Errorf("kafka: consumer: %w", err)
 	}
 	defer cl.CloseAllowingRebalance()
 	for pull.Err() == nil {
-		fs := cl.PollRecords(pull, o.Prefetch)
+		earliest, allPaused := resumeDuePartitions(cl, &assignMu, assigned, paused)
+		if allPaused {
+			timer := time.NewTimer(max(time.Until(earliest), 0))
+			select {
+			case <-pull.Done():
+				timer.Stop()
+				return nil
+			case <-timer.C:
+			}
+			continue
+		}
+		pollCtx := pull
+		var stopPoll context.CancelFunc
+		if !earliest.IsZero() {
+			pollCtx, stopPoll = context.WithDeadline(pull, earliest)
+		}
+		fs := cl.PollRecords(pollCtx, o.Prefetch)
+		pollTimedOut := stopPoll != nil && errors.Is(pollCtx.Err(), context.DeadlineExceeded)
+		if stopPoll != nil {
+			stopPoll()
+		}
 		if pull.Err() != nil {
 			return nil
 		}
-		if err = fs.Err(); err != nil {
+		if pollTimedOut && fs.NumRecords() == 0 {
+			cl.AllowRebalance()
+			continue
+		}
+		if err = fs.Err(); err != nil && !pollTimedOut {
 			if fatalErr := b.checkFetchErrors(ctx, fs); fatalErr != nil {
 				return fatalErr
 			}
@@ -325,19 +456,95 @@ func (b *Broker) SubscribeDelivery(ctx context.Context, topic string, fn func(co
 				continue
 			}
 		}
-		err = b.process(ctx, cl, fs, fn, min(b.cfg.limit, o.Concurrency, o.Prefetch))
+		rewind, progressed, procErr := b.process(ctx, cl, fs, fn, min(b.cfg.limit, o.Concurrency, o.Prefetch))
+		assignMu.Lock()
+		for _, tp := range progressed {
+			delete(backoffs, tp)
+		}
+		if len(rewind) > 0 && pull.Err() == nil {
+			cl.SetOffsets(rewind)
+			toPause := make(map[string][]int32, len(rewind))
+			now := time.Now()
+			for t, parts := range rewind {
+				for p := range parts {
+					tp := topicPartition{topic: t, partition: p}
+					delay := minPartitionBackoff
+					if prev, ok := backoffs[tp]; ok {
+						delay = min(prev.delay*2, maxPartitionBackoff)
+					}
+					until := now.Add(delay)
+					backoffs[tp] = partitionBackoff{delay: delay, resumeAt: until}
+					paused[tp] = until
+					toPause[t] = append(toPause[t], p)
+				}
+			}
+			cl.PauseFetchPartitions(toPause)
+		}
+		assignMu.Unlock()
 		cl.AllowRebalance()
-		if err != nil {
-			return err
+		if procErr != nil {
+			return procErr
 		}
 	}
 	return nil
 }
 
+func resumeDuePartitions(
+	cl *kgo.Client,
+	mu *sync.Mutex,
+	assigned map[topicPartition]struct{},
+	paused map[topicPartition]time.Time,
+) (earliest time.Time, allPaused bool) {
+	mu.Lock()
+	if len(paused) == 0 {
+		mu.Unlock()
+		return time.Time{}, false
+	}
+	now := time.Now()
+	toResume := make(map[string][]int32)
+	for tp, until := range paused {
+		if !now.Before(until) {
+			toResume[tp.topic] = append(toResume[tp.topic], tp.partition)
+			delete(paused, tp)
+		} else if earliest.IsZero() || until.Before(earliest) {
+			earliest = until
+		}
+	}
+	allPaused = len(assigned) > 0 && len(paused) >= len(assigned) && !earliest.IsZero()
+	mu.Unlock()
+	if len(toResume) > 0 {
+		cl.ResumeFetchPartitions(toResume)
+	}
+	return earliest, allPaused
+}
+
+func isFatalFetchError(err error) bool {
+	if errors.Is(err, kgo.ErrClientClosed) {
+		return true
+	}
+	for _, sentinel := range []*kerr.Error{
+		kerr.TopicAuthorizationFailed,
+		kerr.GroupAuthorizationFailed,
+		kerr.ClusterAuthorizationFailed,
+		kerr.TransactionalIDAuthorizationFailed,
+		kerr.DelegationTokenAuthorizationFailed,
+		kerr.SaslAuthenticationFailed,
+		kerr.UnsupportedSaslMechanism,
+		kerr.IllegalSaslState,
+		kerr.InvalidTopicException,
+		kerr.SecurityDisabled,
+	} {
+		if errors.Is(err, sentinel) {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *Broker) checkFetchErrors(ctx context.Context, fs kgo.Fetches) error {
 	for _, fe := range fs.Errors() {
-		if errors.Is(fe.Err, kgo.ErrClientClosed) {
-			return fmt.Errorf("kafka: fetch: %w", fe.Err)
+		if isFatalFetchError(fe.Err) {
+			return fmt.Errorf("kafka: fatal fetch error %s[%d]: %w", fe.Topic, fe.Partition, fe.Err)
 		}
 		b.cfg.log.WarnContext(ctx, "kafka: transient fetch error",
 			"topic", fe.Topic, "partition", fe.Partition, "error", fe.Err)
@@ -345,16 +552,24 @@ func (b *Broker) checkFetchErrors(ctx context.Context, fs kgo.Fetches) error {
 	return nil
 }
 
-// Serialize each partition independently. If a handler fails, keep the
-// unacknowledged suffix uncommitted and surface the failure to the subscriber.
-func (b *Broker) process(ctx context.Context, cl *kgo.Client, fs kgo.Fetches, fn func(context.Context, spi.Delivery) error, limit int) error {
+// Serialize each partition independently. If a handler fails without a DLQ,
+// commit only the contiguous acknowledged prefix and rewind that partition.
+func (b *Broker) process(
+	ctx context.Context,
+	cl *kgo.Client,
+	fs kgo.Fetches,
+	fn func(context.Context, spi.Delivery) error,
+	limit int,
+) (map[string]map[int32]kgo.EpochOffset, []topicPartition, error) {
 	groups := make(map[int32][]*kgo.Record)
 	fs.EachRecord(func(r *kgo.Record) { groups[r.Partition] = append(groups[r.Partition], r) })
 	slots := make(chan struct{}, min(limit, len(groups)))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	var last []*kgo.Record
+	var progressed []topicPartition
 	var failures []error
+	var rewind map[string]map[int32]kgo.EpochOffset
 	for _, batch := range groups {
 		slots <- struct{}{}
 		select {
@@ -369,13 +584,30 @@ func (b *Broker) process(ctx context.Context, cl *kgo.Client, fs kgo.Fetches, fn
 		wg.Go(func() {
 			var err error
 			var prefix *kgo.Record
+			var retryRec *kgo.Record
 			defer func() {
 				if rec := recover(); rec != nil {
+					b.cfg.log.ErrorContext(ctx, "kafka: worker panic", "panic", rec, "stack", string(debug.Stack()))
 					err = fmt.Errorf("kafka: worker panic: %v", rec)
 				}
 				mu.Lock()
 				if prefix != nil {
 					last = append(last, prefix)
+					if retryRec == nil {
+						progressed = append(progressed, topicPartition{topic: prefix.Topic, partition: prefix.Partition})
+					}
+				}
+				if retryRec != nil {
+					if rewind == nil {
+						rewind = make(map[string]map[int32]kgo.EpochOffset)
+					}
+					if rewind[retryRec.Topic] == nil {
+						rewind[retryRec.Topic] = make(map[int32]kgo.EpochOffset)
+					}
+					rewind[retryRec.Topic][retryRec.Partition] = kgo.EpochOffset{
+						Offset: retryRec.Offset,
+						Epoch:  retryRec.LeaderEpoch,
+					}
 				}
 				if err != nil {
 					failures = append(failures, err)
@@ -388,10 +620,17 @@ func (b *Broker) process(ctx context.Context, cl *kgo.Client, fs kgo.Fetches, fn
 				if ctx.Err() != nil || b.pulls.Err() != nil {
 					return
 				}
-				if err = b.handle(ctx, r, fn); err != nil {
+				advance, retryLater, hErr := b.handle(ctx, r, fn)
+				if advance {
+					prefix = r
+					continue
+				}
+				if retryLater {
+					retryRec = r
 					return
 				}
-				prefix = r
+				err = hErr
+				return
 			}
 		})
 	}
@@ -405,50 +644,86 @@ func (b *Broker) process(ctx context.Context, cl *kgo.Client, fs kgo.Fetches, fn
 			failures = append(failures, fmt.Errorf("kafka: commit: %w", err))
 		}
 	}
-	return errors.Join(failures...)
+	return rewind, progressed, errors.Join(failures...)
 }
 
-func (b *Broker) handle(ctx context.Context, r *kgo.Record, fn func(context.Context, spi.Delivery) error) error {
+func (b *Broker) handle(ctx context.Context, r *kgo.Record, fn func(context.Context, spi.Delivery) error) (advance, retryLater bool, err error) {
 	for attempt := 0; ; attempt++ {
 		d := &delivery{msg: decode(r)}
-		err := func() (err error) {
+		callErr := func() (err error) {
 			defer func() {
 				if rec := recover(); rec != nil {
-					b.cfg.log.ErrorContext(ctx, "Kafka handler panic", "topic", r.Topic, "stack", string(debug.Stack()))
+					b.cfg.log.ErrorContext(ctx, "kafka: handler panic",
+						"topic", r.Topic, "partition", r.Partition, "offset", r.Offset,
+						"panic", rec, "stack", string(debug.Stack()))
 					err = errors.New("kafka: handler panic")
 				}
 			}()
-			return fn(ctx, d)
+			return b.invoke(ctx, d.msg, func(ctx context.Context, _ *spi.CallMeta, v any) (any, error) {
+				return nil, fn(ctx, v.(spi.Delivery))
+			}, d)
 		}()
 		state := d.state.Load()
-		if err == nil && state == acked {
-			return nil
+		if state == acked {
+			if callErr != nil {
+				b.cfg.log.WarnContext(ctx, "kafka: handler returned error after ack",
+					"topic", r.Topic, "partition", r.Partition, "offset", r.Offset, "error", callErr)
+			}
+			return true, false, nil
 		}
-		if err == nil && state == rejected && b.cfg.dlq == "" {
-			return nil
+		// Never dead-letter or commit offsets when shutting down or canceled.
+		if ctx.Err() != nil || b.pulls.Err() != nil {
+			return false, false, nil
 		}
-		if ctx.Err() == nil && (state == retry || (err != nil && state == 0)) && attempt < 2 {
+		if state == rejected {
+			return b.deadLetterOrSkip(ctx, r, callErr)
+		}
+		if state == 0 && callErr == nil {
+			return false, false, fmt.Errorf("kafka: unsettled %s[%d] offset %d", r.Topic, r.Partition, r.Offset)
+		}
+		if attempt < 2 {
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return false, false, nil
 			case <-b.pulls.Done():
-				return context.Canceled
+				return false, false, nil
 			case <-time.After(time.Duration(attempt+1) * 10 * time.Millisecond):
 				continue
 			}
 		}
-		if b.cfg.dlq != "" && r.Topic != b.cfg.dlq && state != acked {
-			dead := decode(r)
-			dead.Topic = b.cfg.dlq
-			dead.Headers["x-original-topic"] = r.Topic
-			if sendErr := b.send(ctx, dead); sendErr != nil {
-				return errors.Join(err, fmt.Errorf("kafka: DLQ: %w", sendErr))
-			}
-			return nil
+		if ctx.Err() != nil || b.pulls.Err() != nil {
+			return false, false, nil
 		}
-		if err != nil {
-			return err
+		if b.cfg.dlq != "" && r.Topic != b.cfg.dlq {
+			return b.deadLetterOrSkip(ctx, r, callErr)
 		}
-		return fmt.Errorf("kafka: unsettled %s[%d] offset %d", r.Topic, r.Partition, r.Offset)
+		b.cfg.log.WarnContext(ctx, "kafka: handler failed without DLQ, rewinding partition",
+			"topic", r.Topic, "partition", r.Partition, "offset", r.Offset, "error", callErr)
+		return false, true, nil
 	}
+}
+
+func (b *Broker) deadLetterOrSkip(ctx context.Context, r *kgo.Record, cause error) (advance, retryLater bool, err error) {
+	if ctx.Err() != nil || b.pulls.Err() != nil {
+		return false, false, nil
+	}
+	if b.cfg.dlq == "" || r.Topic == b.cfg.dlq {
+		if cause != nil {
+			b.cfg.log.WarnContext(ctx, "kafka: rejected message skipped without DLQ",
+				"topic", r.Topic, "partition", r.Partition, "offset", r.Offset, "error", cause)
+		}
+		return true, false, nil
+	}
+	dead := decode(r)
+	dead.Topic = b.cfg.dlq
+	dead.Headers["x-original-topic"] = r.Topic
+	if sendErr := b.send(ctx, dead); sendErr != nil {
+		if ctx.Err() != nil || b.pulls.Err() != nil {
+			return false, false, nil
+		}
+		b.cfg.log.ErrorContext(ctx, "kafka: DLQ publish failed, rewinding partition",
+			"topic", r.Topic, "dlq", b.cfg.dlq, "partition", r.Partition, "offset", r.Offset, "error", sendErr)
+		return false, true, nil
+	}
+	return true, false, nil
 }

@@ -1,14 +1,13 @@
 // Package redislimit adapts github.com/redis/go-redis/v9 to core/spi.Limiter
 // (atomic Lua GCRA rate limiting using Redis server TIME), core/host.Component,
-// and spi.Locker (fenced leases with optional automatic renewal).
+// and core/spi.Locker (fenced leases with optional automatic renewal).
 package redislimit
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"sync"
 	"time"
@@ -50,14 +49,6 @@ redis.call('SET', KEYS[1], string.format('%.0f', new_tat), 'PX', string.format('
 return {1, 0}
 `
 
-// unlockLua releases a lock only if the caller still owns the token.
-const unlockLua = `
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-  return redis.call('DEL', KEYS[1])
-end
-return 0
-`
-
 var (
 	_ spi.Limiter        = (*Limiter)(nil)
 	_ host.Component     = (*Limiter)(nil)
@@ -70,7 +61,6 @@ type redisClient interface {
 	Ping(ctx context.Context) error
 	Close() error
 	Eval(ctx context.Context, script string, keys []string, args ...any) (any, error)
-	SetNX(ctx context.Context, key string, value any, expiration time.Duration) (bool, error)
 }
 
 type goRedisAdapter struct {
@@ -82,11 +72,8 @@ func (a goRedisAdapter) Close() error                   { return a.rdb.Close() }
 func (a goRedisAdapter) Eval(ctx context.Context, script string, keys []string, args ...any) (any, error) {
 	return a.rdb.Eval(ctx, script, keys, args...).Result()
 }
-func (a goRedisAdapter) SetNX(ctx context.Context, key string, value any, expiration time.Duration) (bool, error) {
-	return a.rdb.SetNX(ctx, key, value, expiration).Result()
-}
 
-// Option configures a Redis GCRA Limiter and Lock provider.
+// Option configures a Redis GCRA Limiter.
 type Option func(*config) error
 
 type config struct {
@@ -99,6 +86,7 @@ type config struct {
 	client   redisClient
 }
 
+// WithName sets the component name reported to host.Host.
 func WithName(name string) Option {
 	return func(c *config) error {
 		if name == "" {
@@ -109,6 +97,9 @@ func WithName(name string) Option {
 	}
 }
 
+// WithAddr configures a plain unauthenticated TCP Redis address.
+// For password auth, TLS, custom timeouts, or cluster/sentinel setups, pass a
+// pre-configured client via WithClient.
 func WithAddr(addr string) Option {
 	return func(c *config) error {
 		if addr == "" {
@@ -119,6 +110,7 @@ func WithAddr(addr string) Option {
 	}
 }
 
+// WithPrefix sets the Redis key prefix for rate-limit buckets.
 func WithPrefix(prefix string) Option {
 	return func(c *config) error {
 		c.prefix = prefix
@@ -126,6 +118,7 @@ func WithPrefix(prefix string) Option {
 	}
 }
 
+// WithRate sets the steady-state refill rate in requests per second.
 func WithRate(rps float64) Option {
 	return func(c *config) error {
 		if rps <= 0 || math.IsNaN(rps) || math.IsInf(rps, 0) {
@@ -136,6 +129,7 @@ func WithRate(rps float64) Option {
 	}
 }
 
+// WithBurst sets the maximum burst capacity per key.
 func WithBurst(burst int) Option {
 	return func(c *config) error {
 		if burst <= 0 {
@@ -147,6 +141,7 @@ func WithBurst(burst int) Option {
 }
 
 // WithFailOpen explicitly toggles fail-open behavior on Redis errors.
+// When enabled, Allow logs the error once and returns (true, 0, nil).
 // The default is false (fail-closed).
 func WithFailOpen(failOpen bool) Option {
 	return func(c *config) error {
@@ -155,6 +150,7 @@ func WithFailOpen(failOpen bool) Option {
 	}
 }
 
+// WithClient borrows a caller-managed Redis client. OnStop will not close it.
 func WithClient(rdb redis.UniversalClient) Option {
 	return func(c *config) error {
 		if contract.IsNil(rdb) {
@@ -175,13 +171,14 @@ func withClient(cl redisClient) Option {
 	}
 }
 
-// Limiter implements spi.Limiter (GCRA), host.Component, and TryLock.
+// Limiter implements spi.Limiter (GCRA) and host.Component over Redis.
 type Limiter struct {
 	cfg            config
 	emissionMicros int64
 	burstMicros    int64
 	mu             sync.Mutex
 	client         redisClient
+	ownedClient    bool
 	closed         bool
 }
 
@@ -224,10 +221,12 @@ func New(opts ...Option) (*Limiter, error) {
 	}, nil
 }
 
+// Name returns the configured component name.
 func (l *Limiter) Name() string { return l.cfg.name }
 
 // Client returns the current native client without opening a connection.
-// The limiter owns the client and closes it during OnStop.
+// Clients created from WithAddr are closed during OnStop; clients injected via
+// WithClient remain owned by the caller.
 func (l *Limiter) Client() redis.UniversalClient {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -238,7 +237,11 @@ func (l *Limiter) Client() redis.UniversalClient {
 	return adapter.rdb
 }
 
+// OnStart ensures a Redis client exists and verifies connectivity with Ping.
 func (l *Limiter) OnStart(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("redislimit: nil context")
+	}
 	cl, err := l.ensureClient()
 	if err != nil {
 		return err
@@ -249,6 +252,7 @@ func (l *Limiter) OnStart(ctx context.Context) error {
 	return nil
 }
 
+// OnStop closes the Redis client if it was created by this Limiter.
 func (l *Limiter) OnStop(_ context.Context) error {
 	l.mu.Lock()
 	if l.closed {
@@ -257,8 +261,9 @@ func (l *Limiter) OnStop(_ context.Context) error {
 	}
 	l.closed = true
 	cl := l.client
+	owned := l.ownedClient
 	l.mu.Unlock()
-	if cl != nil {
+	if owned && cl != nil {
 		if err := cl.Close(); err != nil {
 			return fmt.Errorf("redislimit: close: %w", err)
 		}
@@ -266,7 +271,11 @@ func (l *Limiter) OnStop(_ context.Context) error {
 	return nil
 }
 
+// Health pings Redis to verify readiness.
 func (l *Limiter) Health(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("redislimit: nil context")
+	}
 	cl, err := l.ensureClient()
 	if err != nil {
 		return err
@@ -277,27 +286,31 @@ func (l *Limiter) Health(ctx context.Context) error {
 	return nil
 }
 
-// Allow checks GCRA quota for key. On Redis errors, returns (cfg.failOpen, 0, err).
+// Allow checks GCRA quota for key. On Redis errors with WithFailOpen(true), it
+// logs the error once and returns (true, 0, nil); otherwise it returns (false, 0, err).
 func (l *Limiter) Allow(ctx context.Context, key string) (bool, time.Duration, error) {
+	if ctx == nil {
+		return false, 0, errors.New("redislimit: nil context")
+	}
 	if key == "" {
 		return false, 0, errors.New("redislimit: key must be non-empty")
 	}
 	cl, err := l.ensureClient()
 	if err != nil {
-		return l.cfg.failOpen, 0, err
+		return l.failOrErr(ctx, key, err)
 	}
 	res, err := cl.Eval(ctx, gcraLua, []string{l.cfg.prefix + key}, l.emissionMicros, l.burstMicros)
 	if err != nil {
-		return l.cfg.failOpen, 0, fmt.Errorf("redislimit: gcra eval: %w", err)
+		return l.failOrErr(ctx, key, fmt.Errorf("redislimit: gcra eval: %w", err))
 	}
 	vals, ok := res.([]any)
 	if !ok || len(vals) != 2 {
-		return l.cfg.failOpen, 0, fmt.Errorf("redislimit: unexpected gcra response %T", res)
+		return l.failOrErr(ctx, key, fmt.Errorf("redislimit: unexpected gcra response %T", res))
 	}
 	allowed, ok1 := vals[0].(int64)
 	retryMicros, ok2 := vals[1].(int64)
 	if !ok1 || !ok2 {
-		return l.cfg.failOpen, 0, errors.New("redislimit: invalid gcra response element types")
+		return l.failOrErr(ctx, key, errors.New("redislimit: invalid gcra response element types"))
 	}
 	if allowed == 1 {
 		return true, 0, nil
@@ -305,58 +318,12 @@ func (l *Limiter) Allow(ctx context.Context, key string) (bool, time.Duration, e
 	return false, time.Duration(retryMicros) * time.Microsecond, nil
 }
 
-// Lock represents an acquired distributed idempotency lock tied to an owner token.
-type Lock struct {
-	client redisClient
-	key    string
-	token  string
-}
-
-// Unlock releases the lock only if this caller still owns its token.
-//
-// Deprecated: use spi.Lease.Release on leases obtained from NewLocker.
-func (lk *Lock) Unlock(ctx context.Context) error {
-	if lk == nil || lk.client == nil {
-		return nil
+func (l *Limiter) failOrErr(ctx context.Context, key string, err error) (bool, time.Duration, error) {
+	if l.cfg.failOpen {
+		slog.WarnContext(ctx, "redislimit: fail-open on error", "key", key, "err", err)
+		return true, 0, nil
 	}
-	if _, err := lk.client.Eval(ctx, unlockLua, []string{lk.key}, lk.token); err != nil {
-		return fmt.Errorf("redislimit: unlock %s: %w", lk.key, err)
-	}
-	return nil
-}
-
-// TryLock attempts to acquire an idempotency lock with a unique random owner token.
-//
-// Deprecated: use NewLocker implementing spi.Locker.
-func (l *Limiter) TryLock(ctx context.Context, key string, ttl time.Duration) (*Lock, bool, error) {
-	if key == "" || ttl <= 0 {
-		return nil, false, errors.New("redislimit: key must be non-empty and ttl must be positive")
-	}
-	cl, err := l.ensureClient()
-	if err != nil {
-		return nil, false, err
-	}
-	token, err := randomToken()
-	if err != nil {
-		return nil, false, err
-	}
-	fullKey := l.cfg.prefix + key
-	ok, err := cl.SetNX(ctx, fullKey, token, ttl)
-	if err != nil {
-		return nil, false, fmt.Errorf("redislimit: trylock %s: %w", fullKey, err)
-	}
-	if !ok {
-		return nil, false, nil
-	}
-	return &Lock{client: cl, key: fullKey, token: token}, true, nil
-}
-
-func randomToken() (string, error) {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", fmt.Errorf("redislimit: generate lock token: %w", err)
-	}
-	return hex.EncodeToString(b[:]), nil
+	return false, 0, err
 }
 
 func (l *Limiter) ensureClient() (redisClient, error) {
@@ -370,5 +337,6 @@ func (l *Limiter) ensureClient() (redisClient, error) {
 	}
 	rdb := redis.NewClient(&redis.Options{Addr: l.cfg.addr})
 	l.client = goRedisAdapter{rdb: rdb}
+	l.ownedClient = true
 	return l.client, nil
 }

@@ -1,12 +1,17 @@
 package connecttransport
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -373,4 +378,319 @@ func TestConnectMountRespectsSmallMaxRecvBytes(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, proc, strings.NewReader(strings.Repeat("x", 100)))
 	req.Header.Set("Content-Type", "application/json")
 	s.ServeHTTP(rr, req)
+}
+
+type syncBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuf) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuf) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestConnectMountStreamOver4MiBWithoutServerMwAndRecordPrincipal(t *testing.T) {
+	var logs syncBuf
+	var postAuthCalls, invokerCalls atomic.Int32
+	s, err := httpx.New(
+		httpx.WithMaxBodyBytes(1024),
+		httpx.WithWriteTimeout(0),
+		httpx.WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))),
+		httpx.WithPostAuthMiddleware(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				postAuthCalls.Add(1)
+				next.ServeHTTP(w, r)
+			})
+		}),
+		httpx.WithInvokerMiddleware(func(next spi.Invoker) spi.Invoker {
+			return func(ctx context.Context, m *spi.CallMeta, msg any) (any, error) {
+				invokerCalls.Add(1)
+				return next(ctx, m, msg)
+			}
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := new(auth)
+	a := adapter(t,
+		WithAuthenticator(v),
+		WithProcedurePolicy(proc, ProcedurePolicy{Policy: contract.PolicyRequireAuth}),
+		WithMaxRecvBytes(2<<20),
+	)
+	h := connect.NewClientStreamHandler(proc, func(_ context.Context, req *connect.ClientStream[str]) (*connect.Response[str], error) {
+		var total int
+		for req.Receive() {
+			total += len(req.Msg().Value)
+		}
+		if err := req.Err(); err != nil {
+			return nil, err
+		}
+		return connect.NewResponse(wrapperspb.String(fmt.Sprintf("%d", total))), nil
+	}, a.HandlerOptions()...)
+	if err := a.Mount(s, "/demo.Echo/", h); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s)
+	defer ts.Close()
+
+	chunk := strings.Repeat("a", 1<<20)
+	c := connect.NewClient[str, str](ts.Client(), ts.URL+proc)
+	stream := c.CallClientStream(t.Context())
+	stream.RequestHeader().Set("Authorization", "Bearer token")
+	stream.RequestHeader().Set("X-Data", "sent")
+	for range 5 {
+		if err := stream.Send(wrapperspb.String(chunk)); err != nil {
+			t.Fatalf("send chunk: %v", err)
+		}
+	}
+	resp, err := stream.CloseAndReceive()
+	if err != nil {
+		t.Fatalf("cumulative >4MiB stream failed: %v", err)
+	}
+	if resp.Msg.Value != fmt.Sprintf("%d", 5<<20) {
+		t.Fatalf("got total %q, want %d", resp.Msg.Value, 5<<20)
+	}
+	if postAuthCalls.Load() != 0 || invokerCalls.Load() != 0 {
+		t.Fatalf("server middleware ran on mounted Connect transport: post=%d inv=%d",
+			postAuthCalls.Load(), invokerCalls.Load())
+	}
+	if !strings.Contains(logs.String(), `"principal":"amy"`) {
+		t.Fatalf("access log missing recorded principal: %s", logs.String())
+	}
+}
+
+func TestConnectPanicLogsValueAndStack(t *testing.T) {
+	var logs syncBuf
+	a := adapter(t,
+		WithProcedurePolicy(proc, ProcedurePolicy{Policy: contract.PolicyPublic}),
+		WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))),
+	)
+	i := interceptor{a}
+	_, err := i.invoke(t.Context(), proc, http.Header{}, connect.Peer{}, nil, func(context.Context, *spi.CallMeta, any) (any, error) {
+		panic("boom-detail")
+	})
+	if connect.CodeOf(err) != connect.CodeInternal || strings.Contains(err.Error(), "boom-detail") {
+		t.Fatalf("unexpected panic error: %v", err)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "boom-detail") || !strings.Contains(out, `"stack":`) {
+		t.Fatalf("panic log missing value or stack: %s", out)
+	}
+}
+
+func TestConnectMetadataStripsSensitiveHeaders(t *testing.T) {
+	var gotMeta map[string]string
+	a := adapter(t,
+		WithProcedurePolicy(proc, ProcedurePolicy{Policy: contract.PolicyPublic}),
+		WithMiddleware(func(next spi.Invoker) spi.Invoker {
+			return func(ctx context.Context, m *spi.CallMeta, msg any) (any, error) {
+				gotMeta = m.Metadata
+				return next(ctx, m, msg)
+			}
+		}),
+	)
+	i := interceptor{a}
+	h := http.Header{}
+	h.Set("Authorization", "Bearer secret")
+	h.Set("Cookie", "sid=secret")
+	h.Set("Proxy-Authorization", "Basic secret")
+	h.Set("X-Api-Key", "api-secret")
+	h.Set("Baggage", "tenant=secret")
+	h.Set("X-Valid", "ok")
+	if _, err := i.invoke(t.Context(), proc, h, connect.Peer{}, nil, func(context.Context, *spi.CallMeta, any) (any, error) {
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"authorization", "cookie", "proxy-authorization", "x-api-key", "baggage"} {
+		if _, exists := gotMeta[k]; exists {
+			t.Fatalf("CallMeta.Metadata leaked sensitive header %q", k)
+		}
+	}
+	if gotMeta["x-valid"] != "ok" {
+		t.Fatalf("missing x-valid: %+v", gotMeta)
+	}
+}
+
+func TestConnectErrorSanitizesWrappedAndMapsTimeoutCanceledWithCause(t *testing.T) {
+	for _, tc := range []struct {
+		code connect.Code
+		want connect.Code
+		msg  string
+	}{
+		{connect.CodeInternal, connect.CodeInternal, "internal server error"},
+		{connect.CodeUnknown, connect.CodeInternal, "internal server error"},
+		{connect.CodeDataLoss, connect.CodeInternal, "internal server error"},
+		{connect.CodeUnavailable, connect.CodeUnavailable, "service unavailable"},
+		{connect.CodeDeadlineExceeded, connect.CodeDeadlineExceeded, "deadline exceeded"},
+		{connect.CodeCanceled, connect.CodeCanceled, "request canceled"},
+	} {
+		raw := fmt.Errorf("downstream: %w", connect.NewError(tc.code, errors.New("secret-host:5432")))
+		got := ToConnectError(raw, nil)
+		if got.Code() != tc.want || got.Message() != tc.msg || strings.Contains(got.Message(), "secret-host") {
+			t.Fatalf("code=%v got=%v", tc.code, got)
+		}
+	}
+	wrappedPub := fmt.Errorf("downstream: %w", connect.NewError(connect.CodeNotFound, errors.New("internal table missing")))
+	if got := ToConnectError(wrappedPub, nil); got.Code() != connect.CodeInternal || strings.Contains(got.Message(), "table") {
+		t.Fatalf("wrapped downstream NotFound leaked: %v", got)
+	}
+
+	dlErr := connect.NewError(connect.CodeDeadlineExceeded, errors.New("rpc timeout"))
+	gotDL := FromConnectError(dlErr)
+	if gotDL.Kind() != contract.KindUnavailable || gotDL.Code() != "GATEWAY_TIMEOUT" || !errors.Is(gotDL, dlErr) {
+		t.Fatalf("FromConnectError DeadlineExceeded: %+v unwrap=%v", gotDL, errors.Unwrap(gotDL))
+	}
+	cancelErr := connect.NewError(connect.CodeCanceled, errors.New("client gone"))
+	gotCancel := FromConnectError(cancelErr)
+	if gotCancel.Kind() != contract.KindUnknown || gotCancel.Code() != "REQUEST_CANCELED" || !errors.Is(gotCancel, cancelErr) {
+		t.Fatalf("FromConnectError Canceled: %+v unwrap=%v", gotCancel, errors.Unwrap(gotCancel))
+	}
+	nfErr := connect.NewError(connect.CodeNotFound, errors.New("missing"))
+	if gotNF := FromConnectError(nfErr); gotNF.Kind() != contract.KindNotFound || !errors.Is(gotNF, nfErr) {
+		t.Fatalf("FromConnectError NotFound missing cause: %+v", gotNF)
+	}
+}
+
+type failingAuth struct{ err error }
+
+func (f failingAuth) Authenticate(context.Context, contract.Credentials) (contract.Principal, error) {
+	return contract.Principal{}, f.err
+}
+
+func TestConnectNonContractVerifierErrorNormalizesTo401(t *testing.T) {
+	a := adapter(t,
+		WithAuthenticator(failingAuth{err: errors.New("jwt parse panic detail")}),
+		WithProcedurePolicy(proc, ProcedurePolicy{Policy: contract.PolicyRequireAuth}),
+	)
+	s, err := httpx.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Mount(s, "/demo.Echo/", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("handler reached")
+	})); err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+	s.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, proc, nil))
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected HTTP 401, got %d", rr.Code)
+	}
+	_, authErr := a.authorize(t.Context(), proc, http.Header{}, "127.0.0.1:1234", nil)
+	ce := ToConnectError(authErr, nil)
+	if ce.Code() != connect.CodeUnauthenticated || strings.Contains(ce.Message(), "jwt parse") {
+		t.Fatalf("expected sanitized CodeUnauthenticated, got %v", ce)
+	}
+}
+
+func TestConnectWrapUnaryPassesTransformedMessage(t *testing.T) {
+	a := adapter(t,
+		WithProcedurePolicy(proc, ProcedurePolicy{Policy: contract.PolicyPublic}),
+		WithMiddleware(func(next spi.Invoker) spi.Invoker {
+			return func(ctx context.Context, m *spi.CallMeta, _ any) (any, error) {
+				return next(ctx, m, wrapperspb.String("transformed"))
+			}
+		}),
+	)
+	h := connect.NewUnaryHandler(proc, func(_ context.Context, r *connect.Request[str]) (*connect.Response[str], error) {
+		return connect.NewResponse(r.Msg), nil
+	}, a.HandlerOptions()...)
+	s, err := httpx.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Mount(s, "/demo.Echo/", h); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s)
+	defer ts.Close()
+	resp, err := connect.NewClient[str, str](ts.Client(), ts.URL+proc).CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("orig")))
+	if err != nil || resp.Msg.Value != "transformed" {
+		t.Fatalf("got resp=%v err=%v, want transformed", resp, err)
+	}
+
+	a2 := adapter(t,
+		WithProcedurePolicy(proc, ProcedurePolicy{Policy: contract.PolicyPublic}),
+		WithMiddleware(func(next spi.Invoker) spi.Invoker {
+			return func(ctx context.Context, m *spi.CallMeta, _ any) (any, error) {
+				return next(ctx, m, connect.NewRequest(wrapperspb.String("replaced-req")))
+			}
+		}),
+	)
+	h2 := connect.NewUnaryHandler(proc, func(_ context.Context, r *connect.Request[str]) (*connect.Response[str], error) {
+		return connect.NewResponse(r.Msg), nil
+	}, a2.HandlerOptions()...)
+	s2, _ := httpx.New()
+	_ = a2.Mount(s2, "/demo.Echo/", h2)
+	ts2 := httptest.NewServer(s2)
+	defer ts2.Close()
+	resp2, err := connect.NewClient[str, str](ts2.Client(), ts2.URL+proc).CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("orig")))
+	if err != nil || resp2.Msg.Value != "replaced-req" {
+		t.Fatalf("got resp2=%v err=%v, want replaced-req", resp2, err)
+	}
+}
+
+type tlsCaptureAuth struct {
+	calls atomic.Int32
+	tls   atomic.Pointer[tls.ConnectionState]
+}
+
+func (a *tlsCaptureAuth) Authenticate(_ context.Context, c contract.Credentials) (contract.Principal, error) {
+	a.calls.Add(1)
+	a.tls.Store(c.TLS)
+	return contract.Principal{Subject: "tls-user"}, nil
+}
+
+func TestConnectStripPrefixMountAndTLSPropagation(t *testing.T) {
+	ta := &tlsCaptureAuth{}
+	a := adapter(t,
+		WithAuthenticator(ta),
+		WithProcedurePolicy(proc, ProcedurePolicy{Policy: contract.PolicyRequireAuth}),
+	)
+	h := connect.NewUnaryHandler(proc, func(_ context.Context, r *connect.Request[str]) (*connect.Response[str], error) {
+		return connect.NewResponse(r.Msg), nil
+	}, a.HandlerOptions()...)
+	s, err := httpx.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Mount(s, "/rpc/", http.StripPrefix("/rpc", h)); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewTLSServer(s)
+	defer ts.Close()
+
+	resp, err := connect.NewClient[str, str](ts.Client(), ts.URL+"/rpc"+proc).CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("ok")))
+	if err != nil || resp.Msg.Value != "ok" {
+		t.Fatalf("StripPrefix mount failed: resp=%v err=%v", resp, err)
+	}
+	if ta.calls.Load() != 1 {
+		t.Fatalf("expected single auth call on StripPrefix mount, got %d", ta.calls.Load())
+	}
+	if ta.tls.Load() == nil {
+		t.Fatal("expected TLS state forwarded to authenticator")
+	}
+
+	// Also verify interceptor.invoke forwards TLS from context when checkedProcedure did not match.
+	ctx := context.WithValue(t.Context(), tlsStateKey{}, &tls.ConnectionState{Version: tls.VersionTLS13})
+	i := interceptor{a}
+	_, err = i.invoke(ctx, proc, http.Header{}, connect.Peer{Addr: "127.0.0.1:1234"}, nil, func(context.Context, *spi.CallMeta, any) (any, error) {
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := ta.tls.Load(); st == nil || st.Version != tls.VersionTLS13 {
+		t.Fatalf("expected TLS 1.3 state in interceptor re-auth, got %+v", st)
+	}
 }

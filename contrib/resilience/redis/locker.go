@@ -2,8 +2,12 @@ package redislimit
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +19,7 @@ import (
 )
 
 var (
+	// Deprecated: Acquire returns (nil, false, nil) on normal lock contention per spi.Locker.
 	ErrLockNotAcquired = errors.New("redislimit: lock not acquired")
 	ErrLeaseLost       = errors.New("redislimit: lock lease lost")
 )
@@ -38,7 +43,20 @@ end
 return 0
 `
 
-const releaseLua = unlockLua
+const releaseLua = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`
+
+func randomToken() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("redislimit: generate lock token: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
 
 // LeaseHandle signals ownership loss. A successful Release leaves Lost open.
 type LeaseHandle interface {
@@ -130,6 +148,9 @@ func NewLocker(opts ...LockerOption) (spi.Locker, error) {
 }
 
 func (c *lockerCfg) Acquire(ctx context.Context, key string, ttl time.Duration) (spi.Lease, bool, error) {
+	if ctx == nil {
+		return nil, false, errors.New("redislimit: nil context")
+	}
 	ttl = ttl.Truncate(time.Millisecond)
 	if !validTag(key) || ttl <= 0 || c.watchdog && c.interval >= ttl {
 		return nil, false, errors.New("redislimit: invalid lock key, TTL or renewal interval")
@@ -151,7 +172,7 @@ func (c *lockerCfg) Acquire(ctx context.Context, key string, ttl time.Duration) 
 		return nil, false, errors.New("redislimit: invalid acquire reply")
 	}
 	if res[0] == int64(0) {
-		return nil, false, ErrLockNotAcquired
+		return nil, false, nil
 	}
 	raw, _ := res[1].(string)
 	token, err := strconv.ParseUint(raw, 10, 63)
@@ -175,8 +196,13 @@ func (c *lockerCfg) Acquire(ctx context.Context, key string, ttl time.Duration) 
 			interval = ttl / 3
 		}
 		watchCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		watchDone := make(chan struct{})
 		h.cancel = cancel
-		h.wg.Go(func() { h.watch(watchCtx, interval) })
+		h.watchDone = watchDone
+		h.wg.Go(func() {
+			defer close(watchDone)
+			h.watch(watchCtx, interval)
+		})
 	}
 	return h, true, nil
 }
@@ -188,6 +214,7 @@ type lease struct {
 	ttl                  time.Duration
 	lost                 chan struct{}
 	cancel               context.CancelFunc
+	watchDone            chan struct{}
 	wg                   sync.WaitGroup
 
 	mu                sync.Mutex
@@ -219,12 +246,21 @@ func (h *lease) finish(err error) {
 	}
 	h.mu.Unlock()
 	if notify && h.cfg.onLost != nil {
-		defer func() { _ = recover() }()
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("redislimit: onLost callback panic",
+					"key", h.key, "token", h.token, "panic", rec,
+					"stack", string(debug.Stack()))
+			}
+		}()
 		h.cfg.onLost(h.key, h.token, err)
 	}
 }
 
 func (h *lease) Renew(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("redislimit: nil context")
+	}
 	return h.renew(ctx, 0)
 }
 
@@ -266,12 +302,25 @@ func (h *lease) renew(ctx context.Context, interval time.Duration) (err error) {
 }
 
 func (h *lease) Release(ctx context.Context) (err error) {
+	if ctx == nil {
+		return errors.New("redislimit: nil context")
+	}
 	if h.isLost() {
 		return ErrLeaseLost
 	}
 	if h.cancel != nil {
 		h.cancel()
-		h.wg.Wait()
+		waitCtx := ctx
+		if waitCtx.Err() != nil {
+			var cancel context.CancelFunc
+			waitCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), min(2*time.Second, h.ttl))
+			defer cancel()
+		}
+		select {
+		case <-h.watchDone:
+		case <-waitCtx.Done():
+			return waitCtx.Err()
+		}
 	}
 	h.mu.Lock()
 	defer func() { h.finish(err) }()
@@ -297,6 +346,11 @@ func (h *lease) Release(ctx context.Context) (err error) {
 func (h *lease) watch(ctx context.Context, interval time.Duration) {
 	defer func() {
 		rec := recover()
+		if rec != nil {
+			slog.Error("redislimit: watchdog panic",
+				"key", h.key, "token", h.token, "panic", rec,
+				"stack", string(debug.Stack()))
+		}
 		h.mu.Lock()
 		unexpected := rec != nil || (!h.closing && !h.released && !h.isLost() && ctx.Err() == nil)
 		if unexpected {

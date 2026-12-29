@@ -1,9 +1,11 @@
 package redislimit
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -112,7 +114,7 @@ func TestRedisLocker_FencingTokenMonotonic(t *testing.T) {
 		if h.Token() != want || c.key != "{ggo:lock:orders}:val" || !strings.HasSuffix(c.value, fmt.Sprintf(":%d", want)) {
 			t.Fatalf("lease %d, key=%q val=%q", h.Token(), c.key, c.value)
 		}
-		if b, ok, err := l.Acquire(t.Context(), "orders", time.Second); b != nil || ok || !errors.Is(err, ErrLockNotAcquired) {
+		if b, ok, err := l.Acquire(t.Context(), "orders", time.Second); b != nil || ok || err != nil {
 			t.Fatalf("contention: %v %t %v", b, ok, err)
 		}
 		if err := h.Renew(t.Context()); err != nil {
@@ -162,7 +164,7 @@ func TestRedisLocker_WatchdogStopsOnRelease(t *testing.T) {
 		if c.renews != 4 {
 			t.Fatalf("default watchdog renewed %d times", c.renews)
 		}
-		if _, ok, err := l.Acquire(t.Context(), "orders", time.Second); ok || !errors.Is(err, ErrLockNotAcquired) {
+		if _, ok, err := l.Acquire(t.Context(), "orders", time.Second); ok || err != nil {
 			t.Fatalf("watchdog lost ownership: %v", err)
 		}
 		ctx, cancel := context.WithCancel(t.Context())
@@ -395,4 +397,61 @@ func TestRedisLocker_WatchdogPanicAndReentrantCallback(t *testing.T) {
 			t.Fatal("callback did not observe permanent loss")
 		}
 	})
+}
+
+func TestRedisLocker_ReleaseBoundedByContext(t *testing.T) {
+	entered := make(chan struct{})
+	releaseRenew := make(chan struct{})
+	c := &lockClient{beforeReply: func(_ context.Context, script string) {
+		if script == renewLua {
+			close(entered)
+			<-releaseRenew
+		}
+	}}
+	l := lockerFor(t, c, WithLockWatchdog(true), WithLockRenewInterval(20*time.Millisecond))
+	h := hold(t, l, 2*time.Second)
+	<-entered
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	if err := h.Release(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		close(releaseRenew)
+		t.Fatalf("expected Release deadline exceeded while watchdog blocked, got %v", err)
+	}
+	close(releaseRenew)
+	if err := h.Release(t.Context()); err != nil {
+		t.Fatalf("expected Release retry to succeed, got %v", err)
+	}
+}
+
+func TestRedisLocker_NilContextAndPanicLog(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(prev)
+
+	c := new(lockClient)
+	l := lockerFor(t, c, WithLockOnLost(func(string, uint64, error) {
+		panic("boom callback")
+	}))
+	var nilCtx context.Context
+	if _, _, err := l.Acquire(nilCtx, "orders", time.Second); err == nil {
+		t.Fatal("expected Acquire to reject nil context")
+	}
+	h := hold(t, l, time.Second)
+	if err := h.Renew(nilCtx); err == nil {
+		t.Fatal("expected Renew to reject nil context")
+	}
+	if err := h.Release(nilCtx); err == nil {
+		t.Fatal("expected Release to reject nil context")
+	}
+	c.mu.Lock()
+	c.value = "other:99"
+	c.mu.Unlock()
+	if err := h.Renew(t.Context()); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("expected ErrLeaseLost, got %v", err)
+	}
+	logs := buf.String()
+	if !strings.Contains(logs, "boom callback") || !strings.Contains(logs, "stack=") {
+		t.Fatalf("expected panic and stack trace logged, got %q", logs)
+	}
 }

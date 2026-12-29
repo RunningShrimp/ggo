@@ -16,18 +16,52 @@ import (
 
 	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/spi"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 const (
 	defaultMaxBytes    int64 = 4 << 20
+	maxExpandedBytes   int64 = 8 << 20
+	maxYAMLNodes             = 50_000
 	maxYAMLDepth             = 64
 	maxAliasExpansions       = 1024
 )
 
+type nodeBudget struct {
+	aliases       int
+	nodes         int
+	expandedBytes int64
+	visiting      map[*yaml.Node]bool
+}
+
+func (b *nodeBudget) visit(n *yaml.Node) error {
+	b.nodes++
+	if b.nodes > maxYAMLNodes {
+		return errors.New("yaml: node count limit exceeded")
+	}
+	if n.Kind == yaml.ScalarNode {
+		b.expandedBytes += int64(len(n.Value))
+		if b.expandedBytes > maxExpandedBytes {
+			return errors.New("yaml: expanded scalar size limit exceeded")
+		}
+	}
+	return nil
+}
+
 // DecodeToJSON parses a single YAML 1.2 document and encodes it as canonical JSON.
-// Non-string map keys, duplicate keys, multi-document streams, and NaN/Inf floats are rejected.
+// Non-string map keys, duplicate keys, multi-document streams, NaN/Inf floats,
+// oversized inputs, and anchor/alias expansion bombs are rejected.
 func DecodeToJSON(data []byte) ([]byte, error) {
+	return decodeToJSON(data, defaultMaxBytes)
+}
+
+func decodeToJSON(data []byte, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxBytes
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("yaml: input exceeds max size %d", maxBytes)
+	}
 	if len(bytes.TrimSpace(data)) == 0 {
 		return []byte("{}"), nil
 	}
@@ -46,8 +80,11 @@ func DecodeToJSON(data []byte) ([]byte, error) {
 		}
 		return nil, errors.New("yaml: multiple documents are not supported")
 	}
-	budget := maxAliasExpansions
-	if err := validateNode(&doc, 0, &budget, map[*yaml.Node]bool{}); err != nil {
+	budget := &nodeBudget{
+		aliases:  maxAliasExpansions,
+		visiting: map[*yaml.Node]bool{},
+	}
+	if err := validateNode(&doc, 0, budget); err != nil {
 		return nil, err
 	}
 	var raw any
@@ -68,31 +105,34 @@ func DecodeToJSON(data []byte) ([]byte, error) {
 	return out, nil
 }
 
-func validateNode(n *yaml.Node, depth int, budget *int, visiting map[*yaml.Node]bool) error {
+func validateNode(n *yaml.Node, depth int, b *nodeBudget) error {
 	if n == nil {
 		return nil
 	}
 	if depth > maxYAMLDepth {
 		return errors.New("yaml: nesting depth limit exceeded")
 	}
+	if err := b.visit(n); err != nil {
+		return err
+	}
 	switch n.Kind {
 	case yaml.AliasNode:
 		if n.Alias == nil {
 			return errors.New("yaml: unresolved alias")
 		}
-		if visiting[n.Alias] {
+		if b.visiting[n.Alias] {
 			return errors.New("yaml: cyclic alias detected")
 		}
-		*budget--
-		if *budget < 0 {
+		b.aliases--
+		if b.aliases < 0 {
 			return errors.New("yaml: alias expansion limit exceeded")
 		}
-		visiting[n.Alias] = true
-		defer delete(visiting, n.Alias)
-		return validateNode(n.Alias, depth+1, budget, visiting)
+		b.visiting[n.Alias] = true
+		defer delete(b.visiting, n.Alias)
+		return validateNode(n.Alias, depth+1, b)
 	case yaml.DocumentNode, yaml.SequenceNode:
 		for _, c := range n.Content {
-			if err := validateNode(c, depth+1, budget, visiting); err != nil {
+			if err := validateNode(c, depth+1, b); err != nil {
 				return err
 			}
 		}
@@ -102,10 +142,10 @@ func validateNode(n *yaml.Node, depth int, budget *int, visiting map[*yaml.Node]
 		}
 		for i := 0; i < len(n.Content); i += 2 {
 			k, v := n.Content[i], n.Content[i+1]
-			if err := validateKey(k, depth+1); err != nil {
+			if err := validateKey(k, depth+1, b); err != nil {
 				return err
 			}
-			if err := validateNode(v, depth+1, budget, visiting); err != nil {
+			if err := validateNode(v, depth+1, b); err != nil {
 				return err
 			}
 		}
@@ -116,15 +156,39 @@ func validateNode(n *yaml.Node, depth int, budget *int, visiting map[*yaml.Node]
 	return nil
 }
 
-func validateKey(k *yaml.Node, depth int) error {
+func validateKey(k *yaml.Node, depth int, b *nodeBudget) error {
+	var seen []*yaml.Node
+	defer func() {
+		for _, n := range seen {
+			delete(b.visiting, n)
+		}
+	}()
 	for steps := 0; k != nil && k.Kind == yaml.AliasNode; steps++ {
 		if steps > maxYAMLDepth || depth+steps > maxYAMLDepth {
 			return errors.New("yaml: alias depth limit exceeded in key")
 		}
+		if k.Alias == nil {
+			return errors.New("yaml: unresolved alias in key")
+		}
+		if b.visiting[k.Alias] {
+			return errors.New("yaml: cyclic alias detected in key")
+		}
+		b.aliases--
+		if b.aliases < 0 {
+			return errors.New("yaml: alias expansion limit exceeded")
+		}
+		if err := b.visit(k); err != nil {
+			return err
+		}
+		b.visiting[k.Alias] = true
+		seen = append(seen, k.Alias)
 		k = k.Alias
 	}
 	if k == nil || k.Kind != yaml.ScalarNode {
 		return errors.New("yaml: non-string map key is not allowed")
+	}
+	if err := b.visit(k); err != nil {
+		return err
 	}
 	if k.Tag == "!!str" || k.Tag == "!!merge" {
 		return nil
@@ -240,10 +304,11 @@ func NewFileSource(opts ...Option) (spi.ConfigSource, error) {
 func (s *fileSource) Name() string { return s.name }
 
 func (s *fileSource) Load(ctx context.Context) (spi.ConfigEvent, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return spi.ConfigEvent{}, err
-		}
+	if ctx == nil {
+		return spi.ConfigEvent{}, errors.New("yaml: Load requires non-nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return spi.ConfigEvent{}, err
 	}
 	rootDir, rel := s.root, s.file
 	if rootDir == "" {
@@ -260,6 +325,16 @@ func (s *fileSource) Load(ctx context.Context) (spi.ConfigEvent, error) {
 		return spi.ConfigEvent{}, fmt.Errorf("yaml: open %s: %w", rel, err)
 	}
 	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return spi.ConfigEvent{}, fmt.Errorf("yaml: stat %s: %w", rel, err)
+	}
+	if !info.Mode().IsRegular() {
+		return spi.ConfigEvent{}, fmt.Errorf("yaml: %s is not a regular file", rel)
+	}
+	if info.Size() > s.maxBytes {
+		return spi.ConfigEvent{}, fmt.Errorf("yaml: file %s exceeds max size %d", rel, s.maxBytes)
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, s.maxBytes+1))
 	if err != nil {
 		return spi.ConfigEvent{}, fmt.Errorf("yaml: read %s: %w", rel, err)
@@ -267,7 +342,7 @@ func (s *fileSource) Load(ctx context.Context) (spi.ConfigEvent, error) {
 	if int64(len(raw)) > s.maxBytes {
 		return spi.ConfigEvent{}, fmt.Errorf("yaml: file %s exceeds max size %d", rel, s.maxBytes)
 	}
-	data, err := DecodeToJSON(raw)
+	data, err := decodeToJSON(raw, s.maxBytes)
 	if err != nil {
 		return spi.ConfigEvent{}, err
 	}
@@ -283,7 +358,7 @@ type wrappedSource struct {
 }
 
 // WrapSource adapts any spi.ConfigSource so YAML events are normalized to FormatJSON
-// while JSON events pass through unchanged.
+// while JSON events pass through unchanged. Events larger than defaultMaxBytes are rejected.
 func WrapSource(src spi.ConfigSource) (spi.ConfigSource, error) {
 	if contract.IsNil(src) {
 		return nil, errors.New("yaml: source must not be nil")
@@ -294,6 +369,12 @@ func WrapSource(src spi.ConfigSource) (spi.ConfigSource, error) {
 func (w *wrappedSource) Name() string { return w.inner.Name() }
 
 func (w *wrappedSource) Load(ctx context.Context) (spi.ConfigEvent, error) {
+	if ctx == nil {
+		return spi.ConfigEvent{}, errors.New("yaml: Load requires non-nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return spi.ConfigEvent{}, err
+	}
 	ev, err := w.inner.Load(ctx)
 	if err != nil {
 		return spi.ConfigEvent{}, err
@@ -302,6 +383,12 @@ func (w *wrappedSource) Load(ctx context.Context) (spi.ConfigEvent, error) {
 }
 
 func (w *wrappedSource) Watch(ctx context.Context) (events <-chan spi.ConfigEvent, err error) {
+	if ctx == nil {
+		return nil, errors.New("yaml: Watch requires non-nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer func() {
 		if recover() != nil {
@@ -333,8 +420,14 @@ func (w *wrappedSource) Watch(ctx context.Context) (events <-chan spi.ConfigEven
 				}
 				conv, cerr := convertEvent(ev)
 				if cerr != nil {
+					slog.ErrorContext(ctx, "yaml: config event conversion failed",
+						"version", ev.Version, "format", ev.Format, "error", cerr)
 					// Preserve raw YAML format so downstream Watch rejects it and retains old config.
-					conv = spi.ConfigEvent{Data: ev.Data, Format: spi.FormatYAML, Version: ev.Version}
+					raw := ev.Data
+					if int64(len(raw)) > defaultMaxBytes {
+						raw = nil
+					}
+					conv = spi.ConfigEvent{Data: raw, Format: spi.FormatYAML, Version: ev.Version}
 				}
 				select {
 				case out <- conv:
@@ -353,11 +446,14 @@ func (w *wrappedSource) Watch(ctx context.Context) (events <-chan spi.ConfigEven
 }
 
 func convertEvent(ev spi.ConfigEvent) (spi.ConfigEvent, error) {
+	if int64(len(ev.Data)) > defaultMaxBytes {
+		return spi.ConfigEvent{}, fmt.Errorf("yaml: event exceeds max size %d", defaultMaxBytes)
+	}
 	switch ev.Format {
 	case spi.FormatJSON:
 		return ev, nil
 	case spi.FormatYAML:
-		data, err := DecodeToJSON(ev.Data)
+		data, err := decodeToJSON(ev.Data, defaultMaxBytes)
 		if err != nil {
 			return spi.ConfigEvent{}, err
 		}

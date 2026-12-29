@@ -421,3 +421,185 @@ func TestRecursiveMapSliceAndExactRequiredToken(t *testing.T) {
 		t.Fatalf("missing recursive named schemas: %+v", schemas)
 	}
 }
+
+type NodePtr *NodePtr
+type MutPtrA *MutPtrB
+type MutPtrB *MutPtrA
+
+type TestUUID [16]byte
+
+func (u *TestUUID) UnmarshalText(b []byte) error {
+	copy(u[:], b)
+	return nil
+}
+
+type UserID int64
+
+func TestRecursiveNamedPointersSchemaDriftConstraintsHeadersAndMounting(t *testing.T) {
+	type ParamReq struct {
+		ID   UserID   `path:"id" validate:"gte=1,lte=1000"`
+		Kind string   `query:"kind" validate:"oneof=fast|slow"`
+		Mail string   `query:"email" validate:"email"`
+		Ref  TestUUID `query:"ref"`
+	}
+	type BodyOptReq struct {
+		Raw  json.RawMessage `json:"raw"`
+		ID   TestUUID        `json:"id"`
+		Ptr  NodePtr         `json:"ptr"`
+		MutA MutPtrA         `json:"mut_a"`
+		Note string          `json:"note"`
+		Tags []string        `json:"tags" validate:"min=1,max=5,dive,required"`
+		Role *string         `json:"role" validate:"oneof=admin|user"`
+		Link string          `json:"link" validate:"url"`
+		At   string          `json:"at" validate:"datetime"`
+		Age  int             `json:"age" validate:"gt=0,lt=150"`
+	}
+	type BodyReqReq struct {
+		Name string `json:"name" validate:"required,min=2,max=50"`
+	}
+
+	s, err := httpx.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpx.Get(s, "/users/{id}", func(context.Context, ParamReq) (httpx.Empty, error) {
+		return httpx.Empty{}, nil
+	}, httpx.Public())
+	httpx.Post(s, "/opt", func(context.Context, BodyOptReq) (httpx.Empty, error) {
+		return httpx.Empty{}, nil
+	}, httpx.Public())
+	httpx.Post(s, "/req", func(context.Context, BodyReqReq) (httpx.Empty, error) {
+		return httpx.Empty{}, nil
+	}, httpx.Public())
+	if err := s.Build(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Invalid default security scheme must be rejected via contract.ValidateAuthScheme.
+	if _, err := openapi.NewHandler(
+		openapi.WithServer(s),
+		openapi.WithDefaultSecurityScheme(contract.AuthScheme{Name: "bad name!", Type: "http", Scheme: "bearer"}),
+	); err == nil {
+		t.Fatal("expected invalid security scheme name rejected")
+	}
+	if _, err := openapi.NewHandler(
+		openapi.WithServer(s),
+		openapi.WithDefaultSecurityScheme(contract.AuthScheme{Name: "hdrKey", Type: "apiKey"}),
+	); err == nil {
+		t.Fatal("expected incomplete apiKey scheme rejected")
+	}
+	if _, err := openapi.NewHandler(openapi.WithServer(s), openapi.WithBasePath("../bad")); err == nil {
+		t.Fatal("expected invalid base path rejected")
+	}
+
+	h, err := openapi.NewHandler(openapi.WithServer(s), openapi.WithBasePath("/api/docs"))
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(h.SpecJSON(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
+	paths := doc["paths"].(map[string]any)
+
+	// Recursive named pointers must terminate with $ref schemas.
+	if schemas["NodePtr"] == nil || schemas["MutPtrA"] == nil || schemas["MutPtrB"] == nil {
+		t.Fatalf("missing recursive named pointer schemas: %+v", schemas)
+	}
+
+	// /opt: requestBody.required must be false (no pre-dive validate:"required" fields).
+	optPost := paths["/opt"].(map[string]any)["post"].(map[string]any)
+	optBody := optPost["requestBody"].(map[string]any)
+	if optBody["required"] != false {
+		t.Fatalf("expected optional requestBody.required=false, got %v", optBody["required"])
+	}
+	optSchema := schemas["BodyOptReq"].(map[string]any)
+	if _, hasReq := optSchema["required"]; hasReq {
+		t.Fatalf("expected no required JSON fields on BodyOptReq, got %+v", optSchema["required"])
+	}
+	props := optSchema["properties"].(map[string]any)
+	if raw := props["raw"].(map[string]any); len(raw) != 0 {
+		t.Fatalf("expected json.RawMessage schema {}, got %+v", raw)
+	}
+	if id := props["id"].(map[string]any); id["type"] != "string" {
+		t.Fatalf("expected TextUnmarshaler [16]byte UUID schema type=string, got %+v", id)
+	}
+	if tags := props["tags"].(map[string]any); tags["minItems"] != float64(1) || tags["maxItems"] != float64(5) {
+		t.Fatalf("expected slice min/max mapped to minItems/maxItems, got %+v", tags)
+	}
+	if role := props["role"].(map[string]any); role["anyOf"] == nil {
+		t.Fatalf("expected nullable oneof encoded as anyOf, got %+v", role)
+	}
+	if link := props["link"].(map[string]any); link["format"] != "uri" {
+		t.Fatalf("expected url mapped to format=uri, got %+v", link)
+	}
+	if at := props["at"].(map[string]any); at["format"] != "date-time" {
+		t.Fatalf("expected datetime mapped to format=date-time, got %+v", at)
+	}
+	if age := props["age"].(map[string]any); age["exclusiveMinimum"] != float64(0) || age["exclusiveMaximum"] != float64(150) {
+		t.Fatalf("expected gt/lt mapped to exclusiveMinimum/exclusiveMaximum, got %+v", age)
+	}
+
+	// /req: requestBody.required must be true when a JSON field has validate:"required".
+	reqPost := paths["/req"].(map[string]any)["post"].(map[string]any)
+	if reqPost["requestBody"].(map[string]any)["required"] != true {
+		t.Fatalf("expected requestBody.required=true when required JSON field exists")
+	}
+	nameProp := schemas["BodyReqReq"].(map[string]any)["properties"].(map[string]any)["name"].(map[string]any)
+	if nameProp["minLength"] != float64(2) || nameProp["maxLength"] != float64(50) {
+		t.Fatalf("expected string min/max mapped to minLength/maxLength, got %+v", nameProp)
+	}
+
+	// Named primitive parameter UserID -> integer with gte/lte constraints; TestUUID -> string.
+	params := paths["/users/{id}"].(map[string]any)["get"].(map[string]any)["parameters"].([]any)
+	byName := map[string]map[string]any{}
+	for _, p := range params {
+		pm := p.(map[string]any)
+		byName[pm["name"].(string)] = pm["schema"].(map[string]any)
+	}
+	if byName["id"]["type"] != "integer" || byName["id"]["minimum"] != float64(1) || byName["id"]["maximum"] != float64(1000) {
+		t.Fatalf("expected named int64 UserID param schema integer [1,1000], got %+v", byName["id"])
+	}
+	if byName["ref"]["type"] != "string" {
+		t.Fatalf("expected TextUnmarshaler query param string, got %+v", byName["ref"])
+	}
+	if byName["email"]["format"] != "email" {
+		t.Fatalf("expected email format on query param, got %+v", byName["email"])
+	}
+	if enum, ok := byName["kind"]["enum"].([]any); !ok || len(enum) != 2 {
+		t.Fatalf("expected oneof enum on query param, got %+v", byName["kind"])
+	}
+
+	// Security headers on /api/docs and sub-path serving (direct + http.StripPrefix).
+	htmlRR := httptest.NewRecorder()
+	h.ServeHTTP(htmlRR, httptest.NewRequest(http.MethodGet, "/api/docs", nil))
+	if htmlRR.Code != http.StatusOK || !strings.Contains(htmlRR.Body.String(), "/api/docs/openapi.json") {
+		t.Fatalf("unexpected /api/docs response: %d %s", htmlRR.Code, htmlRR.Body.String())
+	}
+	if htmlRR.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		htmlRR.Header().Get("X-Frame-Options") != "DENY" ||
+		htmlRR.Header().Get("Content-Security-Policy") == "" {
+		t.Fatalf("missing security headers on docs HTML: %+v", htmlRR.Header())
+	}
+
+	specRR := httptest.NewRecorder()
+	h.ServeHTTP(specRR, httptest.NewRequest(http.MethodGet, "/api/docs/openapi.json", nil))
+	if specRR.Code != http.StatusOK || specRR.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("unexpected spec response: %d %+v", specRR.Code, specRR.Header())
+	}
+
+	// StripPrefix mounting.
+	stripped := http.StripPrefix("/sub/docs", h)
+	sHTML := httptest.NewRecorder()
+	stripped.ServeHTTP(sHTML, httptest.NewRequest(http.MethodGet, "/sub/docs/", nil))
+	if sHTML.Code != http.StatusOK || !strings.Contains(sHTML.Body.String(), `href="openapi.json"`) {
+		t.Fatalf("unexpected stripped docs response: %d %s", sHTML.Code, sHTML.Body.String())
+	}
+	sSpec := httptest.NewRecorder()
+	stripped.ServeHTTP(sSpec, httptest.NewRequest(http.MethodGet, "/sub/docs/openapi.json", nil))
+	if sSpec.Code != http.StatusOK {
+		t.Fatalf("unexpected stripped spec response: %d", sSpec.Code)
+	}
+}

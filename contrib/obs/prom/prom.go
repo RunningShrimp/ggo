@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -21,9 +22,11 @@ import (
 )
 
 const (
-	unmatchedRoute = "UNMATCHED"
-	otherMethod    = "OTHER"
-	maxTraceIDLen  = 64
+	unmatchedRoute   = "UNMATCHED"
+	overflowRoute    = "OVERFLOW"
+	otherMethod      = "OTHER"
+	maxTraceIDLen    = 64
+	defaultMaxRoutes = 256
 )
 
 // Option configures a Prometheus Metrics instance.
@@ -32,6 +35,7 @@ type Option func(*config) error
 type config struct {
 	buckets        []float64
 	goCollectors   bool
+	maxRoutes      int
 	traceExtractor spi.TraceExtractor
 }
 
@@ -60,6 +64,17 @@ func WithGoCollectors(enabled bool) Option {
 	}
 }
 
+// WithMaxRoutes bounds distinct route label values recorded before collapsing overflow to "OVERFLOW".
+func WithMaxRoutes(n int) Option {
+	return func(c *config) error {
+		if n <= 0 {
+			return errors.New("promobs: max routes must be positive")
+		}
+		c.maxRoutes = n
+		return nil
+	}
+}
+
 func WithTraceExtractor(fn spi.TraceExtractor) Option {
 	return func(c *config) error {
 		c.traceExtractor = fn
@@ -74,6 +89,9 @@ type Metrics struct {
 	duration       *prometheus.HistogramVec
 	inFlight       prometheus.Gauge
 	traceExtractor spi.TraceExtractor
+	maxRoutes      int
+	routeMu        sync.Mutex
+	knownRoutes    map[string]struct{}
 }
 
 // NewMetrics constructs an isolated Prometheus registry with HTTP and optional Go/process collectors.
@@ -81,6 +99,7 @@ func NewMetrics(opts ...Option) (*Metrics, error) {
 	cfg := &config{
 		buckets:      []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
 		goCollectors: true,
+		maxRoutes:    defaultMaxRoutes,
 	}
 	for i, opt := range opts {
 		if opt == nil {
@@ -127,6 +146,8 @@ func NewMetrics(opts ...Option) (*Metrics, error) {
 		duration:       duration,
 		inFlight:       inFlight,
 		traceExtractor: cfg.traceExtractor,
+		maxRoutes:      cfg.maxRoutes,
+		knownRoutes:    make(map[string]struct{}),
 	}, nil
 }
 
@@ -149,10 +170,19 @@ func normalizeMethod(method string) string {
 	}
 }
 
-func normalizeRoute(route string) string {
-	if route == "" {
+func (m *Metrics) boundRoute(route string) string {
+	if route == "" || !utf8.ValidString(route) {
 		return unmatchedRoute
 	}
+	m.routeMu.Lock()
+	defer m.routeMu.Unlock()
+	if _, ok := m.knownRoutes[route]; ok {
+		return route
+	}
+	if len(m.knownRoutes) >= m.maxRoutes {
+		return overflowRoute
+	}
+	m.knownRoutes[route] = struct{}{}
 	return route
 }
 
@@ -169,7 +199,7 @@ func (m *Metrics) ObserveRequest(ctx context.Context, method, route string, stat
 		return fmt.Errorf("promobs: invalid histogram observation %v", seconds)
 	}
 	nm := normalizeMethod(method)
-	nr := normalizeRoute(route)
+	nr := m.boundRoute(route)
 	ns := normalizeStatus(status)
 	m.requests.WithLabelValues(nm, nr, ns).Inc() // ggo:allow GGO007: nm/nr/ns are strictly bounded by allowlist/RoutePattern/100-599
 	obs := m.duration.WithLabelValues(nm, nr)    // ggo:allow GGO007: nm/nr are strictly bounded by allowlist/RoutePattern
@@ -208,27 +238,33 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
-// Middleware is intended for httpx.WithPostAuthMiddleware so RoutePattern(ctx) is populated.
+// Middleware is recommended with pre-auth httpx.WithMiddleware so 401/403/404/405/413/429
+// responses are captured alongside the matched route pattern stored in shared request state.
 func (m *Metrics) Middleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			m.inFlight.Inc()
-			defer m.inFlight.Dec()
 
 			rec := &statusRecorder{ResponseWriter: w}
+			panicked := true
+			defer func() {
+				m.inFlight.Dec()
+				status := rec.status
+				if panicked {
+					status = http.StatusInternalServerError
+				} else if status == 0 {
+					status = http.StatusOK
+				}
+				// Guard against clock skew yielding negative duration.
+				dur := time.Since(start).Seconds()
+				if dur < 0 || math.IsNaN(dur) || math.IsInf(dur, 0) {
+					return
+				}
+				_ = m.ObserveRequest(r.Context(), r.Method, httpx.RoutePattern(r.Context()), status, dur)
+			}()
 			next.ServeHTTP(rec, r)
-
-			status := rec.status
-			if status == 0 {
-				status = http.StatusOK
-			}
-			// Guard against clock skew yielding negative duration.
-			dur := time.Since(start).Seconds()
-			if dur < 0 || math.IsNaN(dur) || math.IsInf(dur, 0) {
-				return
-			}
-			_ = m.ObserveRequest(r.Context(), r.Method, httpx.RoutePattern(r.Context()), status, dur)
+			panicked = false
 		})
 	}
 }

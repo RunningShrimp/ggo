@@ -1,11 +1,15 @@
 package nacosconfig
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -314,7 +318,7 @@ func TestSequenceVersionNumericBeyondNine(t *testing.T) {
 }
 
 func TestSourceWithName(t *testing.T) {
-	s, err := New(WithName("custom-nacos-cfg"), WithDataID("app.yaml"))
+	s, err := New(WithName("custom-nacos-cfg"), WithDataID("app.yaml"), withClient(&fakeConfigClient{}))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -468,5 +472,131 @@ func TestConfigOnStopWaitsForActiveLoadAndChecksContext(t *testing.T) {
 	}
 	if timeoutMs(500*time.Microsecond) != 1 {
 		t.Fatalf("expected sub-millisecond timeout clamped to 1ms, got %d", timeoutMs(500*time.Microsecond))
+	}
+}
+
+func TestNewValidationTypedNilFormatAndMaxBytes(t *testing.T) {
+	var typedNil *fakeConfigClient
+	if _, err := New(WithDataID("app.json"), WithClient(typedNil)); err == nil {
+		t.Fatal("expected typed-nil client rejected")
+	}
+	if _, err := New(WithDataID("app.json")); err == nil {
+		t.Fatal("expected missing serverConfigs/client rejected")
+	}
+	if _, err := New(WithDataID("app.json"), WithFormat(spi.FormatUnknown), WithClient(&fakeConfigClient{})); err == nil {
+		t.Fatal("expected invalid format rejected")
+	}
+	if _, err := New(WithDataID("app.json"), WithFormat(99), WithClient(&fakeConfigClient{})); err == nil {
+		t.Fatal("expected unknown format enum rejected")
+	}
+	if _, err := New(WithDataID("app.json"), WithMaxBytes(0), WithClient(&fakeConfigClient{})); err == nil {
+		t.Fatal("expected non-positive maxBytes rejected")
+	}
+	s, err := New(WithDataID("app.json"), WithMaxBytes(10), WithClient(&fakeConfigClient{content: `{"a":"1234567890"}`}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nilCtx context.Context
+	if err := s.OnStart(nilCtx); err == nil {
+		t.Fatal("expected nil OnStart ctx rejected")
+	}
+	if err := s.OnStop(nilCtx); err == nil {
+		t.Fatal("expected nil OnStop ctx rejected")
+	}
+	if _, err := s.Load(nilCtx); err == nil {
+		t.Fatal("expected nil Load ctx rejected")
+	}
+	if _, err := s.Watch(nilCtx); err == nil {
+		t.Fatal("expected nil Watch ctx rejected")
+	}
+	if _, err := s.Load(t.Context()); err == nil || !strings.Contains(err.Error(), "max size") {
+		t.Fatalf("expected max size error, got %v", err)
+	}
+}
+
+func TestDefaultOnErrorLogsViaSlogAndCoalescesLatestEvent(t *testing.T) {
+	var logBuf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	defer slog.SetDefault(prev)
+
+	fc := &fakeConfigClient{content: `{"version":1,"maxItems":10}`}
+	s, err := New(
+		WithDataID("app.json"),
+		WithVersionParser(parseVersion),
+		WithValidator(validateCfg),
+		WithClient(fc),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := s.Watch(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.OnStop(t.Context()) }()
+	<-ch
+
+	// Invalid reload must log via default slog handler.
+	fc.push(`{"version":2,"maxItems":-1}`)
+	if !strings.Contains(logBuf.String(), "reload failed") {
+		t.Fatalf("expected default slog error log, got: %s", logBuf.String())
+	}
+
+	// Push 20 updates without reading; dispatcher thread must not block and latest wins.
+	for i := 3; i <= 22; i++ {
+		fc.push(fmt.Sprintf(`{"version":%d,"maxItems":%d}`, i, i))
+	}
+	select {
+	case ev := <-ch:
+		want := `{"version":22,"maxItems":22}`
+		if string(ev.Data) != want {
+			t.Fatalf("expected coalesced latest event %s, got %s", want, ev.Data)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out reading coalesced event")
+	}
+}
+
+func TestEnsureClientSingleflight(t *testing.T) {
+	var created atomic.Int32
+	gate := make(chan struct{})
+	fc := &fakeConfigClient{content: `{"version":1,"maxItems":10}`}
+	s, err := New(
+		WithDataID("app.json"),
+		WithInitTimeout(2*time.Second),
+		withClientFactory(func() (configClient, error) {
+			created.Add(1)
+			<-gate
+			return fc, nil
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := s.Load(t.Context())
+			errs <- err
+		}()
+	}
+	time.Sleep(30 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent Load failed: %v", err)
+		}
+	}
+	if got := created.Load(); got != 1 {
+		t.Fatalf("expected singleflight factory to run once, got %d", got)
+	}
+	if err := s.OnStop(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }

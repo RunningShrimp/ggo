@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/RunningShrimp/ggo/core/host"
 	"github.com/RunningShrimp/ggo/core/spi"
@@ -84,10 +85,10 @@ func TestCommitRollbackPanicAndSavepoint(t *testing.T) {
 		t.Fatalf("expected 1 committed tx, got %+v", fp.txs)
 	}
 	joined := strings.Join(fp.txs[0].execs, " | ")
-	if !strings.Contains(joined, "SAVEPOINT sp_") ||
-		!strings.Contains(joined, "ROLLBACK TO SAVEPOINT sp_") ||
-		!strings.Contains(joined, "RELEASE SAVEPOINT sp_") {
-		t.Fatalf("expected SAVEPOINT + ROLLBACK TO + RELEASE, got %q", joined)
+	if !strings.Contains(joined, "SAVEPOINT ggo_sp_") ||
+		!strings.Contains(joined, "ROLLBACK TO SAVEPOINT ggo_sp_") ||
+		!strings.Contains(joined, "RELEASE SAVEPOINT ggo_sp_") {
+		t.Fatalf("expected SAVEPOINT + ROLLBACK TO + RELEASE with ggo_sp_ prefix, got %q", joined)
 	}
 
 	// Panic recovery must roll back using non-canceled context and re-panic.
@@ -143,8 +144,27 @@ func TestLifecycleHooks(t *testing.T) {
 	if err := mgr.OnStop(context.Background()); err != nil {
 		t.Fatalf("OnStop: %v", err)
 	}
+	if fp.closed.Load() {
+		t.Fatal("OnStop closed a caller-borrowed pool")
+	}
+}
+
+func TestOwnedPoolClosedOnStop(t *testing.T) {
+	fp := &fakePool{}
+	mgr, err := New(withPoolFactory(func(context.Context) (poolIface, error) {
+		return fp, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.OnStart(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.OnStop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if !fp.closed.Load() {
-		t.Fatal("expected pool closed on OnStop")
+		t.Fatal("expected owned pool closed on OnStop")
 	}
 }
 
@@ -233,6 +253,16 @@ func TestNestedTxRejectsStricterOptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error inside read-only outer tx: %v", err)
 	}
+	// Any non-default isolation differing from outer must be rejected (matches kit/data).
+	err = mgr.WithinTx(t.Context(), func(ctx context.Context) error {
+		if err := mgr.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithIsolation(sql.LevelReadCommitted)); err == nil {
+			t.Fatal("expected weaker nested isolation rejected")
+		}
+		return mgr.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithIsolation(sql.LevelSerializable))
+	}, spi.WithIsolation(sql.LevelSerializable))
+	if err != nil {
+		t.Fatalf("expected matching nested isolation accepted, got %v", err)
+	}
 }
 
 type deadlineCheckTx struct {
@@ -284,5 +314,157 @@ func TestRollbackUsesBoundedTimeout(t *testing.T) {
 		if !hasDeadline {
 			t.Fatalf("rollback call %d had no deadline", i)
 		}
+	}
+}
+
+type commitFailTx struct {
+	fakeTx
+	commitErr     error
+	rbHasDeadline bool
+	rbCalled      bool
+}
+
+func (t *commitFailTx) Commit(context.Context) error { return t.commitErr }
+func (t *commitFailTx) Rollback(ctx context.Context) error {
+	t.rbCalled = true
+	_, t.rbHasDeadline = ctx.Deadline()
+	return nil
+}
+
+type singleTxPool struct {
+	fakePool
+	tx pgxTx
+}
+
+func (p *singleTxPool) BeginTx(context.Context, pgx.TxOptions) (pgxTx, error) {
+	return p.tx, nil
+}
+
+func TestRollbackOnCanceledCommit(t *testing.T) {
+	tx := &commitFailTx{commitErr: context.Canceled}
+	mgr, err := New(withPool(&singleTxPool{tx: tx}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.WithinTx(t.Context(), func(context.Context) error { return nil }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled commit error, got %v", err)
+	}
+	if !tx.rbCalled || !tx.rbHasDeadline {
+		t.Fatalf("expected bounded rollback on canceled commit, got called=%t deadline=%t", tx.rbCalled, tx.rbHasDeadline)
+	}
+
+	tx2 := &commitFailTx{}
+	mgr2, err := New(withPool(&singleTxPool{tx: tx2}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	err = mgr2.WithinTx(ctx, func(context.Context) error {
+		cancel()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || !tx2.rbCalled || !tx2.rbHasDeadline {
+		t.Fatalf("expected pre-commit cancel to roll back without commit: err=%v called=%t deadline=%t",
+			err, tx2.rbCalled, tx2.rbHasDeadline)
+	}
+}
+
+type spRollbackTx struct {
+	fakeTx
+	rbErr error
+}
+
+func (t *spRollbackTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+	t.execs = append(t.execs, sql)
+	if strings.HasPrefix(sql, "ROLLBACK TO SAVEPOINT") {
+		return pgconn.CommandTag{}, t.rbErr
+	}
+	return pgconn.CommandTag{}, nil
+}
+
+func TestSavepointSkipsReleaseOnRollbackFailureAndIgnoresTxClosedWhenCanceled(t *testing.T) {
+	rbBoom := errors.New("sp rollback failed")
+	tx := &spRollbackTx{rbErr: rbBoom}
+	mgr, err := New(withPool(&singleTxPool{tx: tx}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	innerErr := errors.New("inner")
+	err = mgr.WithinTx(t.Context(), func(txCtx context.Context) error {
+		spErr := mgr.WithinTx(txCtx, func(context.Context) error {
+			return innerErr
+		}, spi.WithSavepoint(true))
+		if !errors.Is(spErr, innerErr) || !errors.Is(spErr, rbBoom) {
+			t.Fatalf("expected joined inner + rbErr, got %v", spErr)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range tx.execs {
+		if strings.HasPrefix(stmt, "RELEASE SAVEPOINT") {
+			t.Fatalf("RELEASE SAVEPOINT must be skipped after rollback failure, got %v", tx.execs)
+		}
+	}
+
+	// When ctx is canceled and ROLLBACK TO SAVEPOINT returns pgx.ErrTxClosed, ignore ErrTxClosed.
+	tx2 := &spRollbackTx{rbErr: pgx.ErrTxClosed}
+	mgr2, err := New(withPool(&singleTxPool{tx: tx2}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	_ = mgr2.WithinTx(ctx, func(txCtx context.Context) error {
+		cancel()
+		spErr := mgr2.WithinTx(txCtx, func(context.Context) error {
+			return context.Canceled
+		}, spi.WithSavepoint(true))
+		if !errors.Is(spErr, context.Canceled) || errors.Is(spErr, pgx.ErrTxClosed) {
+			t.Fatalf("expected ErrTxClosed suppressed on canceled ctx, got %v", spErr)
+		}
+		return nil
+	})
+}
+
+func TestNilContextAndPoolTuningOptions(t *testing.T) {
+	mgr, err := New(withPool(&fakePool{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nilCtx context.Context
+	if _, _, err := mgr.TxFromContext(nilCtx); err == nil {
+		t.Fatal("TxFromContext accepted nil context")
+	}
+	if err := mgr.WithinTx(nilCtx, func(context.Context) error { return nil }); err == nil {
+		t.Fatal("WithinTx accepted nil context")
+	}
+	if err := mgr.Health(nilCtx); err == nil {
+		t.Fatal("Health accepted nil context")
+	}
+	if err := mgr.OnStart(nilCtx); err == nil {
+		t.Fatal("OnStart accepted nil context")
+	}
+	if err := mgr.OnStop(nilCtx); err == nil {
+		t.Fatal("OnStop accepted nil context")
+	}
+
+	const dsn = "postgres://user:pass@127.0.0.1:5432/db"
+	for _, opt := range []Option{WithMaxConns(0), WithMinConns(-1), WithMaxConnLifetime(0), WithMaxConnIdleTime(0)} {
+		if _, err := New(WithDSN(dsn), opt); err == nil {
+			t.Fatal("expected invalid pool tuning option rejected")
+		}
+	}
+	if _, err := New(WithDSN(dsn), WithMaxConns(2), WithMinConns(5)); err == nil {
+		t.Fatal("expected minConns > maxConns rejected")
+	}
+	if _, err := New(
+		WithDSN(dsn),
+		WithMaxConns(10),
+		WithMinConns(2),
+		WithMaxConnLifetime(time.Hour),
+		WithMaxConnIdleTime(10*time.Minute),
+	); err != nil {
+		t.Fatalf("expected valid tuning options accepted, got %v", err)
 	}
 }

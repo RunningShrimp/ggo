@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -502,5 +503,183 @@ func TestGRPCUnaryInvokerMiddlewareStripsPseudoHeaders(t *testing.T) {
 	}
 	if gotMeta["x-ok"] != "yes" {
 		t.Fatalf("expected normal header x-ok, got %+v", gotMeta)
+	}
+}
+
+func TestGRPCStreamInvokerMiddlewareAndSensitiveHeaders(t *testing.T) {
+	if StreamInvokerMiddleware(nil) != nil {
+		t.Fatal("nil stream middleware accepted")
+	}
+	if _, err := New(WithStreamInterceptors(nil)); err == nil {
+		t.Fatal("nil stream interceptor accepted")
+	}
+	var gotMeta *spi.CallMeta
+	var order string
+	lis := bufconn.Listen(1024 * 1024)
+	streamDesc := &grpc.ServiceDesc{
+		ServiceName: "test.StreamMw",
+		HandlerType: (*any)(nil),
+		Streams: []grpc.StreamDesc{
+			{
+				StreamName:    "Echo",
+				ServerStreams: true,
+				Handler: func(_ any, ss grpc.ServerStream) error {
+					order += "h"
+					return ss.SendMsg(&echoResp{Msg: "ok"})
+				},
+			},
+		},
+	}
+	tr, err := New(
+		WithListener(lis),
+		WithMethodPolicy("/test.StreamMw/Echo", MethodPolicy{Policy: contract.PolicyPublic}),
+		WithStreamInterceptors(StreamInvokerMiddleware(func(next spi.Invoker) spi.Invoker {
+			return func(ctx context.Context, m *spi.CallMeta, in any) (any, error) {
+				gotMeta = m
+				order += "a"
+				defer func() { order += "z" }()
+				return next(ctx, m, in)
+			}
+		})),
+		WithServerOptions(grpc.ForceServerCodecV2(jsonCodec{})),
+		WithRegister(func(s *grpc.Server) { s.RegisterService(streamDesc, struct{}{}) }),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	if _, err := tr.Bind(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	go func() { done <- tr.Serve(t.Context()) }()
+	defer func() {
+		_ = tr.Drain(t.Context())
+		_ = <-done
+	}()
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.ForceCodecV2(jsonCodec{})),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	ctx := metadata.NewOutgoingContext(t.Context(), metadata.Pairs(
+		"authorization", "Bearer secret",
+		"cookie", "sid=secret",
+		"proxy-authorization", "Basic secret",
+		"x-api-key", "k-secret",
+		"baggage", "tenant=secret",
+		"x-safe", "yes",
+	))
+	st, err := conn.NewStream(ctx, &grpc.StreamDesc{ServerStreams: true}, "/test.StreamMw/Echo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resp echoResp
+	if err := st.RecvMsg(&resp); err != nil {
+		t.Fatal(err)
+	}
+	if order != "ahz" || gotMeta == nil || gotMeta.Transport != "grpc" || gotMeta.Operation != "/test.StreamMw/Echo" {
+		t.Fatalf("stream middleware mismatch: order=%q meta=%+v", order, gotMeta)
+	}
+	for _, k := range []string{"authorization", "cookie", "proxy-authorization", "x-api-key", "baggage"} {
+		if _, exists := gotMeta.Metadata[k]; exists {
+			t.Fatalf("stream CallMeta.Metadata leaked sensitive header %q", k)
+		}
+	}
+	if gotMeta.Metadata["x-safe"] != "yes" {
+		t.Fatalf("missing x-safe in stream metadata: %+v", gotMeta.Metadata)
+	}
+}
+
+func TestGRPCBindOnlyDrainClosesListener(t *testing.T) {
+	tr, err := New(WithAddr("127.0.0.1:0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.Bind(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	tr.mu.Lock()
+	ln := tr.listener
+	tr.mu.Unlock()
+	if err := tr.Drain(t.Context()); err != nil {
+		t.Fatalf("Drain after Bind-only failed: %v", err)
+	}
+	if _, err := ln.Accept(); err == nil {
+		t.Fatal("expected listener closed after Bind-only Drain")
+	}
+}
+
+func TestGRPCSingularInterceptorRejected(t *testing.T) {
+	uInt := func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, h grpc.UnaryHandler) (any, error) {
+		return h(ctx, req)
+	}
+	if _, err := New(WithServerOptions(grpc.UnaryInterceptor(uInt))); err == nil {
+		t.Fatal("expected error rejecting grpc.UnaryInterceptor")
+	}
+	sInt := func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, h grpc.StreamHandler) error {
+		return h(srv, ss)
+	}
+	if _, err := New(WithServerOptions(grpc.StreamInterceptor(sInt))); err == nil {
+		t.Fatal("expected error rejecting grpc.StreamInterceptor")
+	}
+}
+
+func TestGRPCStatusDetailsPriorityAndCanceled(t *testing.T) {
+	orig := contract.NewError(contract.KindInvalidArgument, "BAD_ORDER", "invalid order").
+		WithHint("check sku").
+		WithViolations(contract.FieldViolation{Field: "sku", Rule: "required", Message: "missing"})
+	st := ToGRPCStatus(orig, nil)
+	got := FromGRPCError(st.Err())
+	if got.Kind() != orig.Kind() || got.Code() != orig.Code() || got.Message() != orig.Message() ||
+		got.Hint() != orig.Hint() || !slices.Equal(got.Fields(), orig.Fields()) {
+		t.Fatalf("status detail roundtrip mismatch: got=%+v", got)
+	}
+
+	wrappedDL := contract.NewError(contract.KindConflict, "LOCK_BUSY", "lock busy").WithCause(context.DeadlineExceeded)
+	if s := ToGRPCStatus(wrappedDL, nil); s.Code() != codes.AlreadyExists {
+		t.Fatalf("expected explicit *contract.Error to beat DeadlineExceeded, got %v", s.Code())
+	}
+	wrappedCancel := contract.NewError(contract.KindNotFound, "MISSING", "missing").WithCause(context.Canceled)
+	if s := ToGRPCStatus(wrappedCancel, nil); s.Code() != codes.NotFound {
+		t.Fatalf("expected explicit *contract.Error to beat Canceled, got %v", s.Code())
+	}
+
+	dlSt := ToGRPCStatus(context.DeadlineExceeded, nil)
+	if dlSt.Code() != codes.DeadlineExceeded {
+		t.Fatalf("expected DeadlineExceeded, got %v", dlSt.Code())
+	}
+	dlCE := FromGRPCError(dlSt.Err())
+	if dlCE.Kind() != contract.KindUnavailable || dlCE.Code() != "GATEWAY_TIMEOUT" || dlCE.Unwrap() == nil {
+		t.Fatalf("FromGRPCError DeadlineExceeded: %+v", dlCE)
+	}
+
+	cSt := ToGRPCStatus(context.Canceled, nil)
+	if cSt.Code() != codes.Canceled {
+		t.Fatalf("expected Canceled, got %v", cSt.Code())
+	}
+	cCE := FromGRPCError(cSt.Err())
+	if cCE.Kind() != contract.KindUnknown || cCE.Code() != "REQUEST_CANCELED" || cCE.Unwrap() == nil {
+		t.Fatalf("FromGRPCError Canceled: %+v", cCE)
+	}
+}
+
+func TestGRPCAuthNonContractErrorNormalizesToUnauthenticated(t *testing.T) {
+	verifier := func(context.Context, metadata.MD) (contract.Principal, error) {
+		return contract.Principal{}, errors.New("db password leaked")
+	}
+	policies := map[string]MethodPolicy{"/svc/Sec": {Policy: contract.PolicyRequireAuth}}
+	_, uErr := authInterceptor(policies, verifier, nil)(t.Context(), nil, &grpc.UnaryServerInfo{FullMethod: "/svc/Sec"},
+		func(context.Context, any) (any, error) { t.Fatal("handler reached"); return nil, nil })
+	if status.Code(uErr) != codes.Unauthenticated || strings.Contains(uErr.Error(), "password") {
+		t.Fatalf("unary non-contract auth err: %v", uErr)
+	}
+	sErr := streamAuthInterceptor(policies, verifier, nil)(nil, wrappedServerStream{ctx: t.Context()}, &grpc.StreamServerInfo{FullMethod: "/svc/Sec"},
+		func(any, grpc.ServerStream) error { t.Fatal("stream handler reached"); return nil })
+	if status.Code(sErr) != codes.Unauthenticated || strings.Contains(sErr.Error(), "password") {
+		t.Fatalf("stream non-contract auth err: %v", sErr)
 	}
 }

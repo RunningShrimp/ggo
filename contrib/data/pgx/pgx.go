@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RunningShrimp/ggo/core/host"
@@ -61,7 +62,6 @@ type txKey struct{}
 type txEntry struct {
 	owner     *Manager
 	tx        pgxTx
-	depth     int
 	isolation sql.IsolationLevel
 	readOnly  bool
 }
@@ -70,13 +70,18 @@ type txEntry struct {
 type Option func(*config) error
 
 type config struct {
-	name        string
-	dsn         string
-	realPool    *pgxpool.Pool
-	pool        poolIface
-	poolFactory func(context.Context) (poolIface, error)
+	name            string
+	dsn             string
+	maxConns        int32
+	minConns        int32
+	maxConnLifetime time.Duration
+	maxConnIdleTime time.Duration
+	realPool        *pgxpool.Pool
+	pool            poolIface
+	poolFactory     func(context.Context) (poolIface, error)
 }
 
+// WithName sets the component name reported to host.Host.
 func WithName(name string) Option {
 	return func(c *config) error {
 		if name == "" {
@@ -87,6 +92,7 @@ func WithName(name string) Option {
 	}
 }
 
+// WithDSN configures the PostgreSQL connection string used to open a managed pool.
 func WithDSN(dsn string) Option {
 	return func(c *config) error {
 		if dsn == "" {
@@ -97,6 +103,51 @@ func WithDSN(dsn string) Option {
 	}
 }
 
+// WithMaxConns sets pgxpool.Config.MaxConns (> 0) when opening a pool from WithDSN.
+func WithMaxConns(n int32) Option {
+	return func(c *config) error {
+		if n <= 0 {
+			return errors.New("pgxdata: maxConns must be positive")
+		}
+		c.maxConns = n
+		return nil
+	}
+}
+
+// WithMinConns sets pgxpool.Config.MinConns (>= 0) when opening a pool from WithDSN.
+func WithMinConns(n int32) Option {
+	return func(c *config) error {
+		if n < 0 {
+			return errors.New("pgxdata: minConns must be non-negative")
+		}
+		c.minConns = n
+		return nil
+	}
+}
+
+// WithMaxConnLifetime sets pgxpool.Config.MaxConnLifetime (> 0) when opening a pool from WithDSN.
+func WithMaxConnLifetime(d time.Duration) Option {
+	return func(c *config) error {
+		if d <= 0 {
+			return errors.New("pgxdata: maxConnLifetime must be positive")
+		}
+		c.maxConnLifetime = d
+		return nil
+	}
+}
+
+// WithMaxConnIdleTime sets pgxpool.Config.MaxConnIdleTime (> 0) when opening a pool from WithDSN.
+func WithMaxConnIdleTime(d time.Duration) Option {
+	return func(c *config) error {
+		if d <= 0 {
+			return errors.New("pgxdata: maxConnIdleTime must be positive")
+		}
+		c.maxConnIdleTime = d
+		return nil
+	}
+}
+
+// WithPool borrows a caller-managed *pgxpool.Pool. OnStop will not close it.
 func WithPool(pool *pgxpool.Pool) Option {
 	return func(c *config) error {
 		if pool == nil {
@@ -130,11 +181,13 @@ func withPoolFactory(fn func(context.Context) (poolIface, error)) Option {
 
 // Manager implements spi.TxManager and host.Component over pgxpool.
 type Manager struct {
-	cfg      config
-	mu       sync.Mutex
-	realPool *pgxpool.Pool
-	pool     poolIface
-	closed   bool
+	cfg       config
+	spSeq     atomic.Uint64
+	mu        sync.Mutex
+	realPool  *pgxpool.Pool
+	pool      poolIface
+	ownedPool bool
+	closed    bool
 }
 
 // New constructs a validated pgx Manager.
@@ -151,9 +204,13 @@ func New(opts ...Option) (*Manager, error) {
 	if cfg.pool == nil && cfg.dsn == "" && cfg.poolFactory == nil {
 		return nil, errors.New("pgxdata: either pool or dsn is required")
 	}
+	if cfg.minConns > 0 && cfg.maxConns > 0 && cfg.minConns > cfg.maxConns {
+		return nil, fmt.Errorf("pgxdata: minConns (%d) exceeds maxConns (%d)", cfg.minConns, cfg.maxConns)
+	}
 	return &Manager{cfg: cfg, realPool: cfg.realPool, pool: cfg.pool}, nil
 }
 
+// Name returns the configured component name.
 func (m *Manager) Name() string { return m.cfg.name }
 
 // Pool returns the underlying *pgxpool.Pool if initialized from a real pool or DSN.
@@ -174,6 +231,9 @@ func (m *Manager) Stat() *pgxpool.Stat {
 
 // TxFromContext returns the active pgx.Tx owned by this Manager, or ErrWrongPool.
 func (m *Manager) TxFromContext(ctx context.Context) (pgx.Tx, bool, error) {
+	if ctx == nil {
+		return nil, false, errors.New("pgxdata: nil context")
+	}
 	entry, ok := ctx.Value(txKey{}).(txEntry)
 	if !ok {
 		return nil, false, nil
@@ -185,7 +245,11 @@ func (m *Manager) TxFromContext(ctx context.Context) (pgx.Tx, bool, error) {
 	return realTx, ok, nil
 }
 
+// OnStart ensures the pool is initialized and verifies connectivity with Ping.
 func (m *Manager) OnStart(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("pgxdata: nil context")
+	}
 	p, err := m.ensurePool(ctx)
 	if err != nil {
 		return err
@@ -196,7 +260,11 @@ func (m *Manager) OnStart(ctx context.Context) error {
 	return nil
 }
 
-func (m *Manager) OnStop(_ context.Context) error {
+// OnStop closes the underlying pool if it was created by this Manager.
+func (m *Manager) OnStop(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("pgxdata: nil context")
+	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -204,14 +272,19 @@ func (m *Manager) OnStop(_ context.Context) error {
 	}
 	m.closed = true
 	p := m.pool
+	owned := m.ownedPool
 	m.mu.Unlock()
-	if p != nil {
+	if owned && p != nil {
 		p.Close()
 	}
 	return nil
 }
 
+// Health pings the database pool to verify readiness.
 func (m *Manager) Health(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("pgxdata: nil context")
+	}
 	p, err := m.ensurePool(ctx)
 	if err != nil {
 		return err
@@ -224,6 +297,9 @@ func (m *Manager) Health(ctx context.Context) error {
 
 // WithinTx executes fn inside a transaction or standard SQL savepoint.
 func (m *Manager) WithinTx(ctx context.Context, fn func(ctx context.Context) error, opts ...spi.TxOption) error {
+	if ctx == nil {
+		return errors.New("pgxdata: nil context")
+	}
 	if fn == nil {
 		return errors.New("pgxdata: transaction callback must not be nil")
 	}
@@ -241,8 +317,11 @@ func (m *Manager) WithinTx(ctx context.Context, fn func(ctx context.Context) err
 		if entry.owner != m {
 			return ErrWrongPool
 		}
-		if resolved.Isolation != sql.LevelDefault && isoRank(resolved.Isolation) > isoRank(entry.isolation) {
-			return fmt.Errorf("pgxdata: nested transaction requires stricter isolation %s than outer %s", resolved.Isolation, entry.isolation)
+		if resolved.Isolation != sql.LevelDefault && resolved.Isolation != entry.isolation {
+			return fmt.Errorf(
+				"pgxdata: nested transaction isolation %s incompatible with outer %s",
+				resolved.Isolation, entry.isolation,
+			)
 		}
 		if resolved.ReadOnly && !entry.readOnly {
 			return errors.New("pgxdata: nested read-only transaction incompatible with read-write outer transaction")
@@ -268,7 +347,6 @@ func (m *Manager) WithinTx(ctx context.Context, fn func(ctx context.Context) err
 	txCtx := context.WithValue(ctx, txKey{}, txEntry{
 		owner:     m,
 		tx:        tx,
-		depth:     1,
 		isolation: resolved.Isolation,
 		readOnly:  resolved.ReadOnly,
 	})
@@ -294,22 +372,29 @@ func (m *Manager) WithinTx(ctx context.Context, fn func(ctx context.Context) err
 		}
 		return runErr
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("pgxdata: commit: %w", err)
+	commitErr := ctx.Err()
+	if commitErr == nil {
+		commitErr = tx.Commit(ctx)
+	}
+	if commitErr != nil {
+		if errors.Is(commitErr, context.Canceled) || errors.Is(commitErr, context.DeadlineExceeded) || ctx.Err() != nil {
+			rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+			defer cancel()
+			_ = tx.Rollback(rbCtx)
+		}
+		return fmt.Errorf("pgxdata: commit: %w", commitErr)
 	}
 	return nil
 }
 
 func (m *Manager) withSavepoint(ctx context.Context, entry txEntry, fn func(context.Context) error) error {
-	nextDepth := entry.depth + 1
-	spName := fmt.Sprintf("sp_%d", nextDepth)
+	spName := fmt.Sprintf("ggo_sp_%d", m.spSeq.Add(1))
 	if _, err := entry.tx.Exec(ctx, "SAVEPOINT "+spName); err != nil {
 		return fmt.Errorf("pgxdata: create savepoint %s: %w", spName, err)
 	}
 	spCtx := context.WithValue(ctx, txKey{}, txEntry{
 		owner:     m,
 		tx:        entry.tx,
-		depth:     nextDepth,
 		isolation: entry.isolation,
 		readOnly:  entry.readOnly,
 	})
@@ -319,19 +404,31 @@ func (m *Manager) withSavepoint(ctx context.Context, entry txEntry, fn func(cont
 		if panicked {
 			rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
 			defer cancel()
-			_, _ = entry.tx.Exec(rbCtx, "ROLLBACK TO SAVEPOINT "+spName)
-			_, _ = entry.tx.Exec(rbCtx, "RELEASE SAVEPOINT "+spName)
+			if _, rbErr := entry.tx.Exec(rbCtx, "ROLLBACK TO SAVEPOINT "+spName); rbErr == nil {
+				_, _ = entry.tx.Exec(rbCtx, "RELEASE SAVEPOINT "+spName)
+			}
 		}
 	}()
 	err := fn(spCtx)
 	panicked = false
 
 	if err != nil {
+		canceled := ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
 		defer cancel()
-		_, rbErr := entry.tx.Exec(rbCtx, "ROLLBACK TO SAVEPOINT "+spName)
-		_, relErr := entry.tx.Exec(rbCtx, "RELEASE SAVEPOINT "+spName)
-		return errors.Join(err, rbErr, relErr)
+		if _, rbErr := entry.tx.Exec(rbCtx, "ROLLBACK TO SAVEPOINT "+spName); rbErr != nil {
+			if canceled && errors.Is(rbErr, pgx.ErrTxClosed) {
+				return err
+			}
+			return errors.Join(err, fmt.Errorf("pgxdata: rollback savepoint %s: %w", spName, rbErr))
+		}
+		if _, relErr := entry.tx.Exec(rbCtx, "RELEASE SAVEPOINT "+spName); relErr != nil {
+			if canceled && errors.Is(relErr, pgx.ErrTxClosed) {
+				return err
+			}
+			return errors.Join(err, fmt.Errorf("pgxdata: release savepoint %s: %w", spName, relErr))
+		}
+		return err
 	}
 	if _, relErr := entry.tx.Exec(ctx, "RELEASE SAVEPOINT "+spName); relErr != nil {
 		return fmt.Errorf("pgxdata: release savepoint %s: %w", spName, relErr)
@@ -362,9 +459,26 @@ func (m *Manager) ensurePool(ctx context.Context) (poolIface, error) {
 	if factory != nil {
 		newPool, err = factory(ctx)
 	} else {
-		realPool, err = pgxpool.New(ctx, dsn)
-		if err == nil {
-			newPool = pgxPoolAdapter{pool: realPool}
+		poolCfg, parseErr := pgxpool.ParseConfig(dsn)
+		if parseErr != nil {
+			err = parseErr
+		} else {
+			if m.cfg.maxConns > 0 {
+				poolCfg.MaxConns = m.cfg.maxConns
+			}
+			if m.cfg.minConns > 0 {
+				poolCfg.MinConns = m.cfg.minConns
+			}
+			if m.cfg.maxConnLifetime > 0 {
+				poolCfg.MaxConnLifetime = m.cfg.maxConnLifetime
+			}
+			if m.cfg.maxConnIdleTime > 0 {
+				poolCfg.MaxConnIdleTime = m.cfg.maxConnIdleTime
+			}
+			realPool, err = pgxpool.NewWithConfig(ctx, poolCfg)
+			if err == nil {
+				newPool = pgxPoolAdapter{pool: realPool}
+			}
 		}
 	}
 	if err != nil {
@@ -382,22 +496,8 @@ func (m *Manager) ensurePool(ctx context.Context) (poolIface, error) {
 	}
 	m.realPool = realPool
 	m.pool = newPool
+	m.ownedPool = true
 	return m.pool, nil
-}
-
-func isoRank(level sql.IsolationLevel) int {
-	switch level {
-	case sql.LevelReadUncommitted:
-		return 1
-	case sql.LevelDefault, sql.LevelReadCommitted:
-		return 2
-	case sql.LevelRepeatableRead:
-		return 3
-	case sql.LevelSerializable, sql.LevelLinearizable:
-		return 4
-	default:
-		return int(level)
-	}
 }
 
 func mapIsoLevel(level sql.IsolationLevel) pgx.TxIsoLevel {

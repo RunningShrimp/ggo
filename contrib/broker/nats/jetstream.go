@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/nats-io/nats.go"
@@ -92,7 +94,7 @@ func (b *Broker) Conn() *nats.Conn {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	a, _ := b.conn.(natsConnAdapter)
-	if b.closed || a.nc == nil || !a.nc.IsConnected() {
+	if b.draining || b.closed || a.nc == nil || !a.nc.IsConnected() {
 		return nil
 	}
 	return a.nc
@@ -102,7 +104,7 @@ func (b *Broker) Conn() *nats.Conn {
 func (b *Broker) JetStream() jetstream.JetStream {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.draining || b.closed {
 		return nil
 	}
 	return b.js
@@ -183,7 +185,7 @@ func (b *Broker) consume(ctx context.Context, topic string, fn spi.Invoker, auto
 		return errors.New("natsbroker: broker closed")
 	}
 	defer b.wg.Done()
-	c, err := b.js.CreateConsumer(ctx, b.cfg.stream.name, jetstream.ConsumerConfig{
+	c, err := b.js.CreateOrUpdateConsumer(ctx, b.cfg.stream.name, jetstream.ConsumerConfig{
 		Durable: o.ConsumerGroup, FilterSubject: topic, AckPolicy: jetstream.AckExplicitPolicy,
 		MaxDeliver: b.cfg.stream.maxDeliver, MaxAckPending: o.Prefetch,
 	})
@@ -200,6 +202,8 @@ func (b *Broker) consume(ctx context.Context, topic string, fn spi.Invoker, auto
 	handle := func(raw jetstream.Msg) {
 		defer func() {
 			if rec := recover(); rec != nil {
+				b.cfg.logger.ErrorContext(ctx, "nats jetstream callback panic",
+					"topic", raw.Subject(), "panic", rec, "stack", string(debug.Stack()))
 				report(fmt.Errorf("natsbroker: delivery callback panic: %v", rec))
 			}
 		}()
@@ -212,8 +216,9 @@ func (b *Broker) consume(ctx context.Context, topic string, fn spi.Invoker, auto
 			return
 		default:
 		}
-		if err := b.dispatchJS(ctx, raw, fn, auto); err != nil && ctx.Err() == nil {
-			report(err)
+		if err := b.dispatchJS(ctx, raw, fn, auto); err != nil && ctx.Err() == nil && !b.isDraining() {
+			// Do not terminate consume() on transient delivery/DLQ errors; log and keep consuming.
+			b.cfg.logger.ErrorContext(ctx, "nats jetstream delivery error", "topic", raw.Subject(), "error", err)
 		}
 	}
 	var workers []jetstream.ConsumeContext
@@ -265,7 +270,10 @@ func (b *Broker) dispatchJS(ctx context.Context, raw jetstream.Msg, fn spi.Invok
 	}
 	err := func() (err error) {
 		defer func() {
-			if recover() != nil {
+			if rec := recover(); rec != nil {
+				b.cfg.logger.ErrorContext(ctx, "nats jetstream handler panic",
+					"topic", msg.Topic, "idempotency_key", msg.IdempotencyKey,
+					"panic", rec, "stack", string(debug.Stack()))
 				err = fmt.Errorf("natsbroker: handler panicked on topic %s", msg.Topic)
 			}
 		}()
@@ -274,6 +282,21 @@ func (b *Broker) dispatchJS(ctx context.Context, raw jetstream.Msg, fn spi.Invok
 	if err == nil {
 		if auto {
 			return d.Ack(ctx)
+		}
+		return nil
+	}
+	if ctx.Err() != nil || b.isDraining() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		var delErr error
+		if auto && inbox != nil && msg.IdempotencyKey != "" {
+			delErr = inbox.Delete(cleanupCtx, msg.IdempotencyKey)
+		}
+		// Never dead-letter or terminate on cancellation or drain; Nak for redelivery.
+		settleErr := d.settle(cleanupCtx, nil, raw.Nak)
+		if delErr != nil || settleErr != nil {
+			b.cfg.logger.WarnContext(cleanupCtx, "nats jetstream cancel cleanup failed",
+				"topic", msg.Topic, "error", errors.Join(delErr, settleErr))
 		}
 		return nil
 	}
@@ -290,6 +313,8 @@ func (b *Broker) dispatchJS(ctx context.Context, raw jetstream.Msg, fn spi.Invok
 			if publishErr == nil {
 				return raw.Term()
 			}
+			b.cfg.logger.ErrorContext(ctx, "nats jetstream dlq publish failed, naking for retry",
+				"topic", msg.Topic, "dlq", b.cfg.dlqTopic, "error", publishErr)
 		}
 		var delErr error
 		if auto && inbox != nil && msg.IdempotencyKey != "" {

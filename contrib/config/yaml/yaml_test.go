@@ -1,8 +1,10 @@
 package yaml_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -304,5 +306,107 @@ func TestWrapSourceCancelWhileForwarding(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("canceled watcher did not exit")
 		}
+	}
+}
+
+func TestDecodeToJSON_RejectsAliasBombsAndOversizedInput(t *testing.T) {
+	// Compact 10 KiB scalar aliased 1000 times expands to ~10 MiB (> 8 MiB limit).
+	bigScalar := strings.Repeat("a", 10<<10)
+	var b strings.Builder
+	b.WriteString("a: &a ")
+	b.WriteString(bigScalar)
+	b.WriteString("\nlist:\n")
+	for range 1000 {
+		b.WriteString("  - *a\n")
+	}
+	bomb := []byte(b.String())
+	if _, err := yamlcfg.DecodeToJSON(bomb); err == nil {
+		t.Fatal("expected expanded scalar YAML bomb to be rejected")
+	}
+
+	// Oversized input (> 4 MiB) rejected directly inside DecodeToJSON and WrapSource.
+	oversized := append([]byte("k: "), bytes.Repeat([]byte("x"), 4<<20)...)
+	if _, err := yamlcfg.DecodeToJSON(oversized); err == nil {
+		t.Fatal("expected oversized input to be rejected by DecodeToJSON")
+	}
+	wrapped, err := yamlcfg.WrapSource(&stubSource{load: spi.ConfigEvent{Data: oversized, Format: spi.FormatYAML}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wrapped.Load(t.Context()); err == nil {
+		t.Fatal("expected oversized YAML event to be rejected by WrapSource.Load")
+	}
+
+	// Exponential DAG alias bomb (billion laughs style).
+	laughs := `
+a: &a ["x", "x", "x", "x", "x", "x", "x", "x", "x", "x"]
+b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]
+c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]
+d: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c, *c]
+e: [*d, *d]
+`
+	if _, err := yamlcfg.DecodeToJSON([]byte(laughs)); err == nil {
+		t.Fatal("expected exponential alias bomb to be rejected")
+	}
+}
+
+func TestFileSourceRejectsNonRegularAndNilContext(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "subdir")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	src, err := yamlcfg.NewFileSource(yamlcfg.WithRoot(dir), yamlcfg.WithFile("subdir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.Load(t.Context()); err == nil || !strings.Contains(err.Error(), "regular") {
+		t.Fatalf("expected non-regular file error, got %v", err)
+	}
+	var nilCtx context.Context
+	if _, err := src.Load(nilCtx); err == nil {
+		t.Fatal("expected error for nil Load context")
+	}
+}
+
+func TestWrapSourceWatchNilContextAndLogsConvertError(t *testing.T) {
+	ch := make(chan spi.ConfigEvent, 2)
+	src, err := yamlcfg.WrapSource(&stubSource{watch: ch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nilCtx context.Context
+	if _, err := src.Watch(nilCtx); err == nil {
+		t.Fatal("expected error for nil Watch context")
+	}
+
+	var logBuf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	defer slog.SetDefault(prev)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out, err := src.Watch(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch <- spi.ConfigEvent{Data: []byte("1: bad\n"), Format: spi.FormatYAML, Version: "bad-1"}
+	oversized := append([]byte("k: "), bytes.Repeat([]byte("z"), 4<<20)...)
+	ch <- spi.ConfigEvent{Data: oversized, Format: spi.FormatYAML, Version: "big-1"}
+	e1 := <-out
+	e2 := <-out
+	if e1.Format != spi.FormatYAML || e1.Version != "bad-1" {
+		t.Fatalf("unexpected e1: %+v", e1)
+	}
+	if e2.Format != spi.FormatYAML || e2.Version != "big-1" || len(e2.Data) != 0 {
+		t.Fatalf("expected oversized watch event stripped to empty data, got len=%d fmt=%v ver=%s",
+			len(e2.Data), e2.Format, e2.Version)
+	}
+	cancel()
+	for range out {
+	}
+	if !strings.Contains(logBuf.String(), "config event conversion failed") {
+		t.Fatalf("expected convertEvent error to be logged, got logs: %s", logBuf.String())
 	}
 }

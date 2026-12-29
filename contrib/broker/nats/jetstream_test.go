@@ -1,8 +1,10 @@
 package natsbroker
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,10 +69,31 @@ func TestCloudEventsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw := fc.pubMsgs[0]
-	for k, v := range map[string]string{"ce-specversion": "1.0", "ce-id": "id", "ce-source": "/svc", "ce-type": "order.created", "ce-subject": "item", "ce-time": msg.Time.Format(time.RFC3339Nano), "ce-datacontenttype": "application/json", "traceparent": "parent"} {
+	for k, v := range map[string]string{
+		"ce-specversion":    "1.0",
+		"ce-id":             "id",
+		"ce-source":         "/svc",
+		"ce-type":           "order.created",
+		"ce-subject":        "item",
+		"ce-time":           msg.Time.Format(time.RFC3339Nano),
+		"content-type":      "application/json",
+		"ce-idempotencykey": "i",
+		"traceparent":       "parent",
+	} {
 		if got := raw.Header.Get(k); got != v {
 			t.Fatalf("%s = %q want %q", k, got, v)
 		}
+	}
+	if raw.Header.Get(HeaderIdempotencyKey) != "" || raw.Header.Get("ce-datacontenttype") != "" {
+		t.Fatalf("expected canonical Kafka-aligned headers only, got %+v", raw.Header)
+	}
+	// Verify legacy header fallback reads remain compatible.
+	legacyCompat := fromNATSMsg("orders", &nats.Msg{Header: nats.Header{
+		HeaderIdempotencyKey: {"legacy-idem"},
+		"ce-datacontenttype": {"text/plain"},
+	}})
+	if legacyCompat.IdempotencyKey != "legacy-idem" || legacyCompat.ContentType != "text/plain" {
+		t.Fatalf("legacy header fallback failed: %+v", legacyCompat)
 	}
 	got := fromNATSMsg(msg.Topic, raw)
 	if got.ID != msg.ID || got.Source != msg.Source || got.Type != msg.Type || got.Subject != msg.Subject || !got.Time.Equal(msg.Time) || got.ContentType != msg.ContentType || got.TraceParent != msg.TraceParent || got.IdempotencyKey != msg.IdempotencyKey || got.Key != msg.Key || got.Headers["X-Foo"] != "bar" || string(got.Payload) != "data" {
@@ -148,7 +171,7 @@ func (s *probeJS) PublishMsg(_ context.Context, m *nats.Msg, _ ...jetstream.Publ
 	s.dlq = m
 	return &jetstream.PubAck{}, s.fail
 }
-func (s *probeJS) CreateConsumer(_ context.Context, _ string, c jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+func (s *probeJS) CreateOrUpdateConsumer(_ context.Context, _ string, c jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	s.consumerCfg = c
 	return s.consumer, s.fail
 }
@@ -492,5 +515,146 @@ func TestJetStreamDrainWithoutCancelingComponent(t *testing.T) {
 	}
 	if comp.Err() != nil || js.consumerCfg.MaxDeliver != 5 || js.consumerCfg.MaxAckPending != 16 {
 		t.Fatal("component canceled prematurely or invalid consumer defaults")
+	}
+}
+
+type syncBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuf) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuf) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestJetStreamDispatchPanicLogsStack(t *testing.T) {
+	var logs syncBuf
+	b, err := New(
+		WithJetStream(WithStream("orders", "orders")),
+		WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := &probeMsg{delivered: 1}
+	if err := b.dispatchJS(t.Context(), raw, func(context.Context, *spi.CallMeta, any) (any, error) {
+		panic("js-boom-detail")
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "js-boom-detail") || !strings.Contains(out, `"stack":`) {
+		t.Fatalf("expected panic value and stack in log, got %s", out)
+	}
+}
+
+type ctxCaptureInbox struct {
+	delCtxErr  error
+	delHasDead bool
+	delCalls   int
+}
+
+func (i *ctxCaptureInbox) MarkSeen(context.Context, string) (bool, error) { return false, nil }
+func (i *ctxCaptureInbox) Delete(ctx context.Context, _ string) error {
+	i.delCalls++
+	i.delCtxErr = ctx.Err()
+	_, i.delHasDead = ctx.Deadline()
+	return nil
+}
+
+func TestJetStreamCancelAndDrainCleanInboxAndNakWithoutDLQ(t *testing.T) {
+	inbox := &ctxCaptureInbox{}
+	js := new(probeJS)
+	b, err := New(
+		WithJetStream(WithStream("orders", "orders"), WithMaxDeliver(1)),
+		WithInbox(inbox),
+		WithDLQTopic("orders.dlq"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.js = js
+	ctx, cancel := context.WithCancel(t.Context())
+	raw := &probeMsg{delivered: 5}
+	err = b.dispatchJS(ctx, raw, func(context.Context, *spi.CallMeta, any) (any, error) {
+		cancel()
+		return nil, context.Canceled
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inbox.delCalls != 1 || inbox.delCtxErr != nil || !inbox.delHasDead {
+		t.Fatalf("expected Delete with live bounded ctx, got calls=%d err=%v deadline=%v",
+			inbox.delCalls, inbox.delCtxErr, inbox.delHasDead)
+	}
+	if js.dlq != nil || raw.term.Load() != 0 || raw.nak.Load() != 1 {
+		t.Fatalf("expected Nak without DLQ/Term on cancel, got dlq=%+v term=%d nak=%d",
+			js.dlq, raw.term.Load(), raw.nak.Load())
+	}
+
+	// Also verify drain (b.serveEnd closed while ctx is live) never DLQs or Terms.
+	b2, err := New(
+		WithJetStream(WithStream("orders", "orders"), WithMaxDeliver(1)),
+		WithInbox(&ctxCaptureInbox{}),
+		WithDLQTopic("orders.dlq"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	js2 := new(probeJS)
+	b2.js = js2
+	raw2 := &probeMsg{delivered: 5}
+	err = b2.dispatchJS(t.Context(), raw2, func(context.Context, *spi.CallMeta, any) (any, error) {
+		close(b2.serveEnd)
+		return nil, errors.New("interrupted by drain")
+	}, true)
+	if err != nil || js2.dlq != nil || raw2.term.Load() != 0 || raw2.nak.Load() != 1 {
+		t.Fatalf("drain path wrong: err=%v dlq=%+v term=%d nak=%d", err, js2.dlq, raw2.term.Load(), raw2.nak.Load())
+	}
+}
+
+func TestJetStreamTransientDLQFailureDoesNotKillConsume(t *testing.T) {
+	onMsg := make(chan jetstream.MessageHandler, 1)
+	js := &probeJS{consumer: handlerCaptureConsumer{onMsg: onMsg}}
+	b, err := New(
+		withConn(newFakeConn()),
+		WithJetStream(WithStream("orders", "orders"), WithMaxDeliver(1)),
+		WithDLQTopic("orders.dlq"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.js = js
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- b.Subscribe(ctx, "orders", func(context.Context, spi.Message) error {
+			return errors.New("poison")
+		})
+	}()
+	h := <-onMsg
+	js.fail = errors.New("temporary dlq outage")
+	raw := &probeMsg{delivered: 5}
+	h(raw)
+	select {
+	case err := <-done:
+		t.Fatalf("consume exited on transient DLQ publish failure: %v", err)
+	case <-time.After(40 * time.Millisecond):
+	}
+	if raw.nak.Load() != 1 || raw.term.Load() != 0 {
+		t.Fatalf("expected nak on failed DLQ publish, got nak=%d term=%d", raw.nak.Load(), raw.term.Load())
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

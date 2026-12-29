@@ -36,8 +36,11 @@ const (
 	defaultNegCacheTTL           = 30 * time.Second
 	defaultNegCacheSize          = 1024
 	maxJWKSBytes           int64 = 1 << 20
+	maxRawTokenBytes             = 16 << 10
 	minHS256Secret               = 32
 	minRSABits                   = 2048
+	maxRSABits                   = 8192
+	maxRSAExp                    = (1 << 31) - 1
 )
 
 var (
@@ -240,11 +243,12 @@ type Verifier struct {
 	staticKeys      map[string]keyEntry
 	claimsMapper    func(jwt.MapClaims) (contract.Principal, error)
 
-	mu          sync.Mutex
-	keys        map[string]keyEntry
-	negCache    map[string]time.Time
-	inflight    *refresh
-	lastRefresh time.Time
+	mu                 sync.Mutex
+	keys               map[string]keyEntry
+	negCache           map[string]time.Time
+	inflight           *refresh
+	lastRefresh        time.Time
+	lastUnknownRefresh time.Time
 
 	lifeMu   sync.Mutex
 	stopped  bool
@@ -330,6 +334,12 @@ func (v *Verifier) OnStart(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("oidc: OnStart requires non-nil context")
 	}
+	v.lifeMu.Lock()
+	if v.stopped {
+		v.lifeMu.Unlock()
+		return errors.New("oidc: verifier stopped")
+	}
+	v.lifeMu.Unlock()
 	if v.jwksURL == "" {
 		return nil
 	}
@@ -381,9 +391,15 @@ func (v *Verifier) OnStop(ctx context.Context) error {
 		v.stopped = true
 		cancel := v.cancel
 		v.cancel = nil
+		v.mu.Lock()
+		active := v.inflight
+		v.mu.Unlock()
 		v.lifeMu.Unlock()
 		if cancel != nil {
 			cancel()
+		}
+		if active != nil {
+			active.cancel()
 		}
 	})
 	done := make(chan struct{})
@@ -418,12 +434,17 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request) (contract.Princi
 	}
 	return v.Authenticate(ctx, contract.Credentials{Metadata: map[string][]string{"authorization": r.Header.Values("Authorization")}})
 }
+
+// Authenticate validates bearer JWT credentials and returns the authenticated Principal.
 func (v *Verifier) Authenticate(ctx context.Context, c contract.Credentials) (contract.Principal, error) {
+	if ctx == nil {
+		return contract.Principal{}, errInvalidToken
+	}
 	rawTok, ok := c.Token, c.Scheme == "" || strings.EqualFold(c.Scheme, "bearer")
 	if h := c.Get("authorization"); h != "" && ok {
 		rawTok, ok = extractBearer(h)
 	}
-	if !ok || !hasCanonicalBase64Segments(rawTok) {
+	if !ok || len(rawTok) > maxRawTokenBytes || !hasCanonicalBase64Segments(rawTok) {
 		return contract.Principal{}, errInvalidToken
 	}
 	parserOpts := []jwt.ParserOption{
@@ -466,7 +487,14 @@ func (v *Verifier) resolveKey(ctx context.Context, t *jwt.Token) (any, error) {
 	if !isAsymmetricAlg(alg) {
 		return nil, errInvalidToken
 	}
-	kid, _ := t.Header["kid"].(string)
+	var kid string
+	if raw, exists := t.Header["kid"]; exists {
+		s, ok := raw.(string)
+		if !ok {
+			return nil, errInvalidToken
+		}
+		kid = s
+	}
 	if entry, ok := v.lookupKey(kid, alg); ok {
 		return entry.key, nil
 	}
@@ -492,6 +520,12 @@ func (v *Verifier) lookupKey(kid, alg string) (keyEntry, bool) {
 	if kid != "" {
 		e, ok := v.keys[kid]
 		if ok && keyMatchesAlg(e, alg) {
+			return e, true
+		}
+		return keyEntry{}, false
+	}
+	if e, ok := v.keys[""]; ok {
+		if keyMatchesAlg(e, alg) {
 			return e, true
 		}
 		return keyEntry{}, false
@@ -557,22 +591,30 @@ type refresh struct {
 }
 
 func (v *Verifier) refreshJWKS(ctx context.Context, force bool) error {
+	v.lifeMu.Lock()
+	if v.stopped {
+		v.lifeMu.Unlock()
+		return errors.New("oidc: verifier stopped")
+	}
 	v.mu.Lock()
 	job := v.inflight
 	if job == nil {
 		now := time.Now()
-		if !force && !v.lastRefresh.IsZero() && now.Sub(v.lastRefresh) < v.refreshCooldown {
+		if !force && !v.lastUnknownRefresh.IsZero() && now.Sub(v.lastUnknownRefresh) < v.refreshCooldown {
 			v.mu.Unlock()
+			v.lifeMu.Unlock()
 			return errRefreshCooldown
 		}
 		parent := ctx
 		if !force {
 			parent = context.WithoutCancel(ctx)
+			v.lastUnknownRefresh = now
+		} else {
+			v.lastRefresh = now
 		}
 		fetchCtx, cancel := context.WithTimeout(parent, v.httpClient.Timeout)
 		job = &refresh{done: make(chan struct{}), cancel: cancel}
 		v.inflight = job
-		v.lastRefresh = now
 		job.wg.Go(func() {
 			defer cancel()
 			defer func() {
@@ -601,6 +643,7 @@ func (v *Verifier) refreshJWKS(ctx context.Context, force bool) error {
 		})
 	}
 	v.mu.Unlock()
+	v.lifeMu.Unlock()
 
 	select {
 	case <-job.done:
@@ -627,15 +670,29 @@ type jwk struct {
 	Y   string `json:"y"`
 }
 
+func sanitizeURLError(err error) error {
+	recorded := err
+	for {
+		urlErr, ok := errors.AsType[*url.Error](recorded)
+		if !ok || urlErr == nil {
+			return recorded
+		}
+		if urlErr.Err == nil {
+			return errors.New("http request failed")
+		}
+		recorded = urlErr.Err
+	}
+}
+
 func (v *Verifier) fetchJWKS(ctx context.Context) (map[string]keyEntry, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.jwksURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("oidc: build jwks request: %w", err)
+		return nil, fmt.Errorf("oidc: build jwks request: %w", sanitizeURLError(err))
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := v.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("oidc: fetch jwks: %w", err)
+		return nil, fmt.Errorf("oidc: fetch jwks: %w", sanitizeURLError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -691,15 +748,24 @@ func parseJWK(j jwk) (keyEntry, bool) {
 		if err != nil || len(nb) == 0 {
 			return keyEntry{}, false
 		}
+		for len(nb) > 1 && nb[0] == 0 {
+			nb = nb[1:]
+		}
+		if len(nb) > maxRSABits/8 {
+			return keyEntry{}, false
+		}
 		eb, err := base64.RawURLEncoding.DecodeString(j.E)
 		if err != nil || len(eb) == 0 || len(eb) > 4 {
 			return keyEntry{}, false
 		}
-		eVal := 0
+		var eVal uint64
 		for _, b := range eb {
-			eVal = (eVal << 8) | int(b)
+			eVal = (eVal << 8) | uint64(b)
 		}
-		pub := &rsa.PublicKey{N: new(big.Int).SetBytes(nb), E: eVal}
+		if eVal > maxRSAExp {
+			return keyEntry{}, false
+		}
+		pub := &rsa.PublicKey{N: new(big.Int).SetBytes(nb), E: int(eVal)}
 		if validateRSA(pub) != nil {
 			return keyEntry{}, false
 		}
@@ -774,14 +840,14 @@ func validateRSA(pub *rsa.PublicKey) error {
 	if pub == nil || pub.N == nil {
 		return errors.New("oidc: nil RSA public key")
 	}
-	if pub.N.BitLen() < minRSABits {
-		return fmt.Errorf("oidc: RSA modulus must be >= %d bits", minRSABits)
+	if pub.N.BitLen() < minRSABits || pub.N.BitLen() > maxRSABits {
+		return fmt.Errorf("oidc: RSA modulus must be between %d and %d bits", minRSABits, maxRSABits)
 	}
 	if pub.N.Bit(0) == 0 {
 		return errors.New("oidc: RSA modulus must be odd")
 	}
-	if pub.E < 3 || pub.E%2 == 0 {
-		return errors.New("oidc: RSA exponent must be odd and >= 3")
+	if pub.E < 3 || pub.E > maxRSAExp || pub.E%2 == 0 {
+		return fmt.Errorf("oidc: RSA exponent must be odd and in [3, %d]", maxRSAExp)
 	}
 	return nil
 }

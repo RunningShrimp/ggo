@@ -1,6 +1,7 @@
 package connecttransport
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 
@@ -30,6 +31,7 @@ func status(k contract.ErrorKind) connect.Code {
 	}
 }
 
+// ToConnectError converts err into a sanitized *connect.Error.
 func ToConnectError(err error, mapper contract.ErrorMapper) *connect.Error {
 	if err == nil {
 		return nil
@@ -39,8 +41,18 @@ func ToConnectError(err error, mapper contract.ErrorMapper) *connect.Error {
 			switch connErr.Code() {
 			case connect.CodeInternal, connect.CodeUnknown, connect.CodeDataLoss:
 				return connect.NewError(connect.CodeInternal, errors.New("internal server error"))
-			default:
-				return connErr
+			case connect.CodeUnavailable:
+				return connect.NewError(connect.CodeUnavailable, errors.New("service unavailable"))
+			case connect.CodeDeadlineExceeded:
+				return connect.NewError(connect.CodeDeadlineExceeded, errors.New("deadline exceeded"))
+			case connect.CodeCanceled:
+				return connect.NewError(connect.CodeCanceled, errors.New("request canceled"))
+			case connect.CodeInvalidArgument, connect.CodeUnauthenticated, connect.CodePermissionDenied,
+				connect.CodeNotFound, connect.CodeAlreadyExists, connect.CodeResourceExhausted,
+				connect.CodeFailedPrecondition, connect.CodeAborted, connect.CodeOutOfRange, connect.CodeUnimplemented:
+				if err == connErr {
+					return connErr
+				}
 			}
 		}
 	}
@@ -68,13 +80,26 @@ func ToConnectError(err error, mapper contract.ErrorMapper) *connect.Error {
 	return out
 }
 
+// FromConnectError converts a Connect error into a *contract.Error with cause preserved.
 func FromConnectError(err error) *contract.Error {
 	if err == nil {
 		return nil
 	}
 	var ce *connect.Error
 	if errors.As(err, &ce) && ce != nil {
-		for _, k := range []contract.ErrorKind{contract.KindInvalidArgument, contract.KindUnauthenticated, contract.KindForbidden, contract.KindNotFound, contract.KindConflict, contract.KindRateLimited, contract.KindUnavailable} {
+		switch ce.Code() {
+		case connect.CodeDeadlineExceeded:
+			return contract.NewError(contract.KindUnavailable, "GATEWAY_TIMEOUT",
+				cmp.Or(ce.Message(), "deadline exceeded")).WithCause(err)
+		case connect.CodeCanceled:
+			return contract.NewError(contract.KindUnknown, "REQUEST_CANCELED",
+				cmp.Or(ce.Message(), "request canceled")).WithCause(err)
+		}
+		kinds := []contract.ErrorKind{
+			contract.KindInvalidArgument, contract.KindUnauthenticated, contract.KindForbidden,
+			contract.KindNotFound, contract.KindConflict, contract.KindRateLimited, contract.KindUnavailable,
+		}
+		for _, k := range kinds {
 			if status(k) != ce.Code() {
 				continue
 			}
@@ -90,11 +115,12 @@ func FromConnectError(err error) *contract.Error {
 				}
 				raw, e := st.MarshalJSON()
 				if e == nil && json.Unmarshal(raw, &info) == nil && info.Code != "" {
-					return contract.NewError(k, info.Code, ce.Message()).WithHint(info.Hint).WithViolations(info.Fields...)
+					return contract.NewError(k, info.Code, ce.Message()).
+						WithHint(info.Hint).WithViolations(info.Fields...).WithCause(err)
 				}
 			}
-			return contract.NewError(k, "", ce.Message())
+			return contract.NewError(k, "", ce.Message()).WithCause(err)
 		}
 	}
-	return contract.NewError(contract.KindInternal, "", "internal server error")
+	return contract.NewError(contract.KindInternal, "", "internal server error").WithCause(err)
 }

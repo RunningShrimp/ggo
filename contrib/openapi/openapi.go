@@ -3,6 +3,8 @@
 package openapi
 
 import (
+	"context"
+	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,9 +23,10 @@ import (
 )
 
 const (
-	openAPIVersion = "3.1.0"
-	defaultTitle   = "API"
-	defaultVersion = "1.0.0"
+	openAPIVersion  = "3.1.0"
+	defaultTitle    = "API"
+	defaultVersion  = "1.0.0"
+	defaultBasePath = "/docs"
 )
 
 // Option configures the OpenAPI Handler.
@@ -35,6 +38,7 @@ type config struct {
 	version         string
 	description     string
 	envelopeField   string
+	basePath        string
 	servers         []string
 	defaultSecurity *contract.AuthScheme
 }
@@ -98,12 +102,33 @@ func WithServerURL(u string) Option {
 	}
 }
 
+// WithBasePath sets the mount prefix for the HTML docs page and openapi.json (default "/docs").
+func WithBasePath(base string) Option {
+	return func(c *config) error {
+		if base == "" || !strings.HasPrefix(base, "/") || strings.ContainsAny(base, " \t\r\n?#") {
+			return fmt.Errorf("openapi: invalid base path %q", base)
+		}
+		if slices.Contains(strings.Split(base, "/"), "..") {
+			return fmt.Errorf("openapi: invalid base path %q", base)
+		}
+		cleaned := strings.TrimRight(path.Clean(base), "/")
+		c.basePath = cleaned
+		return nil
+	}
+}
+
+type schemeCheckVerifier struct{}
+
+func (schemeCheckVerifier) Verify(context.Context, *http.Request) (contract.Principal, error) {
+	return contract.Principal{}, nil
+}
+
 // WithDefaultSecurityScheme sets the fallback security scheme used when the server
 // uses an unnamed WithAuthVerifier.
 func WithDefaultSecurityScheme(s contract.AuthScheme) Option {
 	return func(c *config) error {
-		if s.Name == "" || (s.Type != "http" && s.Type != "apiKey") {
-			return errors.New("openapi: invalid default security scheme")
+		if err := contract.ValidateAuthScheme(s, schemeCheckVerifier{}); err != nil {
+			return fmt.Errorf("openapi: invalid default security scheme: %w", err)
 		}
 		cp := s
 		c.defaultSecurity = &cp
@@ -111,15 +136,33 @@ func WithDefaultSecurityScheme(s contract.AuthScheme) Option {
 	}
 }
 
-// Handler serves pre-built OpenAPI 3.1.0 JSON at /docs/openapi.json and a minimal HTML page at /docs.
+// Handler serves pre-built OpenAPI 3.1.0 JSON and a minimal HTML docs page.
+// It supports direct serving at its base path (default "/docs") and http.StripPrefix mounting.
 type Handler struct {
-	specJSON []byte
-	docsHTML []byte
+	specPath         string
+	docsPath         string
+	specJSON         []byte
+	docsHTML         []byte
+	strippedDocsHTML []byte
+}
+
+func renderDocsHTML(escapedTitle, specHref string) []byte {
+	escapedHref := html.EscapeString(specHref)
+	page := fmt.Sprintf(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>%s - API Docs</title></head>
+<body>
+<h1>%s</h1>
+<p>OpenAPI 3.1.0 specification: <a href="%s">%s</a></p>
+</body>
+</html>
+`, escapedTitle, escapedTitle, escapedHref, escapedHref)
+	return []byte(page)
 }
 
 // NewHandler compiles the configured httpx.Server's endpoint metadata into immutable OpenAPI 3.1.0 JSON bytes at startup.
 func NewHandler(opts ...Option) (*Handler, error) {
-	cfg := &config{title: defaultTitle, version: defaultVersion}
+	cfg := &config{title: defaultTitle, version: defaultVersion, basePath: defaultBasePath}
 	for i, opt := range opts {
 		if opt == nil {
 			return nil, fmt.Errorf("openapi: option[%d] is nil", i)
@@ -137,16 +180,18 @@ func NewHandler(opts ...Option) (*Handler, error) {
 		return nil, fmt.Errorf("openapi: marshal spec: %w", err)
 	}
 	escapedTitle := html.EscapeString(cfg.title)
-	page := fmt.Sprintf(`<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>%s - API Docs</title></head>
-<body>
-<h1>%s</h1>
-<p>OpenAPI 3.1.0 specification: <a href="/docs/openapi.json">/docs/openapi.json</a></p>
-</body>
-</html>
-`, escapedTitle, escapedTitle)
-	return &Handler{specJSON: raw, docsHTML: []byte(page)}, nil
+	specPath := cfg.basePath + "/openapi.json"
+	docsPath := cfg.basePath
+	if docsPath == "" {
+		docsPath = "/"
+	}
+	return &Handler{
+		specPath:         specPath,
+		docsPath:         docsPath,
+		specJSON:         raw,
+		docsHTML:         renderDocsHTML(escapedTitle, specPath),
+		strippedDocsHTML: renderDocsHTML(escapedTitle, "openapi.json"),
+	}, nil
 }
 
 // SpecJSON returns a cloned copy of the immutable pre-built OpenAPI JSON document.
@@ -158,28 +203,41 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
+	writeHTML := func(body []byte) {
+		hdr := w.Header()
+		hdr.Set("Content-Type", "text/html; charset=utf-8")
+		hdr.Set("X-Content-Type-Options", "nosniff")
+		hdr.Set("X-Frame-Options", "DENY")
+		hdr.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(body)
+		}
+	}
 	switch r.URL.Path {
-	case "/docs/openapi.json":
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	case h.specPath, "/openapi.json":
+		hdr := w.Header()
+		hdr.Set("Content-Type", "application/json; charset=utf-8")
+		hdr.Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusOK)
 		if r.Method == http.MethodGet {
 			_, _ = w.Write(h.specJSON)
 		}
-	case "/docs", "/docs/":
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		if r.Method == http.MethodGet {
-			_, _ = w.Write(h.docsHTML)
-		}
+	case h.docsPath, h.docsPath + "/", "":
+		writeHTML(h.docsHTML)
+	case "/":
+		writeHTML(h.strippedDocsHTML)
 	default:
 		http.NotFound(w, r)
 	}
 }
 
 var (
-	emptyType    = reflect.TypeFor[httpx.Empty]()
-	timeType     = reflect.TypeFor[time.Time]()
-	durationType = reflect.TypeFor[time.Duration]()
+	emptyType           = reflect.TypeFor[httpx.Empty]()
+	timeType            = reflect.TypeFor[time.Time]()
+	durationType        = reflect.TypeFor[time.Duration]()
+	rawMessageType      = reflect.TypeFor[json.RawMessage]()
+	textUnmarshalerType = reflect.TypeFor[encoding.TextUnmarshaler]()
 )
 
 func buildDocument(srv *httpx.Server, cfg *config) map[string]any {
@@ -288,7 +346,7 @@ func buildOperation(ep httpx.EndpointMeta, sb *schemaBuilder, cfg *config, secSc
 			op[k] = v
 		}
 	}
-	if params := buildParameters(ep.Fields); len(params) > 0 {
+	if params := buildParameters(ep.ReqType, ep.Fields); len(params) > 0 {
 		op["parameters"] = params
 	}
 	if body := buildRequestBody(ep.ReqType, sb); body != nil {
@@ -318,26 +376,130 @@ func buildOperation(ep httpx.EndpointMeta, sb *schemaBuilder, cfg *config, secSc
 	return op
 }
 
-func buildParameters(fields []httpx.FieldMeta) []map[string]any {
+type paramKey struct {
+	source string
+	name   string
+}
+
+func collectParamTypes(reqType reflect.Type) map[paramKey]reflect.Type {
+	out := map[paramKey]reflect.Type{}
+	if reqType == nil || reqType == emptyType || reqType.Kind() != reflect.Struct {
+		return out
+	}
+	walkParamTypes(reqType, out, map[reflect.Type]bool{})
+	return out
+}
+
+func walkParamTypes(t reflect.Type, out map[paramKey]reflect.Type, visiting map[reflect.Type]bool) {
+	if visiting[t] {
+		return
+	}
+	visiting[t] = true
+	defer delete(visiting, t)
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		var src, name string
+		for _, cand := range []string{"path", "query", "header"} {
+			if v, ok := f.Tag.Lookup(cand); ok {
+				src, name = cand, v
+				break
+			}
+		}
+		if src != "" {
+			out[paramKey{source: src, name: name}] = f.Type
+			continue
+		}
+		if _, hasJSON := f.Tag.Lookup("json"); f.Anonymous && f.Type.Kind() == reflect.Struct &&
+			!reflect.PointerTo(f.Type).Implements(textUnmarshalerType) && !hasJSON {
+			walkParamTypes(f.Type, out, visiting)
+		}
+	}
+}
+
+func buildParameters(reqType reflect.Type, fields []httpx.FieldMeta) []map[string]any {
+	paramTypes := collectParamTypes(reqType)
 	var params []map[string]any
 	for _, f := range fields {
 		if f.Source != "path" && f.Source != "query" && f.Source != "header" {
 			continue
 		}
+		ft := paramTypes[paramKey{source: f.Source, name: f.Name}]
+		var schema map[string]any
+		if ft != nil {
+			schema = paramSchemaFromType(ft, f.Default)
+		} else {
+			schema = paramSchemaFromTypeName(f.Type, f.Default)
+		}
+		if f.Validate != "" {
+			schema = applyValidateConstraints(schema, ft, parsePreDiveValidate(f.Validate))
+		}
 		p := map[string]any{
 			"name":     f.Name,
 			"in":       f.Source,
 			"required": f.Required || f.Source == "path",
-			"schema":   paramSchemaFromTypeName(f.Type, f.Default),
+			"schema":   schema,
 		}
 		params = append(params, p)
 	}
 	return params
 }
 
-func paramSchemaFromTypeName(typeName, def string) map[string]any {
-	t := strings.TrimPrefix(typeName, "*")
-	switch t {
+func paramSchemaFromType(t reflect.Type, def string) map[string]any {
+	seen := map[reflect.Type]bool{}
+	for t.Kind() == reflect.Pointer {
+		if seen[t] {
+			return map[string]any{"type": "string"}
+		}
+		seen[t] = true
+		t = t.Elem()
+	}
+	if t == timeType {
+		s := map[string]any{"type": "string", "format": "date-time"}
+		if def != "" {
+			s["default"] = def
+		}
+		return s
+	}
+	if t == durationType {
+		s := map[string]any{"type": "string", "description": "duration"}
+		if def != "" {
+			s["default"] = def
+		}
+		return s
+	}
+	if reflect.PointerTo(t).Implements(textUnmarshalerType) {
+		s := map[string]any{"type": "string"}
+		if def != "" {
+			s["default"] = def
+		}
+		return s
+	}
+	switch t.Kind() {
+	case reflect.Bool:
+		return primitiveSchema("bool", def)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return primitiveSchema("int64", def)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return primitiveSchema("uint64", def)
+	case reflect.Float32, reflect.Float64:
+		return primitiveSchema("float64", def)
+	case reflect.Slice:
+		if t.Elem().Kind() == reflect.String {
+			return map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
+		}
+	}
+	s := map[string]any{"type": "string"}
+	if def != "" {
+		s["default"] = def
+	}
+	return s
+}
+
+func primitiveSchema(kind, def string) map[string]any {
+	switch kind {
 	case "bool":
 		s := map[string]any{"type": "boolean"}
 		if def != "" {
@@ -370,8 +532,6 @@ func paramSchemaFromTypeName(typeName, def string) map[string]any {
 			}
 		}
 		return s
-	case "[]string":
-		return map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
 	default:
 		s := map[string]any{"type": "string"}
 		if def != "" {
@@ -379,6 +539,14 @@ func paramSchemaFromTypeName(typeName, def string) map[string]any {
 		}
 		return s
 	}
+}
+
+func paramSchemaFromTypeName(typeName, def string) map[string]any {
+	t := strings.TrimPrefix(typeName, "*")
+	if t == "[]string" {
+		return map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
+	}
+	return primitiveSchema(t, def)
 }
 
 func buildRequestBody(reqType reflect.Type, sb *schemaBuilder) map[string]any {
@@ -390,7 +558,7 @@ func buildRequestBody(reqType reflect.Type, sb *schemaBuilder) map[string]any {
 	}
 	schema := sb.structRef(reqType, true)
 	return map[string]any{
-		"required": true,
+		"required": sb.hasRequiredFields(schema),
 		"content": map[string]any{
 			"application/json": map[string]any{"schema": schema},
 		},
@@ -415,7 +583,8 @@ func hasJSONFields(t reflect.Type, visiting map[reflect.Type]bool) bool {
 		if jsonTag == "-" {
 			continue
 		}
-		if f.Anonymous && f.Type.Kind() == reflect.Struct && !hasJSON {
+		if f.Anonymous && f.Type.Kind() == reflect.Struct &&
+			!reflect.PointerTo(f.Type).Implements(textUnmarshalerType) && !hasJSON {
 			if hasJSONFields(f.Type, visiting) {
 				return true
 			}
@@ -596,6 +765,17 @@ func sanitizeName(s string) string {
 	}, s)
 }
 
+func (b *schemaBuilder) hasRequiredFields(schema map[string]any) bool {
+	if ref, ok := schema["$ref"].(string); ok {
+		name := strings.TrimPrefix(ref, "#/components/schemas/")
+		if target, exists := b.schemas[name]; exists {
+			schema = target
+		}
+	}
+	req, ok := schema["required"].([]string)
+	return ok && len(req) > 0
+}
+
 func (b *schemaBuilder) schemaOf(t reflect.Type) map[string]any {
 	if t == nil {
 		return map[string]any{}
@@ -606,9 +786,19 @@ func (b *schemaBuilder) schemaOf(t reflect.Type) map[string]any {
 	if t == durationType {
 		return map[string]any{"type": "string", "description": "duration"}
 	}
+	if t == rawMessageType {
+		return map[string]any{}
+	}
 	if t.Kind() == reflect.Pointer {
-		inner := b.schemaOf(t.Elem())
-		return makeNullable(inner)
+		if t.Name() != "" {
+			return b.typeRef(t, false, "object", func() map[string]any {
+				return makeNullable(b.schemaOf(t.Elem()))
+			})
+		}
+		return makeNullable(b.schemaOf(t.Elem()))
+	}
+	if reflect.PointerTo(t).Implements(textUnmarshalerType) {
+		return map[string]any{"type": "string"}
 	}
 	switch t.Kind() {
 	case reflect.String:
@@ -697,7 +887,8 @@ func hasAnyNonBodyTag(t reflect.Type, visiting map[reflect.Type]bool) bool {
 		if hasNonBodyTag(f.Tag) {
 			return true
 		}
-		if _, hasJSON := f.Tag.Lookup("json"); f.Anonymous && f.Type.Kind() == reflect.Struct && !hasJSON {
+		if _, hasJSON := f.Tag.Lookup("json"); f.Anonymous && f.Type.Kind() == reflect.Struct &&
+			!reflect.PointerTo(f.Type).Implements(textUnmarshalerType) && !hasJSON {
 			if hasAnyNonBodyTag(f.Type, visiting) {
 				return true
 			}
@@ -739,21 +930,198 @@ func (b *schemaBuilder) collectFields(t reflect.Type, filterReqTags bool, props 
 		if jsonTag == "-" {
 			continue
 		}
-		if f.Anonymous && f.Type.Kind() == reflect.Struct && !hasJSON {
+		if f.Anonymous && f.Type.Kind() == reflect.Struct &&
+			!reflect.PointerTo(f.Type).Implements(textUnmarshalerType) && !hasJSON {
 			b.collectFields(f.Type, filterReqTags, props, required, visiting)
 			continue
 		}
-		name, opts, _ := strings.Cut(jsonTag, ",")
+		name, _, _ := strings.Cut(jsonTag, ",")
 		if name == "" {
 			name = f.Name
 		}
-		props[name] = b.schemaOf(f.Type)
-		hasOmitempty := strings.Contains(opts, "omitempty") || strings.Contains(opts, "omitzero")
-		valRequired := slices.Contains(strings.Split(f.Tag.Get("validate"), ","), "required")
-		if valRequired || (!hasOmitempty && f.Type.Kind() != reflect.Pointer) {
+		fieldSchema := b.schemaOf(f.Type)
+		pv := parsePreDiveValidate(f.Tag.Get("validate"))
+		fieldSchema = applyValidateConstraints(fieldSchema, f.Type, pv)
+		props[name] = fieldSchema
+		if pv.required {
 			*required = append(*required, name)
 		}
 	}
+}
+
+type validateSpec struct {
+	required bool
+	min      *float64
+	max      *float64
+	gt       *float64
+	gte      *float64
+	lt       *float64
+	lte      *float64
+	oneOf    []string
+	format   string
+}
+
+func parsePreDiveValidate(tag string) validateSpec {
+	var vs validateSpec
+	for part := range strings.SplitSeq(tag, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		key, val, hasVal := strings.Cut(part, "=")
+		if key == "dive" {
+			break
+		}
+		switch key {
+		case "required":
+			if !hasVal {
+				vs.required = true
+			}
+		case "email", "uuid", "url", "datetime":
+			if !hasVal {
+				switch key {
+				case "url":
+					vs.format = "uri"
+				case "datetime":
+					vs.format = "date-time"
+				default:
+					vs.format = key
+				}
+			}
+		case "min", "max", "gt", "gte", "lt", "lte":
+			if !hasVal {
+				continue
+			}
+			f, err := strconv.ParseFloat(val, 64)
+			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+				continue
+			}
+			switch key {
+			case "min":
+				vs.min = &f
+			case "max":
+				vs.max = &f
+			case "gt":
+				vs.gt = &f
+			case "gte":
+				vs.gte = &f
+			case "lt":
+				vs.lt = &f
+			case "lte":
+				vs.lte = &f
+			}
+		case "oneof":
+			if !hasVal || val == "" {
+				continue
+			}
+			parts := strings.Split(val, "|")
+			if !slices.Contains(parts, "") {
+				vs.oneOf = parts
+			}
+		}
+	}
+	return vs
+}
+
+func applyValidateConstraints(schema map[string]any, ft reflect.Type, vs validateSpec) map[string]any {
+	if ft == nil {
+		return schema
+	}
+	base := ft
+	isPtr := false
+	seen := map[reflect.Type]bool{}
+	for base.Kind() == reflect.Pointer {
+		if seen[base] {
+			return schema
+		}
+		seen[base] = true
+		isPtr = true
+		base = base.Elem()
+	}
+	if base == rawMessageType {
+		return schema
+	}
+	isText := base == timeType || base == durationType || reflect.PointerTo(base).Implements(textUnmarshalerType)
+	kind := base.Kind()
+	hasAny := vs.format != "" || len(vs.oneOf) > 0 ||
+		vs.min != nil || vs.max != nil || vs.gt != nil || vs.gte != nil || vs.lt != nil || vs.lte != nil
+	if !hasAny {
+		return schema
+	}
+
+	target := schema
+	if _, hasRef := schema["$ref"]; hasRef {
+		cp := make(map[string]any, len(schema)+4)
+		for k, v := range schema {
+			cp[k] = v
+		}
+		schema = cp
+		target = cp
+	} else if isPtr {
+		if ts, ok := schema["type"].([]string); ok && len(ts) == 2 && ts[1] == "null" && len(vs.oneOf) > 0 {
+			inner := make(map[string]any, len(schema))
+			for k, v := range schema {
+				if k != "type" {
+					inner[k] = v
+				}
+			}
+			inner["type"] = ts[0]
+			schema = map[string]any{"anyOf": []any{inner, map[string]any{"type": "null"}}}
+			target = inner
+		}
+	}
+
+	switch {
+	case isText || kind == reflect.String:
+		if vs.format != "" {
+			target["format"] = vs.format
+		}
+		if len(vs.oneOf) > 0 {
+			target["enum"] = vs.oneOf
+		}
+		if vs.min != nil && *vs.min >= 0 && *vs.min == math.Trunc(*vs.min) {
+			target["minLength"] = int64(*vs.min)
+		}
+		if vs.max != nil && *vs.max >= 0 && *vs.max == math.Trunc(*vs.max) {
+			target["maxLength"] = int64(*vs.max)
+		}
+	case kind >= reflect.Int && kind <= reflect.Float64 && kind != reflect.Uintptr:
+		if vs.min != nil && vs.gte != nil {
+			target["minimum"] = max(*vs.min, *vs.gte)
+		} else if vs.min != nil {
+			target["minimum"] = *vs.min
+		} else if vs.gte != nil {
+			target["minimum"] = *vs.gte
+		}
+		if vs.max != nil && vs.lte != nil {
+			target["maximum"] = min(*vs.max, *vs.lte)
+		} else if vs.max != nil {
+			target["maximum"] = *vs.max
+		} else if vs.lte != nil {
+			target["maximum"] = *vs.lte
+		}
+		if vs.gt != nil {
+			target["exclusiveMinimum"] = *vs.gt
+		}
+		if vs.lt != nil {
+			target["exclusiveMaximum"] = *vs.lt
+		}
+	case kind == reflect.Slice || kind == reflect.Array:
+		if vs.min != nil && *vs.min >= 0 && *vs.min == math.Trunc(*vs.min) {
+			target["minItems"] = int64(*vs.min)
+		}
+		if vs.max != nil && *vs.max >= 0 && *vs.max == math.Trunc(*vs.max) {
+			target["maxItems"] = int64(*vs.max)
+		}
+	case kind == reflect.Map:
+		if vs.min != nil && *vs.min >= 0 && *vs.min == math.Trunc(*vs.min) {
+			target["minProperties"] = int64(*vs.min)
+		}
+		if vs.max != nil && *vs.max >= 0 && *vs.max == math.Trunc(*vs.max) {
+			target["maxProperties"] = int64(*vs.max)
+		}
+	}
+	return schema
 }
 
 func hasNonBodyTag(tag reflect.StructTag) bool {

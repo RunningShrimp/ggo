@@ -26,6 +26,8 @@ type config struct {
 	client       *clientv3.Client
 	sdk          clientv3.Config
 }
+
+// Option configures an etcd Registry.
 type Option func(*config) error
 
 func option(valid bool, field string, apply func(*config)) Option {
@@ -37,34 +39,54 @@ func option(valid bool, field string, apply func(*config)) Option {
 		return nil
 	}
 }
+
 func segment(s string) bool {
 	return strings.TrimSpace(s) != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\x00")
 }
+
+// WithName sets the component name reported to host.Host.
 func WithName(name string) Option {
 	return option(strings.TrimSpace(name) != "", "name", func(c *config) { c.name = name })
 }
+
+// WithNamespace isolates registrations under /ggo/services/<ns>/.
 func WithNamespace(ns string) Option {
 	return option(segment(ns), "namespace", func(c *config) { c.ns = ns })
 }
+
+// WithLeaseTTL sets the renewable lease duration (minimum 2s).
 func WithLeaseTTL(d time.Duration) Option {
 	return option(d >= 2*time.Second, "lease TTL", func(c *config) { c.ttl = d })
 }
+
+// WithInitTimeout bounds dial, read, grant, put, and revoke operations.
 func WithInitTimeout(d time.Duration) Option {
 	return option(d > 0, "init timeout", func(c *config) { c.timeout = d })
 }
+
+// WithLogger sets the structured logger for lease recovery and malformed entries.
 func WithLogger(l *slog.Logger) Option {
 	return option(l != nil, "logger", func(c *config) { c.logger = l })
 }
+
+// WithEndpoints configures etcd cluster endpoints when not using WithClient.
 func WithEndpoints(eps ...string) Option {
-	return option(len(eps) > 0 && !slices.ContainsFunc(eps, func(s string) bool { return strings.TrimSpace(s) == "" }), "endpoints", func(c *config) { c.sdk.Endpoints = slices.Clone(eps) })
+	valid := len(eps) > 0 && !slices.ContainsFunc(eps, func(s string) bool { return strings.TrimSpace(s) == "" })
+	return option(valid, "endpoints", func(c *config) { c.sdk.Endpoints = slices.Clone(eps) })
 }
 
 // WithClient borrows cl. Its owner remains responsible for closing the connection.
 func WithClient(cl *clientv3.Client) Option {
-	return option(cl != nil && cl.KV != nil && cl.Lease != nil && cl.Watcher != nil, "client", func(c *config) { c.client = cl })
+	valid := cl != nil && cl.KV != nil && cl.Lease != nil && cl.Watcher != nil
+	return option(valid, "client", func(c *config) { c.client = cl })
 }
+
+// WithClientConfig supplies full etcd clientv3.Config including non-empty Endpoints.
 func WithClientConfig(cfg clientv3.Config) Option {
-	return func(c *config) error { c.sdk = cfg; return WithEndpoints(cfg.Endpoints...)(c) }
+	return func(c *config) error {
+		c.sdk = cfg
+		return WithEndpoints(cfg.Endpoints...)(c)
+	}
 }
 
 // Registry owns one lease per (service, instance ID) in its configured namespace.
@@ -74,9 +96,11 @@ type Registry struct {
 	stop      context.CancelFunc
 	mu        sync.Mutex
 	entries   map[string]*registration
+	watchWG   sync.WaitGroup
 	closeOnce sync.Once
 	closeErr  error
 }
+
 type registration struct {
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -85,8 +109,15 @@ type registration struct {
 	err      error           // read after done
 }
 
+// New constructs a validated etcd Registry.
 func New(opts ...Option) (*Registry, error) {
-	cfg := config{name: "etcd-registry", ns: "default", ttl: 10 * time.Second, timeout: 5 * time.Second, logger: slog.Default()}
+	cfg := config{
+		name:    "etcd-registry",
+		ns:      "default",
+		ttl:     10 * time.Second,
+		timeout: 5 * time.Second,
+		logger:  slog.Default(),
+	}
 	for _, opt := range opts {
 		if opt == nil {
 			return nil, errors.New("etcdregistry: nil option")
@@ -99,6 +130,9 @@ func New(opts ...Option) (*Registry, error) {
 		return nil, errors.New("etcdregistry: injected client conflicts with endpoints")
 	}
 	if cfg.client == nil {
+		if len(cfg.sdk.Endpoints) == 0 {
+			return nil, errors.New("etcdregistry: either client or endpoints is required")
+		}
 		if cfg.sdk.DialTimeout <= 0 {
 			cfg.sdk.DialTimeout = cfg.timeout
 		}
@@ -109,12 +143,28 @@ func New(opts ...Option) (*Registry, error) {
 		cfg.client = cl
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Registry{cfg: cfg, life: ctx, stop: cancel, entries: make(map[string]*registration)}, nil
+	return &Registry{
+		cfg:     cfg,
+		life:    ctx,
+		stop:    cancel,
+		entries: make(map[string]*registration),
+	}, nil
 }
-func (r *Registry) Name() string                      { return r.cfg.name }
-func (r *Registry) Client() *clientv3.Client          { return r.cfg.client }
+
+// Name returns the configured component name.
+func (r *Registry) Name() string { return r.cfg.name }
+
+// Client returns the underlying etcd clientv3.Client.
+func (r *Registry) Client() *clientv3.Client { return r.cfg.client }
+
+// OnStart verifies etcd connectivity via Health.
 func (r *Registry) OnStart(ctx context.Context) error { return r.Health(ctx) }
+
+// Health checks lease health and performs a bounded read probe.
 func (r *Registry) Health(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("etcdregistry: nil context")
+	}
 	if err := r.life.Err(); err != nil {
 		return err
 	}
@@ -131,11 +181,16 @@ func (r *Registry) Health(ctx context.Context) error {
 	_, err := r.Client().Get(probe, r.prefix(""), clientv3.WithLimit(1))
 	return err
 }
+
 func (r *Registry) prefix(service string) string {
 	return "/ggo/services/" + r.cfg.ns + "/" + service + "/"
 }
 
+// Register stores inst under a dedicated renewable etcd lease.
 func (r *Registry) Register(ctx context.Context, inst spi.ServiceInstance) error {
+	if ctx == nil {
+		return errors.New("etcdregistry: nil context")
+	}
 	if !segment(inst.Name) || !segment(inst.ID) || len(inst.Endpoints) == 0 {
 		return errors.New("etcdregistry: service, ID and endpoints required")
 	}
@@ -167,7 +222,10 @@ func (r *Registry) Register(ctx context.Context, inst spi.ServiceInstance) error
 
 // Only the Grant/Put exchange is bounded by rpcCtx (and init timeout).
 // KeepAlive uses lifeCtx so it outlives the caller's Register RPC context.
-func (r *Registry) attach(rpcCtx, lifeCtx context.Context, key, value string) (clientv3.LeaseID, <-chan *clientv3.LeaseKeepAliveResponse, error) {
+func (r *Registry) attach(
+	rpcCtx, lifeCtx context.Context,
+	key, value string,
+) (clientv3.LeaseID, <-chan *clientv3.LeaseKeepAliveResponse, error) {
 	init, cancel := context.WithTimeout(rpcCtx, r.cfg.timeout)
 	defer cancel()
 	grant, err := r.Client().Grant(init, int64(math.Ceil(r.cfg.ttl.Seconds())))
@@ -184,7 +242,13 @@ func (r *Registry) attach(rpcCtx, lifeCtx context.Context, key, value string) (c
 	return grant.ID, ch, nil
 }
 
-func (r *Registry) maintain(ctx context.Context, key, value string, e *registration, id clientv3.LeaseID, ch <-chan *clientv3.LeaseKeepAliveResponse) {
+func (r *Registry) maintain(
+	ctx context.Context,
+	key, value string,
+	e *registration,
+	id clientv3.LeaseID,
+	ch <-chan *clientv3.LeaseKeepAliveResponse,
+) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			r.cfg.logger.ErrorContext(ctx, "etcd lease panic", "key", key, "panic", rec)
@@ -237,7 +301,10 @@ func (r *Registry) revoke(ctx context.Context, id clientv3.LeaseID) error {
 	if id == 0 {
 		return nil
 	}
-	revoke, cancel := context.WithTimeout(ctx, r.cfg.timeout)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	revoke, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.cfg.timeout)
 	defer cancel()
 	_, err := r.Client().Revoke(revoke, id)
 	if errors.Is(err, rpctypes.ErrLeaseNotFound) {
@@ -245,6 +312,7 @@ func (r *Registry) revoke(ctx context.Context, id clientv3.LeaseID) error {
 	}
 	return err
 }
+
 func (r *Registry) finish(key string, e *registration, id clientv3.LeaseID) {
 	e.cancel()
 	r.mu.Lock()
@@ -259,6 +327,7 @@ func (r *Registry) finish(key string, e *registration, id clientv3.LeaseID) {
 	close(e.done)
 	r.mu.Unlock()
 }
+
 func (e *registration) wait(ctx context.Context) error {
 	if e == nil {
 		return nil
@@ -270,7 +339,12 @@ func (e *registration) wait(ctx context.Context) error {
 		return e.err
 	}
 }
+
+// Deregister cancels maintenance for inst and revokes its lease.
 func (r *Registry) Deregister(ctx context.Context, inst spi.ServiceInstance) error {
+	if ctx == nil {
+		return errors.New("etcdregistry: nil context")
+	}
 	if !segment(inst.Name) || !segment(inst.ID) {
 		return errors.New("etcdregistry: service and ID required")
 	}
@@ -283,7 +357,12 @@ func (r *Registry) Deregister(ctx context.Context, inst spi.ServiceInstance) err
 	r.mu.Unlock()
 	return e.wait(ctx)
 }
+
+// OnStop revokes active registrations, waits for watchers, and closes owned clients.
 func (r *Registry) OnStop(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("etcdregistry: nil context")
+	}
 	r.closeOnce.Do(func() {
 		r.mu.Lock()
 		r.stop()
@@ -296,6 +375,16 @@ func (r *Registry) OnStop(ctx context.Context) error {
 		r.mu.Unlock()
 		for _, e := range pending {
 			r.closeErr = errors.Join(r.closeErr, e.wait(ctx))
+		}
+		watchDone := make(chan struct{})
+		go func() {
+			r.watchWG.Wait()
+			close(watchDone)
+		}()
+		select {
+		case <-watchDone:
+		case <-ctx.Done():
+			r.closeErr = errors.Join(r.closeErr, ctx.Err())
 		}
 		if len(r.cfg.sdk.Endpoints) > 0 {
 			r.closeErr = errors.Join(r.closeErr, r.Client().Close())
@@ -314,19 +403,29 @@ func (r *Registry) read(ctx context.Context, prefix string) ([]spi.ServiceInstan
 	if err != nil {
 		return nil, 0, fmt.Errorf("etcdregistry: read: %w", err)
 	}
-	instances := make([]spi.ServiceInstance, len(resp.Kvs))
-	for i, pair := range resp.Kvs {
-		inst := &instances[i]
-		if err := json.Unmarshal(pair.Value, inst); err != nil {
-			return nil, 0, fmt.Errorf("etcdregistry: decode %s: %w", pair.Key, err)
+	instances := make([]spi.ServiceInstance, 0, len(resp.Kvs))
+	for _, pair := range resp.Kvs {
+		var inst spi.ServiceInstance
+		if err := json.Unmarshal(pair.Value, &inst); err != nil {
+			r.cfg.logger.WarnContext(ctx, "etcdregistry: skipping malformed instance entry",
+				"key", string(pair.Key), "error", err)
+			continue
 		}
 		if !segment(inst.ID) || r.prefix(inst.Name) != prefix || string(pair.Key) != prefix+inst.ID {
-			return nil, 0, errors.New("etcdregistry: inconsistent instance key")
+			r.cfg.logger.WarnContext(ctx, "etcdregistry: skipping inconsistent instance entry",
+				"key", string(pair.Key))
+			continue
 		}
+		instances = append(instances, inst)
 	}
 	return instances, resp.Header.GetRevision(), nil
 }
+
+// Instances returns all valid service instances registered for service.
 func (r *Registry) Instances(ctx context.Context, service string) ([]spi.ServiceInstance, error) {
+	if ctx == nil {
+		return nil, errors.New("etcdregistry: nil context")
+	}
 	if !segment(service) {
 		return nil, errors.New("etcdregistry: invalid service")
 	}

@@ -9,16 +9,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
 	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/nats-io/nats.go"
 )
 
 type fakeSub struct {
+	drain func() error
 	unsub func() error
 }
 
-func (s *fakeSub) Drain() error       { return s.unsub() }
+func (s *fakeSub) Drain() error {
+	if s.drain != nil {
+		return s.drain()
+	}
+	return s.unsub()
+}
 func (s *fakeSub) Unsubscribe() error { return s.unsub() }
 
 type fakeConn struct {
@@ -186,48 +193,6 @@ func TestPublishSubscribeHeadersAndInboxDedup(t *testing.T) {
 	}
 }
 
-type memOutbox struct {
-	mu      sync.Mutex
-	records []OutboxRecord
-	marked  []string
-}
-
-func (m *memOutbox) Pending(context.Context, int) ([]OutboxRecord, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]OutboxRecord, len(m.records))
-	copy(out, m.records)
-	return out, nil
-}
-
-func (m *memOutbox) MarkPublished(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.marked = append(m.marked, id)
-	return nil
-}
-
-func TestOutboxRelay(t *testing.T) {
-	fc := newFakeConn()
-	b, err := New(withConn(fc))
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	store := &memOutbox{records: []OutboxRecord{
-		{ID: "ob-1", Topic: "orders.paid", IdempotencyKey: "k-1", Payload: []byte(`{"ok":true}`)},
-	}}
-	n, err := RelayOutbox(context.Background(), store, b, 10)
-	if err != nil || n != 1 {
-		t.Fatalf("RelayOutbox: n=%d err=%v", n, err)
-	}
-	if len(store.marked) != 1 || store.marked[0] != "ob-1" {
-		t.Fatalf("expected ob-1 marked, got %v", store.marked)
-	}
-	if len(fc.pubMsgs) != 1 || fc.pubMsgs[0].Header.Get(HeaderIdempotencyKey) != "k-1" {
-		t.Fatalf("unexpected published msg: %+v", fc.pubMsgs)
-	}
-}
-
 func TestMemoryInboxNoStaleDuplicateEntriesOnDeleteAndReinsert(t *testing.T) {
 	inbox, err := NewMemoryInbox(WithMaxEntries(2))
 	if err != nil {
@@ -325,18 +290,119 @@ func TestSPIMiddlewareCrossTransportParity(t *testing.T) {
 	}
 }
 
-type poisonPublisher struct{}
-
-func (poisonPublisher) Publish(ctx context.Context, m spi.Message) error {
-	if m.ID != "good" {
-		return errors.New("poison")
+func TestNATSInvokeStripsSensitiveHeadersAndClearsPrincipal(t *testing.T) {
+	var gotMeta *spi.CallMeta
+	var sawPrincipal bool
+	b, err := New(WithInvokerMiddleware(func(next spi.Invoker) spi.Invoker {
+		return func(ctx context.Context, m *spi.CallMeta, v any) (any, error) {
+			gotMeta = m
+			_, sawPrincipal = contract.PrincipalFromContext(ctx)
+			return next(ctx, m, v)
+		}
+	}))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return nil
+	ctx := contract.ContextWithPrincipal(t.Context(), contract.Principal{Subject: "spoofed"})
+	b.dispatch(ctx, newFakeConn(), "events", &nats.Msg{
+		Header: nats.Header{
+			"Authorization":       {"Bearer secret"},
+			"Cookie":              {"sid=secret"},
+			"Proxy-Authorization": {"Basic secret"},
+			"X-Api-Key":           {"k-secret"},
+			"Baggage":             {"tenant=secret"},
+			"X-Ok":                {"yes"},
+		},
+		Data: []byte("payload"),
+	}, func(context.Context, spi.Message) error { return nil })
+	if sawPrincipal || gotMeta == nil || gotMeta.HasPrincipal {
+		t.Fatalf("ambient principal leaked: saw=%v meta=%+v", sawPrincipal, gotMeta)
+	}
+	for _, k := range []string{"authorization", "cookie", "proxy-authorization", "x-api-key", "baggage"} {
+		if _, exists := gotMeta.Metadata[k]; exists {
+			t.Fatalf("CallMeta.Metadata leaked sensitive header %q", k)
+		}
+	}
+	if gotMeta.Metadata["x-ok"] != "yes" {
+		t.Fatalf("missing x-ok: %+v", gotMeta.Metadata)
+	}
 }
-func TestCompatibilityRelayContinuesPastPoison(t *testing.T) {
-	store := &memOutbox{records: []OutboxRecord{{ID: "broken", Topic: "orders"}, {ID: "good", Topic: "orders"}}}
-	n, err := RelayOutbox(t.Context(), store, poisonPublisher{}, 10)
-	if err == nil || n != 1 || len(store.marked) != 1 || store.marked[0] != "good" {
-		t.Fatalf("n=%d marked=%v err=%v", n, store.marked, err)
+
+type hookConn struct {
+	fakeConn
+	onSub func(cb nats.MsgHandler) subscription
+}
+
+func (c *hookConn) Subscribe(_ string, cb nats.MsgHandler) (subscription, error) {
+	return c.onSub(cb), nil
+}
+
+func TestNATSDrainAdmitsBufferedCallbacksAndUnsubscribeUnlocksMu(t *testing.T) {
+	var handled atomic.Int32
+	hc := &hookConn{fakeConn: *newFakeConn()}
+	hc.onSub = func(cb nats.MsgHandler) subscription {
+		return &fakeSub{
+			drain: func() error {
+				cb(&nats.Msg{Subject: "buffered", Data: []byte("hi")})
+				return nil
+			},
+			unsub: func() error { return nil },
+		}
+	}
+	b, err := New(withConn(hc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- b.Subscribe(ctx, "buffered", func(context.Context, spi.Message) error {
+			handled.Add(1)
+			return nil
+		})
+	}()
+	time.Sleep(20 * time.Millisecond)
+	if err := b.Drain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if handled.Load() != 1 {
+		t.Fatalf("expected buffered callback admitted during Drain, got %d", handled.Load())
+	}
+
+	// Verify Unsubscribe is called without holding b.mu (would deadlock if locked).
+	unsubDone := make(chan struct{})
+	hc2 := &hookConn{fakeConn: *newFakeConn()}
+	var b2 *Broker
+	hc2.onSub = func(nats.MsgHandler) subscription {
+		return &fakeSub{unsub: func() error {
+			if b2.beginCallback() {
+				b2.wg.Done()
+			}
+			close(unsubDone)
+			return nil
+		}}
+	}
+	b2, err = New(withConn(hc2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx2, cancel2 := context.WithCancel(t.Context())
+	subDone2 := make(chan error, 1)
+	go func() {
+		subDone2 <- b2.Subscribe(ctx2, "lock-check", func(context.Context, spi.Message) error { return nil })
+	}()
+	time.Sleep(20 * time.Millisecond)
+	cancel2()
+	select {
+	case <-unsubDone:
+	case <-time.After(time.Second):
+		t.Fatal("Subscribe deadlocked calling Unsubscribe while holding b.mu")
+	}
+	if err := <-subDone2; err != nil {
+		t.Fatal(err)
 	}
 }

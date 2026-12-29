@@ -447,8 +447,22 @@ func TestVerifier_JWKS_SkipsUnsupported_Singleflight_Cooldown_NegCache_Lifecycle
 		t.Fatalf("background refresh continued after OnStop: before=%d after=%d", afterStop, fetches.Load())
 	}
 
-	// Singleflight + cooldown: wait past cooldown, then send 10 concurrent unknown kid requests.
-	time.Sleep(120 * time.Millisecond)
+	// Singleflight + cooldown: test on a verifier without background refresh
+	// before OnStop (stopped verifiers must refuse new JWKS refreshes).
+	sfV, err := oidc.NewVerifier(
+		oidc.WithJWKSURL(ts.URL+"/jwks"),
+		oidc.WithAllowInsecureHTTP(true),
+		oidc.WithRefreshInterval(0),
+		oidc.WithRefreshCooldown(200*time.Millisecond),
+		oidc.WithNegCacheSize(4),
+		oidc.WithNegCacheTTL(time.Minute),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sfV.OnStart(context.Background()); err != nil {
+		t.Fatalf("sfV OnStart: %v", err)
+	}
 	beforeSF := fetches.Load()
 	unknownTok := signToken(t, jwt.SigningMethodEdDSA, "missing-kid-1", edPriv, jwt.MapClaims{
 		"sub": "mallory",
@@ -459,7 +473,7 @@ func TestVerifier_JWKS_SkipsUnsupported_Singleflight_Cooldown_NegCache_Lifecycle
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, _ = v.Verify(context.Background(), bearerReq(unknownTok))
+			_, _ = sfV.Verify(context.Background(), bearerReq(unknownTok))
 		}()
 	}
 	wg.Wait()
@@ -473,12 +487,25 @@ func TestVerifier_JWKS_SkipsUnsupported_Singleflight_Cooldown_NegCache_Lifecycle
 			"sub": "mallory",
 			"exp": now.Add(time.Hour).Unix(),
 		})
-		if _, err := v.Verify(context.Background(), bearerReq(tok)); err == nil {
+		if _, err := sfV.Verify(context.Background(), bearerReq(tok)); err == nil {
 			t.Fatalf("expected error for unknown kid %s", kid)
 		}
 	}
 	if got := fetches.Load() - beforeSF; got != 1 {
 		t.Fatalf("expected cooldown/neg-cache to suppress extra fetches, got %d", got)
+	}
+	if err := sfV.OnStop(context.Background()); err != nil {
+		t.Fatalf("sfV OnStop: %v", err)
+	}
+	// After OnStop, unknown-kid requests must not trigger any fetch.
+	afterSFStop := fetches.Load()
+	uncachedTok := signToken(t, jwt.SigningMethodEdDSA, "after-stop-kid", edPriv, jwt.MapClaims{
+		"sub": "mallory",
+		"exp": now.Add(time.Hour).Unix(),
+	})
+	_, _ = sfV.Verify(context.Background(), bearerReq(uncachedTok))
+	if fetches.Load() != afterSFStop {
+		t.Fatalf("expected 0 fetches after OnStop, got %d", fetches.Load()-afterSFStop)
 	}
 }
 
@@ -658,5 +685,77 @@ func TestExtraOptionsNameAndLeeway(t *testing.T) {
 	}
 	if v.Name() != "custom-oidc" {
 		t.Fatalf("Name() = %q, want custom-oidc", v.Name())
+	}
+}
+
+func TestHardeningNonStringKidKeylessOversizedRSABoundsAndMaxToken(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPub, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Reject RSA modulus > 8192 bits and exponent > (1<<31)-1.
+	hugeN := new(big.Int).Lsh(big.NewInt(1), 8193)
+	hugeN.SetBit(hugeN, 0, 1)
+	if _, err := oidc.NewVerifier(oidc.WithStaticKey("big", "RS256", &rsa.PublicKey{N: hugeN, E: 65537})); err == nil {
+		t.Fatal("expected >8192-bit RSA modulus rejected")
+	}
+	if _, err := oidc.NewVerifier(oidc.WithStaticKey("bige", "RS256", &rsa.PublicKey{N: rsaKey.PublicKey.N, E: int(uint64(1)<<31) + 1})); err == nil {
+		t.Fatal("expected RSA exponent > (1<<31)-1 rejected")
+	}
+
+	// Non-string present kid must be rejected even if keyless key matches alg.
+	v, err := oidc.NewVerifier(
+		oidc.WithStaticKey("", "EdDSA", edPub),
+		oidc.WithStaticKey("rsa-1", "RS256", &rsaKey.PublicKey),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, badKid := range []any{123, nil, []string{"k"}, true} {
+		tok := jwt.NewWithClaims(jwt.SigningMethodEdDSA, jwt.MapClaims{
+			"sub": "alice",
+			"exp": time.Now().Add(time.Hour).Unix(),
+		})
+		tok.Header["kid"] = badKid
+		signed, err := tok.SignedString(edPriv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := v.Verify(t.Context(), bearerReq(signed)); err == nil {
+			t.Fatalf("expected non-string kid %#v rejected", badKid)
+		}
+	}
+
+	// Explicit keyless entry v.keys[""] (EdDSA) must NOT fall back to "rsa-1" for un-kidded RS256 token.
+	unKiddedRSA := signToken(t, jwt.SigningMethodRS256, "", rsaKey, jwt.MapClaims{
+		"sub": "alice",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	if _, err := v.Verify(t.Context(), bearerReq(unKiddedRSA)); err == nil {
+		t.Fatal("expected explicit keyless mismatch not to fall back to keyed rsa-1")
+	}
+
+	// Valid un-kidded EdDSA token matches explicit v.keys[""].
+	unKiddedEd := signToken(t, jwt.SigningMethodEdDSA, "", edPriv, jwt.MapClaims{
+		"sub": "alice",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	if p, err := v.Verify(t.Context(), bearerReq(unKiddedEd)); err != nil || p.Subject != "alice" {
+		t.Fatalf("expected explicit keyless EdDSA match, got p=%+v err=%v", p, err)
+	}
+
+	// Raw JWT exceeding 16 KiB must be rejected before base64 decoding.
+	bigTok := signToken(t, jwt.SigningMethodEdDSA, "", edPriv, jwt.MapClaims{
+		"sub": "alice",
+		"pad": strings.Repeat("x", 17<<10),
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	if _, err := v.Verify(t.Context(), bearerReq(bigTok)); err == nil {
+		t.Fatal("expected oversized JWT (>16 KiB) rejected")
 	}
 }
