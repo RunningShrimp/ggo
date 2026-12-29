@@ -5,7 +5,6 @@ package pgxdata
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"sync"
@@ -62,7 +61,7 @@ type txKey struct{}
 type txEntry struct {
 	owner     *Manager
 	tx        pgxTx
-	isolation sql.IsolationLevel
+	isolation spi.IsolationLevel
 	readOnly  bool
 }
 
@@ -320,7 +319,7 @@ func (m *Manager) WithinTx(ctx context.Context, fn func(ctx context.Context) err
 		if entry.owner != m {
 			return ErrWrongPool
 		}
-		if resolved.Isolation != sql.LevelDefault && resolved.Isolation != entry.isolation {
+		if resolved.Isolation != spi.IsolationDefault && resolved.Isolation != entry.isolation {
 			return fmt.Errorf(
 				"pgxdata: nested transaction isolation %s incompatible with outer %s",
 				resolved.Isolation, entry.isolation,
@@ -503,15 +502,17 @@ func (m *Manager) ensurePool(ctx context.Context) (poolIface, error) {
 	return m.pool, nil
 }
 
-func mapIsoLevel(level sql.IsolationLevel) pgx.TxIsoLevel {
+func mapIsoLevel(level spi.IsolationLevel) pgx.TxIsoLevel {
 	switch level {
-	case sql.LevelReadUncommitted:
+	case spi.IsolationDefault, spi.IsolationWriteCommitted, spi.IsolationSnapshot:
+		return ""
+	case spi.IsolationReadUncommitted:
 		return pgx.ReadUncommitted
-	case sql.LevelReadCommitted:
+	case spi.IsolationReadCommitted:
 		return pgx.ReadCommitted
-	case sql.LevelRepeatableRead:
+	case spi.IsolationRepeatableRead:
 		return pgx.RepeatableRead
-	case sql.LevelSerializable, sql.LevelLinearizable:
+	case spi.IsolationSerializable, spi.IsolationLinearizable:
 		return pgx.Serializable
 	default:
 		return ""

@@ -39,15 +39,54 @@ func TestBindDefinedSliceAndValidationHardening(t *testing.T) {
 	}
 
 	type collisionReq struct {
-		PathID string `path:"id"`
+		PathID string `path:"id" json:"-"`
 		BodyID string `json:"id"`
 	}
 	s2, _ := httpx.New()
 	httpx.Post(s2, "/c/{id}", func(_ context.Context, _ collisionReq) (httpx.Empty, error) {
 		return httpx.Empty{}, nil
 	}, httpx.Public())
-	if err := s2.Build(); err == nil {
-		t.Fatal("expected compile error for path/json name collision")
+	if err := s2.Build(); err == nil || !strings.Contains(err.Error(), "conflicts with path/query/header field") {
+		t.Fatalf("expected compile error for path/json name collision, got %v", err)
+	}
+
+	type mixedNoDashReq struct {
+		PathID string `path:"id"`
+		SKU    string `json:"sku"`
+	}
+	sMixed, _ := httpx.New()
+	httpx.Post(sMixed, "/m/{id}", func(_ context.Context, _ mixedNoDashReq) (httpx.Empty, error) {
+		return httpx.Empty{}, nil
+	}, httpx.Public())
+	if err := sMixed.Build(); err == nil || !strings.Contains(err.Error(), `field PathID: mixes path/query/header with JSON body; add json:"-" tag`) {
+		t.Fatalf("expected mixed struct json:\"-\" error, got %v", err)
+	}
+
+	type pureQueryReq struct {
+		Q    string  `query:"q"`
+		Bare *string `query:"bare"`
+		Skip string  `query:"skip"`
+		Enc  string  `query:"k 1"`
+		Dup  string  `query:"dup"`
+		Miss string  `query:"miss" default:"d"`
+	}
+	sPure, _ := httpx.New()
+	httpx.Get(sPure, "/pure", func(_ context.Context, r pureQueryReq) (pureQueryReq, error) {
+		return r, nil
+	}, httpx.Public())
+	if err := sPure.Build(); err != nil {
+		t.Fatalf("pure query struct without json:\"-\" should build: %v", err)
+	}
+	wp := httptest.NewRecorder()
+	sPure.ServeHTTP(wp, httptest.NewRequest("GET", "/pure?q=hello+world%21&bare&skip=bad;1&k%201=v%3B1&dup=first&dup=second&bad=%zz", nil))
+	if wp.Code != http.StatusOK ||
+		!strings.Contains(wp.Body.String(), `"Q":"hello world!"`) ||
+		!strings.Contains(wp.Body.String(), `"Bare":""`) ||
+		!strings.Contains(wp.Body.String(), `"Skip":""`) ||
+		!strings.Contains(wp.Body.String(), `"Enc":"v;1"`) ||
+		!strings.Contains(wp.Body.String(), `"Dup":"first"`) ||
+		!strings.Contains(wp.Body.String(), `"Miss":"d"`) {
+		t.Fatalf("unexpected queryParam binding: %d %s", wp.Code, wp.Body)
 	}
 
 	type emailReq struct {
@@ -119,5 +158,40 @@ func TestGroupMountAndSSERetryValidation(t *testing.T) {
 	sPub.ServeHTTP(httptest.NewRecorder(), r)
 	if gotTenant != "" {
 		t.Fatalf("PolicyPublic leaked tenant %q", gotTenant)
+	}
+}
+
+type ctxCheckErrCodec struct{ sawDeadline *bool }
+
+func (c ctxCheckErrCodec) EncodeError(w http.ResponseWriter, r *http.Request, _ *contract.Error, status int, _, _ string) error {
+	_, *c.sawDeadline = r.Context().Deadline()
+	w.WriteHeader(status)
+	return nil
+}
+
+func TestErrorPathsReceiveTimeoutContext(t *testing.T) {
+	var saw bool
+	s, err := httpx.New(httpx.WithErrorCodec(ctxCheckErrCodec{&saw}), httpx.WithTimeout(50*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type Req struct {
+		N int `query:"n" validate:"min=1"`
+	}
+	httpx.Get(s, "/bind-err", func(context.Context, Req) (map[string]string, error) {
+		return nil, nil
+	}, httpx.Public())
+	httpx.Get(s, "/fn-err", func(context.Context, httpx.Empty) (map[string]string, error) {
+		return nil, contract.NewError(contract.KindNotFound, "MISSING", "gone")
+	}, httpx.Public())
+	httpx.Get(s, "/enc-err", func(context.Context, httpx.Empty) (chan int, error) {
+		return make(chan int), nil
+	}, httpx.Public())
+	for _, path := range []string{"/bind-err?n=0", "/fn-err", "/enc-err"} {
+		saw = false
+		s.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
+		if !saw {
+			t.Errorf("%s: ErrorCodec did not receive endpoint timeout context", path)
+		}
 	}
 }

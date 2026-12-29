@@ -972,23 +972,26 @@ func runGGO006(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
+func isIdentObj(info *types.Info, e ast.Expr, o types.Object) bool {
+	if e == nil || o == nil {
+		return false
+	}
+	id, ok := ast.Unparen(e).(*ast.Ident)
+	return ok && info.ObjectOf(id) == o
+}
+
 func isBoundedHelper(pass *analysis.Pass, fn *types.Func) bool {
 	if fn == nil || fn.Pkg() != pass.Pkg || fn.Signature().Params().Len() != 1 {
 		return false
 	}
-	body := localBody(pass, fn)
+	body, param, info := localBody(pass, fn), fn.Signature().Params().At(0), pass.TypesInfo
 	if body == nil || len(body.List) == 0 {
 		return false
 	}
-	paramObj := fn.Signature().Params().At(0)
 	reassigned := false
 	ast.Inspect(body, func(n ast.Node) bool {
 		if as, ok := n.(*ast.AssignStmt); ok {
-			for _, lhs := range as.Lhs {
-				if id, ok := ast.Unparen(lhs).(*ast.Ident); ok && pass.TypesInfo.ObjectOf(id) == paramObj {
-					reassigned = true
-				}
-			}
+			reassigned = slices.ContainsFunc(as.Lhs, func(l ast.Expr) bool { return isIdentObj(info, l, param) })
 		}
 		return !reassigned
 	})
@@ -996,46 +999,32 @@ func isBoundedHelper(pass *analysis.Pass, fn *types.Func) bool {
 		return false
 	}
 	// Case A: returns constants or param inside a switch whose case values are all constants.
-	constSwitch := false
-	allSafe := true
+	constSwitch, allSafe := false, true
 	ast.Inspect(body, func(n ast.Node) bool {
 		if sw, ok := n.(*ast.SwitchStmt); ok {
-			if id, ok := ast.Unparen(sw.Tag).(*ast.Ident); ok && pass.TypesInfo.ObjectOf(id) == paramObj {
+			if isIdentObj(info, sw.Tag, param) {
 				okCases := true
 				for _, s := range sw.Body.List {
 					cc := s.(*ast.CaseClause)
-					for _, e := range cc.List {
-						okCases = okCases && pass.TypesInfo.Types[e].Value != nil
-					}
-				}
-				if okCases {
-					constSwitch = true
-					for _, s := range sw.Body.List {
-						cc := s.(*ast.CaseClause)
-						for _, st := range cc.Body {
-							ret, ok := st.(*ast.ReturnStmt)
-							if !ok {
-								continue
-							}
-							for _, res := range ret.Results {
-								id, isID := ast.Unparen(res).(*ast.Ident)
-								if pass.TypesInfo.Types[res].Value == nil &&
-									!(isID && len(cc.List) > 0 && pass.TypesInfo.ObjectOf(id) == paramObj) {
-									allSafe = false
-								}
-							}
+					okCases = okCases && !slices.ContainsFunc(cc.List, func(e ast.Expr) bool {
+						return info.Types[e].Value == nil
+					})
+					for _, st := range cc.Body {
+						if ret, ok := st.(*ast.ReturnStmt); ok {
+							allSafe = allSafe && !slices.ContainsFunc(ret.Results, func(res ast.Expr) bool {
+								return info.Types[res].Value == nil && !(len(cc.List) > 0 && isIdentObj(info, res, param))
+							})
 						}
 					}
 				}
+				constSwitch = okCases
 			}
 			return false
 		}
 		if ret, ok := n.(*ast.ReturnStmt); ok {
-			for _, res := range ret.Results {
-				if pass.TypesInfo.Types[res].Value == nil && !isRoutePatternCall(pass, res) {
-					allSafe = false
-				}
-			}
+			allSafe = allSafe && !slices.ContainsFunc(ret.Results, func(res ast.Expr) bool {
+				return info.Types[res].Value == nil && !isRoutePatternCall(pass, res)
+			})
 		}
 		return true
 	})
@@ -1046,16 +1035,119 @@ func isBoundedHelper(pass *analysis.Pass, fn *types.Func) bool {
 	if len(body.List) == 2 {
 		ifS, ok1 := body.List[0].(*ast.IfStmt)
 		ret, ok2 := body.List[1].(*ast.ReturnStmt)
-		if ok1 && ok2 && ifS.Else == nil && len(ret.Results) == 1 && isBoundedIntGuard(pass, ifS.Cond, paramObj) &&
+		if ok1 && ok2 && ifS.Else == nil && len(ret.Results) == 1 && isBoundedIntGuard(pass, ifS.Cond, param) &&
 			isBlockTerminator(pass, ifS.Body.List) {
-			if rc, ok := ast.Unparen(ret.Results[0]).(*ast.CallExpr); ok && len(rc.Args) == 1 {
+			if rc, ok := ast.Unparen(ret.Results[0]).(*ast.CallExpr); ok && len(rc.Args) == 1 &&
+				isIdentObj(info, rc.Args[0], param) {
 				cf, _ := funcObj(pass, rc)
-				id, ok := ast.Unparen(rc.Args[0]).(*ast.Ident)
-				return ok && pass.TypesInfo.ObjectOf(id) == paramObj && isPkg(cf, "strconv", true) && cf.Name() == "Itoa"
+				return isPkg(cf, "strconv", true) && cf.Name() == "Itoa"
 			}
 		}
 	}
-	return false
+	// Case C: bounded-map cardinality cap (len(M) >= cap, no delete/clear/mutation, insert before return).
+	return isBoundedMapHelper(pass, body, fn.Signature().Recv(), param)
+}
+
+func isBoundedMapHelper(pass *analysis.Pass, body *ast.BlockStmt, recv, param types.Object) bool {
+	if !types.Identical(param.Type().Underlying(), types.Typ[types.String]) {
+		return false
+	}
+	info, lenObj := pass.TypesInfo, types.Universe.Lookup("len")
+	var target []types.Object
+	var capRHS ast.Expr
+	capIdx, safe, sawIns := -1, true, false
+	for i, s := range body.List {
+		ifS, ok := s.(*ast.IfStmt)
+		if ok && ifS.Init == nil && ifS.Else == nil && isBlockTerminator(pass, ifS.Body.List) {
+			if b, ok := ast.Unparen(ifS.Cond).(*ast.BinaryExpr); ok {
+				l, r := b.X, b.Y
+				if b.Op == token.LEQ || b.Op == token.LSS {
+					l, r = r, l
+				} else if b.Op != token.GEQ && b.Op != token.GTR {
+					continue
+				}
+				if c, ok := ast.Unparen(l).(*ast.CallExpr); ok && len(c.Args) == 1 && isIdentObj(info, c.Fun, lenObj) {
+					p, t := objChain(pass, c.Args[0]), info.TypeOf(c.Args[0])
+					if len(p) > 0 && t != nil && (p[0] == recv || p[0].Parent() == pass.Pkg.Scope()) {
+						if _, isM := t.Underlying().(*types.Map); isM {
+							target, capRHS, capIdx = p, r, i
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	if target == nil {
+		return false
+	}
+	same := func(e ast.Expr) bool { return slices.Equal(objChain(pass, e), target) }
+	pfx := func(e ast.Expr) bool {
+		p := objChain(pass, e)
+		return len(p) > 0 && len(p) <= len(target) && slices.Equal(p, target[:len(p)])
+	}
+	isKey := func(e ast.Expr) bool {
+		ix, ok := ast.Unparen(e).(*ast.IndexExpr)
+		return ok && same(ix.X) && isIdentObj(info, ix.Index, param)
+	}
+	ast.Inspect(capRHS, func(n ast.Node) bool {
+		e, ok := n.(ast.Expr)
+		safe = safe && !(ok && same(e))
+		return safe
+	})
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch v := n.(type) {
+		case *ast.FuncLit, *ast.LabeledStmt:
+			safe = false
+		case *ast.BranchStmt:
+			safe = safe && v.Tok != token.GOTO
+		case *ast.UnaryExpr:
+			safe = safe && (v.Op != token.AND || (!isIdentObj(info, v.X, param) && !pfx(v.X)))
+		case *ast.CallExpr:
+			safe = safe && !isIdentObj(info, v.Fun, types.Universe.Lookup("delete")) &&
+				!isIdentObj(info, v.Fun, types.Universe.Lookup("clear")) &&
+				(isIdentObj(info, v.Fun, lenObj) || !slices.ContainsFunc(v.Args, same))
+		case *ast.AssignStmt:
+			for _, lhs := range v.Lhs {
+				if ix, ok := ast.Unparen(lhs).(*ast.IndexExpr); ok && same(ix.X) {
+					safe = safe && slices.Index(body.List, ast.Stmt(v)) > capIdx && v.Tok == token.ASSIGN &&
+						len(v.Lhs) == 1 && isIdentObj(info, ix.Index, param)
+				} else if pfx(lhs) {
+					safe = false
+				}
+			}
+		case *ast.RangeStmt:
+			safe = safe && !isIdentObj(info, v.Key, param) && !isIdentObj(info, v.Value, param) &&
+				(v.Key == nil || !pfx(v.Key)) && (v.Value == nil || !pfx(v.Value))
+		}
+		return safe
+	})
+	for i := 0; safe && i < len(body.List); i++ {
+		s := body.List[i]
+		if as, ok := s.(*ast.AssignStmt); ok && i > capIdx && len(as.Lhs) == 1 && isKey(as.Lhs[0]) {
+			sawIns = true
+			continue
+		}
+		okP := false
+		if ifS, ok := s.(*ast.IfStmt); ok && ifS.Else == nil {
+			if as, ok := ifS.Init.(*ast.AssignStmt); ok && len(as.Lhs) == 2 && len(as.Rhs) == 1 && isKey(as.Rhs[0]) {
+				if id, ok := ast.Unparen(as.Lhs[1]).(*ast.Ident); ok && id.Name != "_" {
+					okP = isIdentObj(info, ifS.Cond, info.ObjectOf(id))
+				}
+			}
+		} else if _, isRet := s.(*ast.ReturnStmt); isRet {
+			okP = sawIns
+		}
+		ast.Inspect(s, func(n ast.Node) bool {
+			if r, isR := n.(*ast.ReturnStmt); isR {
+				safe = len(r.Results) > 0 && !slices.ContainsFunc(r.Results, func(e ast.Expr) bool {
+					return info.Types[e].Value == nil && (!okP || !isIdentObj(info, e, param))
+				})
+			}
+			return safe
+		})
+	}
+	return safe && sawIns
 }
 
 func isBoundedIntGuard(pass *analysis.Pass, cond ast.Expr, p types.Object) bool {
@@ -1065,15 +1157,13 @@ func isBoundedIntGuard(pass *analysis.Pass, cond ast.Expr, p types.Object) bool 
 	}
 	cmpBound := func(e ast.Expr, op token.Token) (int64, bool) {
 		b, ok := ast.Unparen(e).(*ast.BinaryExpr)
-		if !ok || b.Op != op {
+		if !ok || b.Op != op || !isIdentObj(pass.TypesInfo, b.X, p) {
 			return 0, false
 		}
-		id, ok := ast.Unparen(b.X).(*ast.Ident)
-		tv := pass.TypesInfo.Types[b.Y]
-		if !ok || pass.TypesInfo.ObjectOf(id) != p || tv.Value == nil || tv.Value.Kind() != constant.Int {
-			return 0, false
+		if tv := pass.TypesInfo.Types[b.Y]; tv.Value != nil && tv.Value.Kind() == constant.Int {
+			return constant.Int64Val(tv.Value)
 		}
-		return constant.Int64Val(tv.Value)
+		return 0, false
 	}
 	lo, ok1 := cmpBound(bin.X, token.LSS)
 	hi, ok2 := cmpBound(bin.Y, token.GTR)
@@ -1085,12 +1175,11 @@ func isBoundedIntGuard(pass *analysis.Pass, cond ast.Expr, p types.Object) bool 
 }
 
 func isRoutePatternCall(pass *analysis.Pass, e ast.Expr) bool {
-	c, ok := ast.Unparen(e).(*ast.CallExpr)
-	if !ok {
-		return false
+	if c, ok := ast.Unparen(e).(*ast.CallExpr); ok {
+		fn, _ := funcObj(pass, c)
+		return isPkg(fn, httpxPkg, true) && fn.Name() == "RoutePattern"
 	}
-	fn, _ := funcObj(pass, c)
-	return isPkg(fn, httpxPkg, true) && fn.Name() == "RoutePattern"
+	return false
 }
 
 func isBoundedLocalVar(pass *analysis.Pass, scope ast.Node, obj *types.Var, seen map[*types.Var]bool) bool {
@@ -1098,13 +1187,10 @@ func isBoundedLocalVar(pass *analysis.Pass, scope ast.Node, obj *types.Var, seen
 		return false
 	}
 	seen[obj] = true
-	assigned, ok := false, true
+	info, assigned, ok := pass.TypesInfo, false, true
 	isBounded := func(e ast.Expr) bool {
 		e = ast.Unparen(e)
-		if tv := pass.TypesInfo.Types[e]; tv.Value != nil {
-			return true
-		}
-		if isRoutePatternCall(pass, e) {
+		if info.Types[e].Value != nil || isRoutePatternCall(pass, e) {
 			return true
 		}
 		if c, isCall := e.(*ast.CallExpr); isCall {
@@ -1113,51 +1199,35 @@ func isBoundedLocalVar(pass *analysis.Pass, scope ast.Node, obj *types.Var, seen
 			}
 		}
 		if id, isID := e.(*ast.Ident); isID {
-			if v, isVar := pass.TypesInfo.ObjectOf(id).(*types.Var); isVar {
+			if v, isVar := info.ObjectOf(id).(*types.Var); isVar {
 				return isBoundedLocalVar(pass, scope, v, seen)
 			}
 		}
 		return false
 	}
 	ast.Inspect(scope, func(n ast.Node) bool {
-		if !ok {
-			return false
-		}
 		switch s := n.(type) {
 		case *ast.UnaryExpr:
-			if s.Op == token.AND {
-				if id, isID := ast.Unparen(s.X).(*ast.Ident); isID && pass.TypesInfo.ObjectOf(id) == obj {
-					ok = false
-				}
-			}
+			ok = ok && (s.Op != token.AND || !isIdentObj(info, s.X, obj))
 		case *ast.ValueSpec:
 			for i, nm := range s.Names {
-				if pass.TypesInfo.Defs[nm] == obj {
-					assigned = true
-					if i < len(s.Values) && !isBounded(s.Values[i]) {
-						ok = false
-					}
+				if info.Defs[nm] == obj {
+					assigned, ok = true, ok && (i >= len(s.Values) || isBounded(s.Values[i]))
 				}
 			}
 		case *ast.AssignStmt:
 			for i, lhs := range s.Lhs {
-				if id, isID := lhs.(*ast.Ident); isID && pass.TypesInfo.ObjectOf(id) == obj {
+				if isIdentObj(info, lhs, obj) {
 					assigned = true
-					if (s.Tok != token.DEFINE && s.Tok != token.ASSIGN) || i >= len(s.Rhs) || !isBounded(s.Rhs[i]) {
-						ok = false
-					}
+					ok = ok && (s.Tok == token.DEFINE || s.Tok == token.ASSIGN) && i < len(s.Rhs) && isBounded(s.Rhs[i])
 				}
 			}
 		case *ast.RangeStmt:
-			for _, target := range []ast.Expr{s.Key, s.Value} {
-				if id, isID := target.(*ast.Ident); isID && pass.TypesInfo.ObjectOf(id) == obj {
-					assigned, ok = true, false
-				}
+			if isIdentObj(info, s.Key, obj) || isIdentObj(info, s.Value, obj) {
+				assigned, ok = true, false
 			}
 		case *ast.IncDecStmt:
-			if id, isID := s.X.(*ast.Ident); isID && pass.TypesInfo.ObjectOf(id) == obj {
-				ok = false
-			}
+			ok = ok && !isIdentObj(info, s.X, obj)
 		}
 		return ok
 	})

@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 
 	"github.com/RunningShrimp/ggo/core/contract"
-	"github.com/RunningShrimp/ggo/core/spi"
+	"github.com/RunningShrimp/ggo/core/httpx"
 )
 
 // ErrUnauthenticated is wrapped by APIKeyVerifier when credentials are missing or invalid.
@@ -182,13 +182,13 @@ func RequirePerm(perm string) func(http.Handler) http.Handler {
 
 // RequireRoleCodec uses the standard JSON error response if codec is nil.
 // An empty or whitespace-only role fails closed for every request.
-func RequireRoleCodec(role string, codec spi.ErrorCodec) func(http.Handler) http.Handler {
+func RequireRoleCodec(role string, codec httpx.ErrorCodec) func(http.Handler) http.Handler {
 	return rbac(role, contract.Principal.HasRole, codec)
 }
 
 // RequirePermCodec uses the standard JSON error response if codec is nil.
 // An empty or whitespace-only perm fails closed for every request.
-func RequirePermCodec(perm string, codec spi.ErrorCodec) func(http.Handler) http.Handler {
+func RequirePermCodec(perm string, codec httpx.ErrorCodec) func(http.Handler) http.Handler {
 	return rbac(perm, contract.Principal.HasPerm, codec)
 }
 
@@ -210,11 +210,11 @@ func (w *committedWriter) Write(p []byte) (int, error) {
 func (w *committedWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func rbac(
-	name string, allowed func(contract.Principal, string) bool, codec spi.ErrorCodec,
+	name string, allowed func(contract.Principal, string) bool, codec httpx.ErrorCodec,
 ) func(http.Handler) http.Handler {
 	name = strings.TrimSpace(name)
 	if contract.IsNil(codec) {
-		codec = spi.NewJSONErrorCodec()
+		codec = httpx.NewJSONErrorCodec()
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

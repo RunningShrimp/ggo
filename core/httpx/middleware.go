@@ -148,7 +148,9 @@ func (s *Server) requestIDMw(next http.Handler) http.Handler {
 			reqStatePool.Put(st)
 		}()
 		ctx := contract.ContextWithRequestID(r.Context(), id)
-		ctx = contract.ContextWithTraceID(ctx, tid)
+		if tid != "" {
+			ctx = contract.ContextWithTraceID(ctx, tid)
+		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, reqStateKey{}, st)))
 	})
 }
@@ -194,27 +196,33 @@ func (s *Server) resolveTraceID(r *http.Request) string {
 
 func (s *Server) accessLogMw(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
+		logEnabled := s.logger.Enabled(r.Context(), slog.LevelInfo)
+		var start time.Time
+		if logEnabled {
+			start = time.Now()
+		}
 		sw := statusWriterPool.Get().(*statusWriter)
 		sw.ResponseWriter, sw.status, sw.written, sw.committed = w, http.StatusOK, 0, false
 		aborted := true
 		defer func() {
-			status := sw.status
-			if aborted && !sw.committed {
-				status = 0
+			if logEnabled {
+				status := sw.status
+				if aborted && !sw.committed {
+					status = 0
+				}
+				var reqID, traceID, pat, sub string
+				if st := reqStateFromContext(r.Context()); st != nil {
+					st.mu.RLock()
+					reqID, traceID, pat, sub = st.requestID, st.traceID, st.routePattern, st.principal
+					st.mu.RUnlock()
+				}
+				s.logger.LogAttrs(r.Context(), slog.LevelInfo, "request",
+					slog.String("request_id", reqID), slog.String("trace_id", traceID),
+					slog.String("method", r.Method), slog.String("path", r.URL.Path),
+					slog.String("route", pat), slog.String("principal", sub),
+					slog.Int("status", status), slog.Int("bytes", sw.written),
+					slog.Int64("duration_ms", time.Since(start).Milliseconds()))
 			}
-			var reqID, traceID, pat, sub string
-			if st := reqStateFromContext(r.Context()); st != nil {
-				st.mu.RLock()
-				reqID, traceID, pat, sub = st.requestID, st.traceID, st.routePattern, st.principal
-				st.mu.RUnlock()
-			}
-			s.logger.LogAttrs(r.Context(), slog.LevelInfo, "request",
-				slog.String("request_id", reqID), slog.String("trace_id", traceID),
-				slog.String("method", r.Method), slog.String("path", r.URL.Path),
-				slog.String("route", pat), slog.String("principal", sub),
-				slog.Int("status", status), slog.Int("bytes", sw.written),
-				slog.Int64("duration_ms", time.Since(start).Milliseconds()))
 			sw.ResponseWriter = nil
 			statusWriterPool.Put(sw)
 		}()

@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -620,7 +619,7 @@ func TestTxManager(t *testing.T, factory func(t *testing.T) (spi.TxManager, TxPr
 	if err := tx.WithinTx(ctx, nil); err == nil {
 		t.Fatal("nil transaction callback accepted")
 	}
-	for _, opt := range []spi.TxOption{nil, spi.WithIsolation(sql.IsolationLevel(-1))} {
+	for _, opt := range []spi.TxOption{nil, spi.WithIsolation(spi.IsolationLevel(-1))} {
 		if err := tx.WithinTx(ctx, func(context.Context) error { return nil }, opt); err == nil {
 			t.Fatal("invalid TxOption accepted")
 		}
@@ -720,11 +719,11 @@ func TestTxManager(t *testing.T, factory func(t *testing.T) (spi.TxManager, TxPr
 
 	check(t, tx.WithinTx(ctx, func(tc context.Context) error {
 		return probe.Insert(tc, "iso-rc")
-	}, spi.WithIsolation(sql.LevelReadCommitted)))
+	}, spi.WithIsolation(spi.IsolationReadCommitted)))
 	assertVisible("iso-rc", true)
 	check(t, tx.WithinTx(ctx, func(tc context.Context) error {
 		return probe.Insert(tc, "iso-ser")
-	}, spi.WithIsolation(sql.LevelSerializable)))
+	}, spi.WithIsolation(spi.IsolationSerializable)))
 	assertVisible("iso-ser", true)
 
 	t.Run("concurrent", func(t *testing.T) {

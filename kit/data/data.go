@@ -91,7 +91,7 @@ func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(context.Context) er
 			func() error { return fn(ctx) },
 		)
 	}
-	tx, err := m.db.BeginTx(ctx, &sql.TxOptions{Isolation: o.Isolation, ReadOnly: o.ReadOnly})
+	tx, err := m.db.BeginTx(ctx, &sql.TxOptions{Isolation: mapIsolation(o.Isolation), ReadOnly: o.ReadOnly})
 	if err != nil {
 		return fmt.Errorf("data: begin: %w", err)
 	}
@@ -109,10 +109,33 @@ func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(context.Context) er
 	)
 }
 
+func mapIsolation(level spi.IsolationLevel) sql.IsolationLevel {
+	switch level {
+	case spi.IsolationDefault:
+		return sql.LevelDefault
+	case spi.IsolationReadUncommitted:
+		return sql.LevelReadUncommitted
+	case spi.IsolationReadCommitted:
+		return sql.LevelReadCommitted
+	case spi.IsolationWriteCommitted:
+		return sql.LevelWriteCommitted
+	case spi.IsolationRepeatableRead:
+		return sql.LevelRepeatableRead
+	case spi.IsolationSnapshot:
+		return sql.LevelSnapshot
+	case spi.IsolationSerializable:
+		return sql.LevelSerializable
+	case spi.IsolationLinearizable:
+		return sql.LevelLinearizable
+	default:
+		return sql.LevelDefault
+	}
+}
+
 func checkNestedTxOptions(ctx context.Context, inner spi.TxOptions) error {
 	outer, hasOuter := ctx.Value(txOptsKey{}).(spi.TxOptions)
 	if !hasOuter {
-		if inner.Isolation != sql.LevelDefault {
+		if inner.Isolation != spi.IsolationDefault {
 			return fmt.Errorf("data: nested tx isolation %s requires savepoint", inner.Isolation)
 		}
 		if inner.ReadOnly {
@@ -120,7 +143,7 @@ func checkNestedTxOptions(ctx context.Context, inner spi.TxOptions) error {
 		}
 		return nil
 	}
-	if inner.Isolation != sql.LevelDefault && inner.Isolation != outer.Isolation {
+	if inner.Isolation != spi.IsolationDefault && inner.Isolation != outer.Isolation {
 		return fmt.Errorf(
 			"data: nested tx isolation %s incompatible with outer %s",
 			inner.Isolation, outer.Isolation,

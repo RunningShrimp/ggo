@@ -122,7 +122,7 @@ func parseValidateRules(tag string) (parsedValidate, error) {
 	return pv, nil
 }
 
-type valFn func(ctx context.Context, field string, v reflect.Value, out *[]contract.FieldViolation)
+type valFn func(ctx context.Context, field string, v reflect.Value, out []contract.FieldViolation) []contract.FieldViolation
 
 type valueValidator struct {
 	field string
@@ -143,10 +143,11 @@ func isEmptyOrEmptyStringPtr(v reflect.Value) bool {
 	return v.Kind() == reflect.Pointer && v.Elem().Kind() == reflect.String && v.Elem().String() == ""
 }
 
-func reqCheck(_ context.Context, f string, v reflect.Value, vs *[]contract.FieldViolation) {
+func reqCheck(_ context.Context, f string, v reflect.Value, vs []contract.FieldViolation) []contract.FieldViolation {
 	if isEmptyOrEmptyStringPtr(v) {
-		*vs = append(*vs, contract.FieldViolation{Field: f, Rule: "required", Message: "must not be empty"})
+		return append(vs, contract.FieldViolation{Field: f, Rule: "required", Message: "must not be empty"})
 	}
+	return vs
 }
 
 func makeFieldValidators(field string, ft reflect.Type, path []int, pv parsedValidate, compiled map[reflect.Type]*compiledStruct) ([]valueValidator, error) {
@@ -170,10 +171,11 @@ func makeFieldValidators(field string, ft reflect.Type, path []int, pv parsedVal
 	if err != nil {
 		return nil, err
 	}
-	add(func(ctx context.Context, f string, v reflect.Value, vs *[]contract.FieldViolation) {
+	add(func(ctx context.Context, f string, v reflect.Value, vs []contract.FieldViolation) []contract.FieldViolation {
 		for i := range v.Len() {
-			elemFn(ctx, fmt.Sprintf("%s[%d]", f, i), v.Index(i), vs)
+			vs = elemFn(ctx, fmt.Sprintf("%s[%d]", f, i), v.Index(i), vs)
 		}
+		return vs
 	})
 	return out, nil
 }
@@ -187,26 +189,27 @@ func buildElemValidator(et reflect.Type, rules ruleSet, field string, compiled m
 	if err != nil {
 		return nil, err
 	}
-	return func(ctx context.Context, f string, v reflect.Value, vs *[]contract.FieldViolation) {
+	return func(ctx context.Context, f string, v reflect.Value, vs []contract.FieldViolation) []contract.FieldViolation {
 		if rules.required {
-			reqCheck(ctx, f, v, vs)
+			vs = reqCheck(ctx, f, v, vs)
 			if isEmptyOrEmptyStringPtr(v) {
-				return
+				return vs
 			}
 		}
 		if rules.omitempty && isEmptyOrEmptyStringPtr(v) {
-			return
+			return vs
 		}
 		if scalar != nil {
-			scalar(ctx, f, v, vs)
+			vs = scalar(ctx, f, v, vs)
 		}
 		if nested != nil {
-			nested(ctx, f, v, vs)
+			vs = nested(ctx, f, v, vs)
 		}
+		return vs
 	}, nil
 }
 
-func appendCustomViolation(field string, err error, vs *[]contract.FieldViolation) {
+func appendCustomViolation(field string, err error, vs []contract.FieldViolation) []contract.FieldViolation {
 	msg := err.Error()
 	if ce, ok := errors.AsType[*contract.Error](err); ok && ce != nil {
 		if ce.Kind().Public() && ce.Kind() != contract.KindUnavailable {
@@ -215,24 +218,25 @@ func appendCustomViolation(field string, err error, vs *[]contract.FieldViolatio
 			msg = "invalid value"
 		}
 	}
-	*vs = append(*vs, contract.FieldViolation{Field: field, Rule: "custom", Message: msg})
+	return append(vs, contract.FieldViolation{Field: field, Rule: "custom", Message: msg})
 }
 
-func checkCustomValidators(ctx context.Context, field string, v reflect.Value, hasVal, hasValCtx bool, vs *[]contract.FieldViolation) {
+func checkCustomValidators(ctx context.Context, field string, v reflect.Value, hasVal, hasValCtx bool, vs []contract.FieldViolation) []contract.FieldViolation {
 	if (!hasVal && !hasValCtx) || !v.CanAddr() {
-		return
+		return vs
 	}
 	inst := v.Addr().Interface()
 	if hasVal {
 		if err := inst.(Validator).Validate(); err != nil {
-			appendCustomViolation(field, err, vs)
+			vs = appendCustomViolation(field, err, vs)
 		}
 	}
 	if hasValCtx {
 		if err := inst.(ValidatorCtx).ValidateWithContext(ctx); err != nil {
-			appendCustomViolation(field, err, vs)
+			vs = appendCustomViolation(field, err, vs)
 		}
 	}
+	return vs
 }
 
 // compileNestedStruct compiles field and custom validators for a struct or *struct
@@ -261,17 +265,17 @@ func compileNestedStruct(ft reflect.Type, compiled map[reflect.Type]*compiledStr
 	if !seen && len(cs.vals) == 0 && !cs.hasCustomVal && !cs.hasCustomValCtx {
 		return nil, nil
 	}
-	return func(ctx context.Context, f string, v reflect.Value, vs *[]contract.FieldViolation) {
+	return func(ctx context.Context, f string, v reflect.Value, vs []contract.FieldViolation) []contract.FieldViolation {
 		if isPtr {
 			if v.IsNil() {
-				return
+				return vs
 			}
 			v = v.Elem()
 		}
 		for _, nv := range cs.vals {
-			nv.check(ctx, f+"."+nv.field, v.FieldByIndex(nv.path), vs)
+			vs = nv.check(ctx, f+"."+nv.field, v.FieldByIndex(nv.path), vs)
 		}
-		checkCustomValidators(ctx, f, v, cs.hasCustomVal, cs.hasCustomValCtx, vs)
+		return checkCustomValidators(ctx, f, v, cs.hasCustomVal, cs.hasCustomValCtx, vs)
 	}, nil
 }
 
@@ -315,46 +319,48 @@ func buildScalarValidator(ft reflect.Type, r ruleSet, field string) (valFn, erro
 	if r.format == "" && !hasNum && !hasLen && len(r.oneOf) == 0 {
 		return nil, nil
 	}
-	return func(_ context.Context, f string, v reflect.Value, vs *[]contract.FieldViolation) {
+	return func(_ context.Context, f string, v reflect.Value, vs []contract.FieldViolation) []contract.FieldViolation {
 		if isPtr {
 			if v.IsNil() {
-				return
+				return vs
 			}
 			v = v.Elem()
 		}
 		if r.omitempty && isEmptyValue(v) {
-			return
+			return vs
 		}
 		switch kind {
 		case reflect.String:
-			checkString(f, v.String(), r, vs)
+			return checkString(f, v.String(), r, vs)
 		case reflect.Slice, reflect.Map, reflect.Array:
-			checkLen(f, v.Len(), r, vs)
+			return checkLen(f, v.Len(), r, vs)
 		default:
-			checkNumValue(f, v, r, vs)
+			return checkNumValue(f, v, r, vs)
 		}
 	}, nil
 }
 
-func checkLen(f string, l int, r ruleSet, vs *[]contract.FieldViolation) {
+func checkLen(f string, l int, r ruleSet, vs []contract.FieldViolation) []contract.FieldViolation {
 	if r.min != nil && int64(l) < r.min.i64 {
-		*vs = append(*vs, contract.FieldViolation{Field: f, Rule: "min", Message: fmt.Sprintf("min length %d", r.min.i64)})
+		vs = append(vs, contract.FieldViolation{Field: f, Rule: "min", Message: fmt.Sprintf("min length %d", r.min.i64)})
 	}
 	if r.max != nil && int64(l) > r.max.i64 {
-		*vs = append(*vs, contract.FieldViolation{Field: f, Rule: "max", Message: fmt.Sprintf("max length %d", r.max.i64)})
+		vs = append(vs, contract.FieldViolation{Field: f, Rule: "max", Message: fmt.Sprintf("max length %d", r.max.i64)})
 	}
+	return vs
 }
 
-func checkString(f, s string, r ruleSet, vs *[]contract.FieldViolation) {
+func checkString(f, s string, r ruleSet, vs []contract.FieldViolation) []contract.FieldViolation {
 	if r.min != nil || r.max != nil {
-		checkLen(f, utf8.RuneCountInString(s), r, vs)
+		vs = checkLen(f, utf8.RuneCountInString(s), r, vs)
 	}
 	if len(r.oneOf) > 0 && !slices.Contains(r.oneOf, s) {
-		*vs = append(*vs, contract.FieldViolation{Field: f, Rule: "oneof", Message: "must be one of " + strings.Join(r.oneOf, "|")})
+		vs = append(vs, contract.FieldViolation{Field: f, Rule: "oneof", Message: "must be one of " + strings.Join(r.oneOf, "|")})
 	}
 	if r.format != "" && !validFormat(r.format, s) {
-		*vs = append(*vs, contract.FieldViolation{Field: f, Rule: r.format, Message: "invalid " + r.format})
+		vs = append(vs, contract.FieldViolation{Field: f, Rule: r.format, Message: "invalid " + r.format})
 	}
+	return vs
 }
 
 func cmpNum(v reflect.Value, b *numBound) int {
@@ -377,12 +383,11 @@ func cmpNum(v reflect.Value, b *numBound) int {
 	return cmp.Compare(floatOf(v), b.f)
 }
 
-func checkNumValue(f string, v reflect.Value, r ruleSet, vs *[]contract.FieldViolation) {
+func checkNumValue(f string, v reflect.Value, r ruleSet, vs []contract.FieldViolation) []contract.FieldViolation {
 	if v.Kind() == reflect.Float32 || v.Kind() == reflect.Float64 {
 		n := v.Float()
 		if math.IsNaN(n) || math.IsInf(n, 0) {
-			*vs = append(*vs, contract.FieldViolation{Field: f, Rule: "finite", Message: "must be finite"})
-			return
+			return append(vs, contract.FieldViolation{Field: f, Rule: "finite", Message: "must be finite"})
 		}
 	}
 	for _, c := range []struct {
@@ -402,9 +407,10 @@ func checkNumValue(f string, v reflect.Value, r ruleSet, vs *[]contract.FieldVio
 			c.rule == "gt" && ord <= 0 ||
 			c.rule == "lt" && ord >= 0
 		if bad {
-			*vs = append(*vs, contract.FieldViolation{Field: f, Rule: c.rule, Message: fmt.Sprintf("%s %s", c.rule, c.p.raw)})
+			vs = append(vs, contract.FieldViolation{Field: f, Rule: c.rule, Message: fmt.Sprintf("%s %s", c.rule, c.p.raw)})
 		}
 	}
+	return vs
 }
 
 func isASCIIAlphaNum(c byte) bool {

@@ -201,8 +201,8 @@ func (m *Metrics) ObserveRequest(ctx context.Context, method, route string, stat
 	nm := normalizeMethod(method)
 	nr := m.boundRoute(route)
 	ns := normalizeStatus(status)
-	m.requests.WithLabelValues(nm, nr, ns).Inc() // ggo:allow GGO007: nm/nr/ns are strictly bounded by allowlist/RoutePattern/100-599
-	obs := m.duration.WithLabelValues(nm, nr)    // ggo:allow GGO007: nm/nr are strictly bounded by allowlist/RoutePattern
+	m.requests.WithLabelValues(nm, nr, ns).Inc()
+	obs := m.duration.WithLabelValues(nm, nr)
 	if m.traceExtractor != nil && ctx != nil {
 		if tid, _ := m.traceExtractor(ctx); tid != "" && len(tid) <= maxTraceIDLen && utf8.ValidString(tid) {
 			if eo, ok := obs.(prometheus.ExemplarObserver); ok {

@@ -1,7 +1,7 @@
 package httpx
 
 import (
-	"bytes"
+	"context"
 	"encoding"
 	"encoding/json"
 	"errors"
@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -44,14 +45,15 @@ type fieldBinder struct {
 }
 
 type bindPlan struct {
-	reqEmpty, respEmpty           bool
-	hasJSONBody, hasQuery         bool
-	hasCustomVal, hasCustomValCtx bool
-	nonJSONKeys                   []string
-	jsonKeys                      []string
-	steps                         []fieldBinder
-	vals                          []valueValidator
-	fields                        []FieldMeta
+	reqEmpty, respEmpty                            bool
+	hasJSONBody, hasMultiQuery                     bool
+	hasCustomVal, hasCustomValCtx, hasNestedCustom bool
+	untaggedNonJSON                                []string
+	nonJSONKeys                                    []string
+	jsonKeys                                       []string
+	steps                                          []fieldBinder
+	vals                                           []valueValidator
+	fields                                         []FieldMeta
 }
 
 var (
@@ -85,9 +87,18 @@ func compileBindPlan(reqType, respType reflect.Type, pattern string) (*bindPlan,
 	if err := walkStruct(reqType, nil, pathParams, plan, &plan.vals, compiled, active); err != nil {
 		return nil, err
 	}
+	if plan.hasJSONBody && len(plan.untaggedNonJSON) > 0 {
+		return nil, fmt.Errorf("field %s: mixes path/query/header with JSON body; add json:\"-\" tag", plan.untaggedNonJSON[0])
+	}
 	for _, jk := range plan.jsonKeys {
 		if slices.ContainsFunc(plan.nonJSONKeys, func(nk string) bool { return strings.EqualFold(jk, nk) }) {
 			return nil, fmt.Errorf("json field %q conflicts with path/query/header field", jk)
+		}
+	}
+	for _, cs := range compiled {
+		if cs.hasCustomVal || cs.hasCustomValCtx {
+			plan.hasNestedCustom = true
+			break
 		}
 	}
 	pt := reflect.PointerTo(reqType)
@@ -130,6 +141,9 @@ func walkStruct(t reflect.Type, prefix []int, pathParams map[string]bool, plan *
 		}
 		if plan != nil && count == 1 {
 			skipJSON := hasJSON && jsonTag == "-"
+			if !skipJSON {
+				plan.untaggedNonJSON = append(plan.untaggedNonJSON, f.Name)
+			}
 			if err := addBoundStep(f, src, name, srcName, path, defVal, hasDef, valTag, skipJSON, pv, pathParams, plan, vals, compiled); err != nil {
 				return err
 			}
@@ -170,12 +184,12 @@ func addBoundStep(f reflect.StructField, src bindSource, name, srcName string, p
 	}
 	plan.nonJSONKeys = append(plan.nonJSONKeys, name)
 	step := fieldBinder{name: name, canon: textproto.CanonicalMIMEHeaderKey(name), source: src, path: path, defaultVal: defVal, hasDefault: hasDef, required: pv.pre.required}
-	if src == srcQuery {
-		plan.hasQuery = true
-	}
 	if f.Type == reflect.TypeFor[[]string]() && src != srcPath {
 		if hasDef {
 			return fmt.Errorf("field %s: default tag unsupported for []string", f.Name)
+		}
+		if src == srcQuery {
+			plan.hasMultiQuery = true
 		}
 		step.multi = func(v reflect.Value, raw []string) error { v.Set(reflect.ValueOf(slices.Clone(raw))); return nil }
 	} else {
@@ -296,9 +310,9 @@ func statusErr(status int, code, msg string, cause error) error {
 	return &statusError{status, contract.NewError(contract.KindInvalidArgument, code, msg).WithCause(cause)}
 }
 
-func decodeOne(dec *json.Decoder, dst any, hadBytes func() bool) error {
+func decodeOne(dec *json.Decoder, dst any, contentLength int64, cr *countReader) error {
 	if err := dec.Decode(dst); errors.Is(err, io.EOF) {
-		if hadBytes() {
+		if contentLength > 0 || (cr != nil && cr.n > 0) {
 			return statusErr(http.StatusBadRequest, "INVALID_JSON", "invalid JSON request body", io.ErrUnexpectedEOF)
 		}
 		return nil
@@ -318,37 +332,50 @@ func (p *bindPlan) decodeJSON(r *http.Request, dst reflect.Value) error {
 		}
 	}
 	var src io.Reader = r.Body
-	hadBytes := func() bool { return r.ContentLength > 0 }
+	var cr *countReader
 	if r.ContentLength < 0 {
-		cr := &countReader{r: r.Body}
-		src, hadBytes = cr, func() bool { return cr.n > 0 }
+		cr = &countReader{r: r.Body}
+		src = cr
 	}
 	dec := json.NewDecoder(src)
-	if len(p.nonJSONKeys) == 0 {
-		dec.DisallowUnknownFields()
-		return decodeOne(dec, dst.Addr().Interface(), hadBytes)
-	}
-	var raw json.RawMessage
-	if err := decodeOne(dec, &raw, hadBytes); err != nil || len(raw) == 0 {
-		return err
-	}
-	var keys map[string]json.RawMessage
-	if json.Unmarshal(raw, &keys) == nil {
-		for k := range keys {
-			if slices.ContainsFunc(p.nonJSONKeys, func(nk string) bool { return strings.EqualFold(k, nk) }) {
-				return statusErr(http.StatusBadRequest, "INVALID_JSON", "json body cannot override path/query/header field", nil)
-			}
-		}
-	}
-	d2 := json.NewDecoder(bytes.NewReader(raw))
-	d2.DisallowUnknownFields()
-	if err := d2.Decode(dst.Addr().Interface()); err != nil {
-		return jsonDecodeError(err)
-	}
-	return nil
+	dec.DisallowUnknownFields()
+	return decodeOne(dec, dst.Addr().Interface(), r.ContentLength, cr)
 }
 
-func (p *bindPlan) bind(r *http.Request, dst reflect.Value) error {
+func queryParam(rawQuery, name string) (string, bool) {
+	for rawQuery != "" {
+		pair := rawQuery
+		if i := strings.IndexByte(rawQuery, '&'); i >= 0 {
+			pair, rawQuery = rawQuery[:i], rawQuery[i+1:]
+		} else {
+			rawQuery = ""
+		}
+		if pair == "" || strings.IndexByte(pair, ';') >= 0 {
+			continue
+		}
+		key, val, _ := strings.Cut(pair, "=")
+		if strings.IndexByte(key, '%') >= 0 || strings.IndexByte(key, '+') >= 0 {
+			var err error
+			if key, err = url.QueryUnescape(key); err != nil {
+				continue
+			}
+		}
+		if key != name {
+			continue
+		}
+		if strings.IndexByte(val, '%') >= 0 || strings.IndexByte(val, '+') >= 0 {
+			u, err := url.QueryUnescape(val)
+			if err != nil {
+				return "", false
+			}
+			return u, true
+		}
+		return val, true
+	}
+	return "", false
+}
+
+func (p *bindPlan) bind(ctx context.Context, r *http.Request, dst reflect.Value) error {
 	if p.reqEmpty {
 		return nil
 	}
@@ -359,8 +386,8 @@ func (p *bindPlan) bind(r *http.Request, dst reflect.Value) error {
 	}
 	var violations []contract.FieldViolation
 	var failed map[string]bool
-	var qvals map[string][]string
-	if p.hasQuery {
+	var qvals url.Values
+	if p.hasMultiQuery {
 		qvals = r.URL.Query()
 	}
 	for i := range p.steps {
@@ -383,8 +410,12 @@ func (p *bindPlan) bind(r *http.Request, dst reflect.Value) error {
 			raw = r.PathValue(st.name)
 			present = raw != ""
 		case srcQuery:
-			if vs, ok := qvals[st.name]; ok && len(vs) > 0 {
-				raw, present = vs[0], true
+			if qvals != nil {
+				if vs, ok := qvals[st.name]; ok && len(vs) > 0 {
+					raw, present = vs[0], true
+				}
+			} else {
+				raw, present = queryParam(r.URL.RawQuery, st.name)
 			}
 		case srcHeader:
 			if vs, ok := r.Header[st.canon]; ok && len(vs) > 0 {
@@ -404,12 +435,11 @@ func (p *bindPlan) bind(r *http.Request, dst reflect.Value) error {
 			}
 		}
 	}
-	ctx := r.Context()
 	for _, v := range p.vals {
 		if failed[v.field] {
 			continue
 		}
-		v.check(ctx, v.field, dst.FieldByIndex(v.path), &violations)
+		violations = v.check(ctx, v.field, dst.FieldByIndex(v.path), violations)
 	}
 	if len(violations) > 0 {
 		return &statusError{http.StatusUnprocessableEntity, contract.NewError(contract.KindInvalidArgument, "VALIDATION_FAILED", "request validation failed").WithViolations(violations...)}

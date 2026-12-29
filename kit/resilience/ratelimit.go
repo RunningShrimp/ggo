@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/RunningShrimp/ggo/core/contract"
+	"github.com/RunningShrimp/ggo/core/httpx"
 	"github.com/RunningShrimp/ggo/core/spi"
 )
 
@@ -340,14 +341,14 @@ func inCIDRs(ip net.IP, nets []*net.IPNet) bool {
 }
 
 type rateLimitConfig struct {
-	codec spi.ErrorCodec
+	codec httpx.ErrorCodec
 }
 
 // RateLimitOption configures HTTP rate limiting middleware.
 type RateLimitOption func(*rateLimitConfig) error
 
-// WithErrorCodec overrides the spi.ErrorCodec used for rate-limit and unavailability responses.
-func WithErrorCodec(codec spi.ErrorCodec) RateLimitOption {
+// WithErrorCodec overrides the httpx.ErrorCodec used for rate-limit and unavailability responses.
+func WithErrorCodec(codec httpx.ErrorCodec) RateLimitOption {
 	return contract.CheckedOption(!contract.IsNil(codec), "resilience: nil error codec", func(c *rateLimitConfig) {
 		c.codec = codec
 	})
@@ -356,7 +357,7 @@ func WithErrorCodec(codec spi.ErrorCodec) RateLimitOption {
 func writeFailure(
 	w http.ResponseWriter,
 	r *http.Request,
-	codec spi.ErrorCodec,
+	codec httpx.ErrorCodec,
 	kind contract.ErrorKind,
 	retry time.Duration,
 	msg string,
@@ -396,7 +397,7 @@ func RateLimitWithOptions(
 	keyFn func(*http.Request) (string, bool),
 	opts ...RateLimitOption,
 ) (func(http.Handler) http.Handler, error) {
-	c := rateLimitConfig{codec: spi.NewJSONErrorCodec()}
+	c := rateLimitConfig{codec: httpx.NewJSONErrorCodec()}
 	if err := contract.ApplyOptions(&c, opts, "resilience: nil rate limit option"); err != nil {
 		return nil, err
 	}
@@ -427,14 +428,14 @@ func RateLimitWithOptions(
 
 // MaxInFlight returns HTTP middleware limiting concurrent in-flight requests to limit.
 func MaxInFlight(limit int, retryAfter time.Duration) (func(http.Handler) http.Handler, error) {
-	return MaxInFlightWithCodec(limit, retryAfter, spi.NewJSONErrorCodec())
+	return MaxInFlightWithCodec(limit, retryAfter, httpx.NewJSONErrorCodec())
 }
 
 // MaxInFlightWithCodec returns HTTP middleware limiting concurrent in-flight requests using codec.
 func MaxInFlightWithCodec(
 	limit int,
 	retryAfter time.Duration,
-	codec spi.ErrorCodec,
+	codec httpx.ErrorCodec,
 ) (func(http.Handler) http.Handler, error) {
 	if limit < 1 || retryAfter < 0 || contract.IsNil(codec) {
 		return nil, errors.New("resilience: invalid MaxInFlight")

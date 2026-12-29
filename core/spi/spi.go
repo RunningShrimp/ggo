@@ -3,13 +3,10 @@ package spi
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"net/http"
+	"strconv"
 	"strings"
 	"time"
-
-	"github.com/RunningShrimp/ggo/core/contract"
 )
 
 // ConfigFormat identifies the encoding of a configuration payload.
@@ -64,12 +61,51 @@ type Discovery interface {
 	Watch(ctx context.Context, service string) (Watcher, error)
 }
 
+// IsolationLevel specifies the transaction isolation level independently of database/sql.
+// Values match standard SQL ordering for direct adapter conversion.
+type IsolationLevel int
+
+const (
+	IsolationDefault IsolationLevel = iota
+	IsolationReadUncommitted
+	IsolationReadCommitted
+	IsolationWriteCommitted
+	IsolationRepeatableRead
+	IsolationSnapshot
+	IsolationSerializable
+	IsolationLinearizable
+)
+
+// String returns the human-readable name of the isolation level.
+func (i IsolationLevel) String() string {
+	switch i {
+	case IsolationDefault:
+		return "Default"
+	case IsolationReadUncommitted:
+		return "Read Uncommitted"
+	case IsolationReadCommitted:
+		return "Read Committed"
+	case IsolationWriteCommitted:
+		return "Write Committed"
+	case IsolationRepeatableRead:
+		return "Repeatable Read"
+	case IsolationSnapshot:
+		return "Snapshot"
+	case IsolationSerializable:
+		return "Serializable"
+	case IsolationLinearizable:
+		return "Linearizable"
+	default:
+		return "IsolationLevel(" + strconv.Itoa(int(i)) + ")"
+	}
+}
+
 // TxOption configures transaction behavior passed to TxManager.WithinTx.
 type TxOption func(*TxOptions) error
 
 // TxOptions captures resolved transaction options.
 type TxOptions struct {
-	Isolation sql.IsolationLevel
+	Isolation IsolationLevel
 	ReadOnly  bool
 	Savepoint bool
 }
@@ -83,10 +119,11 @@ func txOpt(fn func(*TxOptions) error) TxOption {
 	}
 }
 
-func WithIsolation(level sql.IsolationLevel) TxOption {
+// WithIsolation sets the transaction isolation level.
+func WithIsolation(level IsolationLevel) TxOption {
 	return txOpt(func(o *TxOptions) error {
-		if level < sql.LevelDefault || level > sql.LevelLinearizable {
-			return errors.New("spi: invalid sql isolation level")
+		if level < IsolationDefault || level > IsolationLinearizable {
+			return errors.New("spi: invalid isolation level")
 		}
 		o.Isolation = level
 		return nil
@@ -133,16 +170,6 @@ type Subscriber interface {
 
 // TraceExtractor extracts trace and span identifiers from ctx without coupling to OTel.
 type TraceExtractor func(ctx context.Context) (traceID, spanID string)
-
-// ResponseCodec encodes successful HTTP responses.
-type ResponseCodec interface {
-	Encode(w http.ResponseWriter, r *http.Request, status int, payload any) error
-}
-
-// ErrorCodec encodes resolved structured errors into HTTP responses.
-type ErrorCodec interface {
-	EncodeError(w http.ResponseWriter, r *http.Request, err *contract.Error, status int, reqID, traceID string) error
-}
 
 // Delivery settles once. Ack and Nack must respect cancellation and be idempotent.
 type Delivery interface {
@@ -194,8 +221,9 @@ type DeliverySubscriber interface {
 }
 
 var (
-	ErrIdempotencyConflict = errors.New("spi: idempotency key payload mismatch")
-	ErrIdempotencyInFlight = errors.New("spi: idempotency key already in flight")
+	ErrIdempotencyConflict   = errors.New("spi: idempotency key payload mismatch")
+	ErrIdempotencyInFlight   = errors.New("spi: idempotency key already in flight")
+	ErrIdempotencyStaleToken = errors.New("spi: idempotency claim token lost or expired")
 )
 
 type IdempotencyRecord struct {
@@ -208,13 +236,13 @@ type IdempotencyRecord struct {
 }
 
 // IdempotencyStore atomically claims a scoped key, replays a completed result,
-// or reports a hash conflict or active lease. Only the claimant may settle it.
-// v1.x keeps this signature stable without an explicit fencing token parameter;
-// callers should size leaseTTL generously relative to handler execution timeouts.
+// or reports a hash conflict or active lease. Begin returns a fencing claimToken
+// that the claimant must pass to Complete and Release; implementations return
+// ErrIdempotencyStaleToken if ownership was lost or the lease expired.
 type IdempotencyStore interface {
-	Begin(ctx context.Context, scope, key, requestHash string, leaseTTL time.Duration) (*IdempotencyRecord, bool, error)
-	Complete(ctx context.Context, scope, key string, rec IdempotencyRecord, ttl time.Duration) error
-	Release(ctx context.Context, scope, key string) error
+	Begin(ctx context.Context, scope, key, requestHash string, leaseTTL time.Duration) (rec *IdempotencyRecord, claimToken string, claimed bool, err error)
+	Complete(ctx context.Context, scope, key, claimToken string, rec IdempotencyRecord, ttl time.Duration) error
+	Release(ctx context.Context, scope, key, claimToken string) error
 }
 
 type EvalContext struct {

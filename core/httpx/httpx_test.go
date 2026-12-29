@@ -68,13 +68,13 @@ func (customErrorCodec) EncodeError(w http.ResponseWriter, _ *http.Request, ce *
 
 func TestUnifiedTagsAndBinding(t *testing.T) {
 	type Req struct {
-		ID       string        `path:"id" validate:"required"`
-		Page     int           `query:"page" default:"1" validate:"min=1,max=100"`
-		Key      string        `header:"X-Key" validate:"required"`
-		Timeout  time.Duration `query:"timeout" default:"2s"`
-		ClientIP netip.Addr    `query:"ip"`
+		ID       string        `path:"id" json:"-" validate:"required"`
+		Page     int           `query:"page" json:"-" default:"1" validate:"min=1,max=100"`
+		Key      string        `header:"X-Key" json:"-" validate:"required"`
+		Timeout  time.Duration `query:"timeout" json:"-" default:"2s"`
+		ClientIP netip.Addr    `query:"ip" json:"-"`
 		SKU      string        `json:"sku" validate:"required,min=2,max=5"`
-		Tags     []string      `query:"tag"`
+		Tags     []string      `query:"tag" json:"-"`
 	}
 	type Resp struct {
 		ID       string   `json:"id"`
@@ -776,8 +776,8 @@ func (failingRespCodec) Encode(http.ResponseWriter, *http.Request, int, any) err
 func TestReviewRegressionSuite(t *testing.T) {
 	t.Run("JSON cannot override path/query/header fields", func(t *testing.T) {
 		type Req struct {
-			ID  string `path:"id"`
-			Key string `header:"X-Key"`
+			ID  string `path:"id" json:"-"`
+			Key string `header:"X-Key" json:"-"`
 			SKU string `json:"sku"`
 		}
 		s, err := httpx.New()
@@ -920,7 +920,7 @@ func TestReviewRegressionSuite(t *testing.T) {
 			Tags  []string `json:"tags" validate:"min=1,dive,required,min=2"`
 			Email string   `json:"email" validate:"omitempty,email"`
 			Meta  Meta     `json:"meta"`
-			Score float64  `query:"score" validate:"min=0"`
+			Score float64  `query:"score" json:"-" validate:"min=0"`
 		}
 		s, err := httpx.New()
 		if err != nil {
@@ -1011,7 +1011,7 @@ func TestRecursiveStructsAndUnicodeCaseFold(t *testing.T) {
 
 	t.Run("Unicode Kelvin sign case-folding cannot overwrite query field", func(t *testing.T) {
 		type Req struct {
-			Key string `query:"key"`
+			Key string `query:"key" json:"-"`
 			SKU string `json:"sku"`
 		}
 		s, err := httpx.New()

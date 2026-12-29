@@ -43,6 +43,17 @@ func TestLocker(t *testing.T, factory func(t *testing.T) spi.Locker) {
 			t.Fatalf("first Acquire = (%v, %t, %v), want acquired lease with positive token", l1, ok, err)
 		}
 		tok1 := l1.Token()
+		assertLeaseOpen := func(stage string, lease spi.Lease) {
+			t.Helper()
+			if ch := lease.Lost(); ch != nil {
+				select {
+				case <-ch:
+					t.Fatalf("lease Lost channel closed %s", stage)
+				default:
+				}
+			}
+		}
+		assertLeaseOpen("while held", l1)
 
 		// Normal contention must report (nil, false, nil).
 		if dup, dupOK, dupErr := locker.Acquire(ctx, key, ttl); dup != nil || dupOK || dupErr != nil {
@@ -59,6 +70,7 @@ func TestLocker(t *testing.T, factory func(t *testing.T) spi.Locker) {
 
 		check(t, l1.Renew(ctx))
 		check(t, l1.Release(ctx))
+		assertLeaseOpen("after clean Release", l1)
 
 		l2, ok, err := locker.Acquire(ctx, key, ttl)
 		check(t, err)

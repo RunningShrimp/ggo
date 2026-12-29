@@ -58,11 +58,9 @@ func randomToken() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-// LeaseHandle signals ownership loss. A successful Release leaves Lost open.
-type LeaseHandle interface {
-	spi.Lease
-	Lost() <-chan struct{}
-}
+// LeaseHandle is an alias for spi.Lease. Lost closes on ownership loss and stays
+// open after a successful Release.
+type LeaseHandle = spi.Lease
 
 type lockerCfg struct {
 	client   redis.UniversalClient

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"sync"
+	"unicode/utf8"
 
 	"github.com/RunningShrimp/ggo/contrib/obs/prom"
 	"github.com/RunningShrimp/ggo/core/httpx"
@@ -68,4 +70,208 @@ func observe(ctx context.Context, r *http.Request, req *http.Request, c reqWrapp
 	prom.WithLabelValues(userID) // want `high-cardinality metric label \(userID\)`
 	// OTel Trace attributes are NOT metric labels — must not false-positive.
 	_ = attribute.String("user.id", userID)
+	m := &routeMetrics{known: make(map[string]struct{}), other: make(map[string]struct{}), max: 16}
+	nr := m.boundRoute(dynamic)
+	nrRev := m.boundRouteReversed(dynamic)
+	nrNoCap := m.noCapRoute(dynamic)
+	nrInv := m.invertedCapRoute(dynamic)
+	nrRetOv := m.overflowReturnsParam(dynamic)
+	nrDel := m.deleteRoute(dynamic)
+	nrClr := m.clearRoute(dynamic)
+	nrDiff := m.diffMapInsert(dynamic)
+	nrElse := m.elseBypass(dynamic)
+	nrDiffLkp := m.diffMapLookup(dynamic)
+	nrPreIns := m.insertBeforeCap(dynamic)
+	nrLocal := localMapCap(dynamic)
+	nrCapSelf := m.capMentionsSelf(dynamic)
+	nrReassign := m.reassignMap(dynamic)
+	nrMutKey := m.insertOtherKey(dynamic)
+	nrNoIns := m.missingInsert(dynamic)
+	nrGoto := m.gotoBypass(dynamic)
+	prometheus.WithLabelValues(nr, nrRev).Inc()
+	prometheus.WithLabelValues(nrNoCap).Inc()    // want `high-cardinality metric label \(nrNoCap\)`
+	prometheus.WithLabelValues(nrInv).Inc()      // want `high-cardinality metric label \(nrInv\)`
+	prometheus.WithLabelValues(nrRetOv).Inc()    // want `high-cardinality metric label \(nrRetOv\)`
+	prometheus.WithLabelValues(nrDel).Inc()      // want `high-cardinality metric label \(nrDel\)`
+	prometheus.WithLabelValues(nrClr).Inc()      // want `high-cardinality metric label \(nrClr\)`
+	prometheus.WithLabelValues(nrDiff).Inc()     // want `high-cardinality metric label \(nrDiff\)`
+	prometheus.WithLabelValues(nrElse).Inc()     // want `high-cardinality metric label \(nrElse\)`
+	prometheus.WithLabelValues(nrDiffLkp).Inc()  // want `high-cardinality metric label \(nrDiffLkp\)`
+	prometheus.WithLabelValues(nrPreIns).Inc()   // want `high-cardinality metric label \(nrPreIns\)`
+	prometheus.WithLabelValues(nrLocal).Inc()    // want `high-cardinality metric label \(nrLocal\)`
+	prometheus.WithLabelValues(nrCapSelf).Inc()  // want `high-cardinality metric label \(nrCapSelf\)`
+	prometheus.WithLabelValues(nrReassign).Inc() // want `high-cardinality metric label \(nrReassign\)`
+	prometheus.WithLabelValues(nrMutKey).Inc()   // want `high-cardinality metric label \(nrMutKey\)`
+	prometheus.WithLabelValues(nrNoIns).Inc()    // want `high-cardinality metric label \(nrNoIns\)`
+	prometheus.WithLabelValues(nrGoto).Inc()     // want `high-cardinality metric label \(nrGoto\)`
+}
+
+const (
+	unmatchedRoute = "UNMATCHED"
+	overflowRoute  = "OVERFLOW"
+)
+
+type routeMetrics struct {
+	mu    sync.Mutex
+	known map[string]struct{}
+	other map[string]struct{}
+	max   int
+}
+
+func (m *routeMetrics) boundRoute(route string) string {
+	if route == "" || !utf8.ValidString(route) {
+		return unmatchedRoute
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.known[route]; ok {
+		return route
+	}
+	if len(m.known) >= m.max {
+		return overflowRoute
+	}
+	m.known[route] = struct{}{}
+	return route
+}
+
+func (m *routeMetrics) boundRouteReversed(route string) string {
+	if _, ok := m.known[route]; ok {
+		return route
+	}
+	if m.max <= len(m.known) {
+		return overflowRoute
+	}
+	m.known[route] = struct{}{}
+	return route
+}
+
+func (m *routeMetrics) noCapRoute(route string) string {
+	if _, ok := m.known[route]; ok {
+		return route
+	}
+	m.known[route] = struct{}{}
+	return route
+}
+
+func (m *routeMetrics) invertedCapRoute(route string) string {
+	if len(m.known) < m.max {
+		return overflowRoute
+	}
+	m.known[route] = struct{}{}
+	return route
+}
+
+func (m *routeMetrics) overflowReturnsParam(route string) string {
+	if len(m.known) >= m.max {
+		return route
+	}
+	m.known[route] = struct{}{}
+	return route
+}
+
+func (m *routeMetrics) deleteRoute(route string) string {
+	if len(m.known) >= m.max {
+		return overflowRoute
+	}
+	delete(m.known, route)
+	m.known[route] = struct{}{}
+	return route
+}
+
+func (m *routeMetrics) clearRoute(route string) string {
+	if len(m.known) >= m.max {
+		return overflowRoute
+	}
+	clear(m.known)
+	m.known[route] = struct{}{}
+	return route
+}
+
+func (m *routeMetrics) diffMapInsert(route string) string {
+	if len(m.known) >= m.max {
+		return overflowRoute
+	}
+	m.other[route] = struct{}{}
+	return route
+}
+
+func (m *routeMetrics) elseBypass(route string) string {
+	if len(m.known) >= m.max {
+		return overflowRoute
+	} else {
+		return route
+	}
+}
+
+func (m *routeMetrics) diffMapLookup(route string) string {
+	if _, ok := m.other[route]; ok {
+		return route
+	}
+	if len(m.known) >= m.max {
+		return overflowRoute
+	}
+	m.known[route] = struct{}{}
+	return route
+}
+
+func (m *routeMetrics) insertBeforeCap(route string) string {
+	m.known[route] = struct{}{}
+	if len(m.known) >= m.max {
+		return overflowRoute
+	}
+	return route
+}
+
+func localMapCap(route string) string {
+	seen := make(map[string]struct{})
+	if len(seen) >= 16 {
+		return overflowRoute
+	}
+	seen[route] = struct{}{}
+	return route
+}
+
+func (m *routeMetrics) capMentionsSelf(route string) string {
+	if len(m.known) > len(m.known) {
+		return overflowRoute
+	}
+	m.known[route] = struct{}{}
+	return route
+}
+
+func (m *routeMetrics) reassignMap(route string) string {
+	if len(m.known) >= m.max {
+		return overflowRoute
+	}
+	m.known = make(map[string]struct{})
+	m.known[route] = struct{}{}
+	return route
+}
+
+func (m *routeMetrics) insertOtherKey(route string) string {
+	if len(m.known) >= m.max {
+		return overflowRoute
+	}
+	m.known["other"] = struct{}{}
+	m.known[route] = struct{}{}
+	return route
+}
+
+func (m *routeMetrics) missingInsert(route string) string {
+	if len(m.known) >= m.max {
+		return overflowRoute
+	}
+	return route
+}
+
+func (m *routeMetrics) gotoBypass(route string) string {
+	if route != "" {
+		goto skip
+	}
+	if len(m.known) >= m.max {
+		return overflowRoute
+	}
+skip:
+	m.known[route] = struct{}{}
+	return route
 }

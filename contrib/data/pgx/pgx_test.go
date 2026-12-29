@@ -2,7 +2,6 @@ package pgxdata
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"strings"
 	"sync"
@@ -80,7 +79,7 @@ func TestCommitRollbackPanicAndSavepoint(t *testing.T) {
 			t.Fatal("expected inner error")
 		}
 		return nil
-	}, spi.WithIsolation(sql.LevelReadCommitted))
+	}, spi.WithIsolation(spi.IsolationReadCommitted))
 	if err != nil {
 		t.Fatalf("WithinTx: %v", err)
 	}
@@ -238,14 +237,14 @@ func TestNestedTxRejectsStricterOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = mgr.WithinTx(t.Context(), func(ctx context.Context) error {
-		if err := mgr.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithIsolation(sql.LevelSerializable)); err == nil {
+		if err := mgr.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithIsolation(spi.IsolationSerializable)); err == nil {
 			t.Fatal("expected stricter nested isolation rejected")
 		}
 		if err := mgr.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithReadOnly(true)); err == nil {
 			t.Fatal("expected nested read-only inside read-write rejected")
 		}
 		return mgr.WithinTx(ctx, func(context.Context) error { return nil })
-	}, spi.WithIsolation(sql.LevelReadCommitted))
+	}, spi.WithIsolation(spi.IsolationReadCommitted))
 	if err != nil {
 		t.Fatalf("unexpected error for compatible nesting: %v", err)
 	}
@@ -258,11 +257,11 @@ func TestNestedTxRejectsStricterOptions(t *testing.T) {
 	}
 	// Any non-default isolation differing from outer must be rejected (matches kit/data).
 	err = mgr.WithinTx(t.Context(), func(ctx context.Context) error {
-		if err := mgr.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithIsolation(sql.LevelReadCommitted)); err == nil {
+		if err := mgr.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithIsolation(spi.IsolationReadCommitted)); err == nil {
 			t.Fatal("expected weaker nested isolation rejected")
 		}
-		return mgr.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithIsolation(sql.LevelSerializable))
-	}, spi.WithIsolation(sql.LevelSerializable))
+		return mgr.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithIsolation(spi.IsolationSerializable))
+	}, spi.WithIsolation(spi.IsolationSerializable))
 	if err != nil {
 		t.Fatalf("expected matching nested isolation accepted, got %v", err)
 	}
@@ -469,5 +468,26 @@ func TestNilContextAndPoolTuningOptions(t *testing.T) {
 		WithMaxConnIdleTime(10*time.Minute),
 	); err != nil {
 		t.Fatalf("expected valid tuning options accepted, got %v", err)
+	}
+}
+
+func TestMapIsoLevel(t *testing.T) {
+	cases := []struct {
+		level spi.IsolationLevel
+		want  pgx.TxIsoLevel
+	}{
+		{spi.IsolationDefault, ""},
+		{spi.IsolationReadUncommitted, pgx.ReadUncommitted},
+		{spi.IsolationReadCommitted, pgx.ReadCommitted},
+		{spi.IsolationWriteCommitted, ""},
+		{spi.IsolationRepeatableRead, pgx.RepeatableRead},
+		{spi.IsolationSnapshot, ""},
+		{spi.IsolationSerializable, pgx.Serializable},
+		{spi.IsolationLinearizable, pgx.Serializable},
+	}
+	for _, tc := range cases {
+		if got := mapIsoLevel(tc.level); got != tc.want {
+			t.Errorf("mapIsoLevel(%s) = %q, want %q", tc.level, got, tc.want)
+		}
 	}
 }

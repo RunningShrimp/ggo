@@ -33,16 +33,19 @@ func (l *memLocker) Acquire(ctx context.Context, key string, _ time.Duration) (s
 	l.seq++
 	tok := l.seq
 	l.owners[key] = tok
-	return &memLease{locker: l, key: key, token: tok}, true, nil
+	return &memLease{locker: l, key: key, token: tok, lost: make(chan struct{})}, true, nil
 }
 
 type memLease struct {
 	locker *memLocker
 	key    string
 	token  uint64
+	lost   chan struct{}
 }
 
 func (m *memLease) Token() uint64 { return m.token }
+
+func (m *memLease) Lost() <-chan struct{} { return m.lost }
 
 func (m *memLease) Renew(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {

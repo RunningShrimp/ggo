@@ -55,8 +55,8 @@ type Server struct {
 	timeout                 time.Duration
 	docsEnabled             bool
 	docsHandler             http.Handler
-	respCodec               spi.ResponseCodec
-	errCodec                spi.ErrorCodec
+	respCodec               ResponseCodec
+	errCodec                ErrorCodec
 	errorMapper             contract.ErrorMapper
 	traceExtractor          spi.TraceExtractor
 	verifier                contract.AuthVerifier
@@ -104,12 +104,12 @@ func WithLogger(l *slog.Logger) Option {
 }
 
 // WithResponseCodec overrides the default JSON response encoder.
-func WithResponseCodec(c spi.ResponseCodec) Option {
+func WithResponseCodec(c ResponseCodec) Option {
 	return withNonNil("WithResponseCodec", c, func(s *Server) { s.respCodec = c })
 }
 
 // WithErrorCodec overrides the default JSON error encoder.
-func WithErrorCodec(c spi.ErrorCodec) Option {
+func WithErrorCodec(c ErrorCodec) Option {
 	return withNonNil("WithErrorCodec", c, func(s *Server) { s.errCodec = c })
 }
 
@@ -204,7 +204,7 @@ func New(opts ...Option) (*Server, error) {
 	s := &Server{
 		name: "http", addr: ":8080", logger: slog.New(slog.DiscardHandler),
 		maxBodyBytes: defaultMaxBodyBytes, timeout: defaultTimeout,
-		respCodec: jsonResponseCodec{}, errCodec: spi.NewJSONErrorCodec(),
+		respCodec: jsonResponseCodec{}, errCodec: NewJSONErrorCodec(),
 		methods: map[string]struct{}{}, mux: http.NewServeMux(),
 		srv: &http.Server{ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: -1, IdleTimeout: 60 * time.Second},
 	}
@@ -481,6 +481,20 @@ func registerTyped[Req, Resp any](r Router, method, pattern string, fn func(cont
 		base := func(ctx context.Context, _ *spi.CallMeta, v any) (any, error) { return fn(ctx, v.(Req)) }
 		invoke = spi.Chain(base, s.invokers...)
 	}
+	type reqBox[T any] struct {
+		val T
+		rv  reflect.Value
+	}
+	var reqPool *sync.Pool
+	if !plan.reqEmpty && !plan.hasCustomVal && !plan.hasCustomValCtx && !plan.hasNestedCustom {
+		reqPool = &sync.Pool{New: func() any {
+			b := new(reqBox[Req])
+			b.rv = reflect.ValueOf(&b.val).Elem()
+			return b
+		}}
+	}
+	_, isDefaultCodec := s.respCodec.(jsonResponseCodec)
+	var zero Req
 	ep.handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		d := s.timeout
 		if ep.timeout > 0 {
@@ -488,10 +502,27 @@ func registerTyped[Req, Resp any](r Router, method, pattern string, fn func(cont
 		}
 		ctx, cancel := context.WithTimeout(req.Context(), d)
 		defer cancel()
+		if !isDefaultCodec || invoke != nil {
+			req = req.WithContext(ctx)
+		}
 		var in Req
-		req = req.WithContext(ctx)
 		if !plan.reqEmpty {
-			if err := plan.bind(req, reflect.ValueOf(&in).Elem()); err != nil {
+			var err error
+			if reqPool != nil {
+				box := reqPool.Get().(*reqBox[Req])
+				err = plan.bind(ctx, req, box.rv)
+				in = box.val
+				box.val = zero
+				reqPool.Put(box)
+			} else {
+				var customIn Req
+				err = plan.bind(ctx, req, reflect.ValueOf(&customIn).Elem())
+				in = customIn
+			}
+			if err != nil {
+				if isDefaultCodec && invoke == nil {
+					req = req.WithContext(ctx)
+				}
 				s.handleErr(w, req, err)
 				return
 			}
@@ -504,12 +535,18 @@ func registerTyped[Req, Resp any](r Router, method, pattern string, fn func(cont
 			resp, err = invoke(ctx, ep.callMeta(req), in)
 		}
 		if err != nil {
+			if isDefaultCodec && invoke == nil {
+				req = req.WithContext(ctx)
+			}
 			s.handleErr(w, req, err)
 			return
 		}
 		if err := s.respCodec.Encode(w, req, ep.SuccessStatus, resp); err != nil {
 			s.logger.ErrorContext(ctx, "encode response failed", "request_id", RequestIDFromContext(ctx), "err", err)
 			if !isCommitted(w) {
+				if isDefaultCodec && invoke == nil {
+					req = req.WithContext(ctx)
+				}
 				s.writeError(w, req, contract.NewError(contract.KindInternal, "", "internal server error"), http.StatusInternalServerError)
 			}
 		}

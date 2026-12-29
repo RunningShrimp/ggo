@@ -1,4 +1,4 @@
-package spi_test
+package httpx_test
 
 import (
 	"encoding/json"
@@ -7,13 +7,13 @@ import (
 	"testing"
 
 	"github.com/RunningShrimp/ggo/core/contract"
-	"github.com/RunningShrimp/ggo/core/spi"
+	"github.com/RunningShrimp/ggo/core/httpx"
 )
 
 func TestDefaultJSONErrorCodec(t *testing.T) {
 	w := httptest.NewRecorder()
 	ce := contract.NewError(contract.KindForbidden, "NO", "denied").WithHint("request access")
-	if err := spi.NewJSONErrorCodec().EncodeError(w, httptest.NewRequest("GET", "/", nil), ce, 403, "r", "t"); err != nil {
+	if err := httpx.NewJSONErrorCodec().EncodeError(w, httptest.NewRequest("GET", "/", nil), ce, 403, "r", "t"); err != nil {
 		t.Fatal(err)
 	}
 	var wire struct{ Error map[string]string }
@@ -28,7 +28,7 @@ func TestDefaultJSONErrorCodec(t *testing.T) {
 }
 
 func TestDefaultJSONErrorCodecRedactsNonPublic(t *testing.T) {
-	codec := spi.NewJSONErrorCodec()
+	codec := httpx.NewJSONErrorCodec()
 	cases := []struct {
 		name     string
 		ce       *contract.Error

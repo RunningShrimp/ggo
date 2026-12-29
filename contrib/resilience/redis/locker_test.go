@@ -98,11 +98,10 @@ func lockerFor(t *testing.T, c redis.UniversalClient, opts ...LockerOption) spi.
 func hold(t *testing.T, l spi.Locker, ttl time.Duration) LeaseHandle {
 	t.Helper()
 	lease, ok, err := l.Acquire(t.Context(), "orders", ttl)
-	h, extended := lease.(LeaseHandle)
-	if !ok || err != nil || !extended || h.Token() == 0 || h.Lost() == nil {
+	if !ok || err != nil || lease == nil || lease.Token() == 0 || lease.Lost() == nil {
 		t.Fatalf("Acquire: %v %t %v", lease, ok, err)
 	}
-	return h
+	return lease
 }
 
 func TestRedisLocker_FencingTokenMonotonic(t *testing.T) {
@@ -213,7 +212,7 @@ func TestRedisLocker_WatchdogLossAndRetry(t *testing.T) {
 				if err != nil || !ok {
 					t.Fatal(err)
 				}
-				h := lease.(LeaseHandle)
+				h := lease
 				synctest.Wait()
 				c.mu.Lock()
 				switch tc {

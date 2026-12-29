@@ -20,6 +20,7 @@ import (
 type memState struct {
 	mu        sync.Mutex
 	stmts     []string
+	lastIso   driver.IsolationLevel
 	commits   int
 	rollbacks int
 	pingErr   error
@@ -67,6 +68,7 @@ func (c *memConn) Begin() (driver.Tx, error) {
 func (c *memConn) BeginTx(_ context.Context, opts driver.TxOptions) (driver.Tx, error) {
 	c.st.mu.Lock()
 	c.st.stmts = append(c.st.stmts, "BEGIN")
+	c.st.lastIso = opts.Isolation
 	c.st.mu.Unlock()
 	return memTx{st: c.st, rbErr: c.st.rbErr}, nil
 }
@@ -238,15 +240,19 @@ func TestTxManagerSPISavepointAndPanicRollback(t *testing.T) {
 			t.Fatal("expected inner savepoint error")
 		}
 		return nil
-	}, spi.WithIsolation(sql.LevelSerializable), spi.WithReadOnly(false))
+	}, spi.WithIsolation(spi.IsolationSerializable), spi.WithReadOnly(false))
 	if err != nil {
 		t.Fatalf("WithinTx failed: %v", err)
 	}
 
 	st.mu.Lock()
 	joined := strings.Join(st.stmts, ";")
+	lastIso := st.lastIso
 	commits, rollbacks := st.commits, st.rollbacks
 	st.mu.Unlock()
+	if lastIso != driver.IsolationLevel(sql.LevelSerializable) {
+		t.Fatalf("BeginTx isolation = %v, want %v", lastIso, driver.IsolationLevel(sql.LevelSerializable))
+	}
 	if !strings.Contains(joined, "SAVEPOINT ggo_sp_") || !strings.Contains(joined, "ROLLBACK TO SAVEPOINT ggo_sp_") || !strings.Contains(joined, "RELEASE SAVEPOINT ggo_sp_") {
 		t.Fatalf("expected standard SQL savepoint + release statements, got: %s", joined)
 	}
@@ -354,14 +360,14 @@ func TestDataNestedTxOptionsNilGuardsMaxIdleZeroAndValidationErrors(t *testing.T
 
 	// Nested incompatible ReadOnly and Isolation rejected when !Savepoint.
 	err = tm.WithinTx(t.Context(), func(ctx context.Context) error {
-		if e := tm.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithIsolation(sql.LevelSerializable)); e == nil {
+		if e := tm.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithIsolation(spi.IsolationSerializable)); e == nil {
 			t.Fatal("expected incompatible nested isolation rejected")
 		}
 		if e := tm.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithReadOnly(true)); e == nil {
 			t.Fatal("expected nested read-only inside read-write rejected")
 		}
 		return tm.WithinTx(ctx, func(context.Context) error { return nil })
-	}, spi.WithIsolation(sql.LevelReadCommitted))
+	}, spi.WithIsolation(spi.IsolationReadCommitted))
 	if err != nil {
 		t.Fatalf("compatible nested tx failed: %v", err)
 	}

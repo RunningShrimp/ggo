@@ -16,7 +16,7 @@ import (
 )
 
 type orderReq struct {
-	ID   string `path:"id"`
+	ID   string `path:"id" json:"-"`
 	Note string `json:"note"`
 }
 

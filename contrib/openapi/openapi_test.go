@@ -36,8 +36,8 @@ type TreeNode struct {
 }
 
 type CreateOrderReq struct {
-	TenantID string   `header:"X-Tenant-Id" validate:"required"`
-	DryRun   bool     `query:"dry_run"`
+	TenantID string   `header:"X-Tenant-Id" json:"-" validate:"required"`
+	DryRun   bool     `query:"dry_run" json:"-"`
 	Address  *Address `json:"address"`
 	Payload  []byte   `json:"payload"`
 	Note     *string  `json:"note,omitempty"`
@@ -173,10 +173,18 @@ func TestHandler_OpenAPI31Contract(t *testing.T) {
 		t.Fatalf("unexpected POST security: %+v", sec)
 	}
 
-	// Parameters: header + query (no json fields).
+	// Parameters: header + query (even when marked json:"-").
 	params := post["parameters"].([]any)
 	if len(params) != 2 {
 		t.Fatalf("expected 2 parameters (header + query), got %d: %+v", len(params), params)
+	}
+	paramByIn := map[string]string{}
+	for _, p := range params {
+		pm := p.(map[string]any)
+		paramByIn[pm["in"].(string)] = pm["name"].(string)
+	}
+	if paramByIn["header"] != "X-Tenant-Id" || paramByIn["query"] != "dry_run" {
+		t.Fatalf("unexpected parameters on POST /orders/{id}: %+v", params)
 	}
 
 	// Request body schema checks: []byte, nullable *string, nullable *Address, excludes Internal/header/query.
@@ -193,6 +201,12 @@ func TestHandler_OpenAPI31Contract(t *testing.T) {
 	}
 	if _, leaked := reqSchema["X-Tenant-Id"]; leaked {
 		t.Fatal("header field must not appear in JSON request body schema")
+	}
+	if _, leaked := reqSchema["TenantID"]; leaked {
+		t.Fatal("header field must not appear in JSON request body schema")
+	}
+	if _, leaked := reqSchema["DryRun"]; leaked {
+		t.Fatal("query field must not appear in JSON request body schema")
 	}
 
 	// Responses: 201 wrapped in envelope "data", 409 grouped, 422 separate.
@@ -247,7 +261,7 @@ type Page[T any] struct {
 }
 
 type SharedDTO struct {
-	Filter string `query:"filter"`
+	Filter string `query:"filter" json:"-"`
 	Name   string `json:"name"`
 }
 
@@ -305,8 +319,14 @@ func TestHandler_GenericRef_SharedDTOSeparation_TypedParamDefaults(t *testing.T)
 	if _, hasFilter := reqProps["Filter"]; hasFilter {
 		t.Fatalf("request body schema must exclude query field Filter: %+v", reqProps)
 	}
-	if _, hasFilter := respProps["Filter"]; !hasFilter {
-		t.Fatalf("response schema must retain Filter field: %+v", respProps)
+	if _, hasFilter := respProps["Filter"]; hasFilter {
+		t.Fatalf("response schema must exclude json:\"-\" field Filter: %+v", respProps)
+	}
+	sharedParams, ok := post["parameters"].([]any)
+	if !ok || len(sharedParams) != 1 ||
+		sharedParams[0].(map[string]any)["name"] != "filter" ||
+		sharedParams[0].(map[string]any)["in"] != "query" {
+		t.Fatalf("expected query parameter filter on POST /shared, got %+v", post["parameters"])
 	}
 
 	// 3. Typed parameter defaults & exact type matching (intervalSpan != integer).

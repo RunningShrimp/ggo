@@ -37,8 +37,8 @@ func BenchmarkStaticGET(b *testing.B) {
 
 func BenchmarkBindValidatePOST(b *testing.B) {
 	type Req struct {
-		ID   string `path:"id" validate:"required"`
-		Page int    `query:"page" default:"1" validate:"min=1,max=100"`
+		ID   string `path:"id" json:"-" validate:"required"`
+		Page int    `query:"page" json:"-" default:"1" validate:"min=1,max=100"`
 		SKU  string `json:"sku" validate:"required,min=2,max=16"`
 	}
 	s, err := httpx.New(httpx.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
