@@ -20,11 +20,11 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # 镜像可用环境变量覆盖（quay.io 与 docker.io 同名不同源，拉取速度可能差很多）。
 PROM_IMG=${PROM_IMG:-docker.io/prom/prometheus:v2.55.1}
 AM_IMG=${AM_IMG:-docker.io/prom/alertmanager:v0.27.0}
-BIZ_PORT=18080
-ADMIN_PORT=9091
-AM_PORT=19093
-PROM_PORT=19090
-HOOK_PORT=19099
+BIZ_PORT=${BIZ_PORT:-18080}
+ADMIN_PORT=${ADMIN_PORT:-9091}
+AM_PORT=${AM_PORT:-19093}
+PROM_PORT=${PROM_PORT:-19090}
+HOOK_PORT=${HOOK_PORT:-19099}
 DELIVERY_LIMIT=300
 
 need() { command -v "$1" >/dev/null || { echo "missing: $1" >&2; exit 2; }; }
@@ -128,7 +128,7 @@ podman run -d --rm --name b5-prom -p "${PROM_PORT}:9090" \
 
 start_orderkit() {
   ORDERKIT_LISTEN="127.0.0.1:${BIZ_PORT}" \
-  ORDERKIT_ADMIN_ADDR="0.0.0.0:${ADMIN_PORT}" \
+  ORDERKIT_ADMIN_ADDR="127.0.0.1:${ADMIN_PORT}" \
   ORDERKIT_ENV=drill \
   ORDERKIT_API_KEY=drill-secret-at-least-32-bytes-ok \
     "$OK_ORDERKIT" >"$TMP/orderkit.log" 2>&1 &
@@ -137,7 +137,9 @@ start_orderkit() {
     curl -fsS "http://127.0.0.1:${ADMIN_PORT}/healthz" >/dev/null 2>&1 && return 0
     sleep 0.2
   done
-  say "orderkit 未就绪"; return 1
+  say "orderkit 未就绪"
+  tail -n 30 "$TMP/orderkit.log" >&2 || true
+  return 1
 }
 
 target_up() {

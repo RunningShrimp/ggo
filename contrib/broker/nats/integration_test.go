@@ -257,8 +257,9 @@ func TestNATSJetStreamPoisonMessageTerminatedToDLQIntegration(t *testing.T) {
 			}
 		}
 	}
-	if attempts.Load() != 1 {
-		t.Fatalf("poison attempts=%d", attempts.Load())
+	// Default maxDeliver=5 retries errors/panics until exhausted before DLQ + Term.
+	if attempts.Load() != 5 {
+		t.Fatalf("poison attempts=%d, want 5", attempts.Load())
 	}
 	dlq, err := s.GetLastMsgForSubject(ctx, topic+".dlq")
 	if err != nil || string(dlq.Data) != "poison" || dlq.Header.Get("X-Original-Topic") != topic {
