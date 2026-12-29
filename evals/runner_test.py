@@ -322,6 +322,38 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(mock_sleep.call_count, 0)
         self.assertTrue(runner.ABORT_EVENT.is_set())
 
+    def test_run_agent_emits_explicit_limit_errors(self):
+        tool_resp = (
+            dict(content=[dict(type="tool_use", name="read_file", id="t1", input={"path": "missing"})],
+                 usage=dict(input_tokens=5, output_tokens=5)),
+            None,
+        )
+        with patch.object(runner, "api_call", return_value=tool_resp):
+            capped = runner.run_agent("sys", Path("."), "p", 5, 60, 10)
+            self.assertEqual(capped["error"], "cap")
+            step_limited = runner.run_agent("sys", Path("."), "p", 1, 60, 1000)
+            self.assertEqual(step_limited["error"], "steps")
+            timed_out = runner.run_agent("sys", Path("."), "p", 5, 0, 1000)
+            self.assertEqual(timed_out["error"], "timeout")
+
+    def test_main_layers_os_environ_over_dotenv(self):
+        import os
+        orig_api = runner.API.copy()
+        self.addCleanup(lambda: runner.API.update(orig_api))
+        dotenv = {"LLM_BASE": "https://dotenv.invalid", "LLM_API_KEY": "dotenv-key", "LLM_MODEL": "dotenv-model"}
+        overrides = {"LLM_BASE": "https://env.invalid", "LLM_API_KEY": "env-key"}
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(runner, "load_env", return_value=dotenv), \
+                patch.dict(os.environ, overrides, clear=False), \
+                patch.object(runner, "batch", return_value=0) as m_batch, \
+                patch("sys.argv", ["runner.py", "--out", tmp, "--only", "T01", "--rounds", "1"]):
+            rc = runner.main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(m_batch.call_count, 1)
+        self.assertEqual(runner.API["base"], "https://env.invalid")
+        self.assertEqual(runner.API["key"], "env-key")
+        self.assertEqual(runner.API["model"], "dotenv-model")
+
 
 if __name__ == "__main__":
     unittest.main()

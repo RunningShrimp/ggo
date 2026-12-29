@@ -15,11 +15,20 @@
 #   (go mod download does not validate the declared module path, so it is not used here.)
 #
 # Exit codes: 0 pass; 1 release assets missing; 2 version or toolchain mismatch.
-set -u
+set -euo pipefail
 
 TAG=""
 ROOT=""
 SKIP_INSTALL=0
+TMP_DIRS=()
+cleanup_tmp() {
+  local d
+  for d in "${TMP_DIRS[@]+"${TMP_DIRS[@]}"}"; do
+    [ -n "$d" ] && rm -rf "$d"
+  done
+}
+trap cleanup_tmp EXIT
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) ROOT="$2"; shift 2 ;;
@@ -42,6 +51,8 @@ MODULE=github.com/RunningShrimp/ggo
 missing=0
 mismatch=0
 HAS_TAG=0
+TAG_COMMIT=""
+MOD_DIRS=""
 
 ok()       { echo "[OK] $*"; }
 note()     { echo "[NOTE] $*"; }
@@ -69,10 +80,11 @@ else
 fi
 note "Go 1.26 and 1.27 dual-toolchain runs with GOTOOLCHAIN=local are verified separately in X-01; this machine has go$GOVER only"
 
-# --- tag gate ---
+# --- tag gate (root + all go.work modules) ---
 if git -C "$ROOT" rev-parse -q --verify "refs/tags/$TAG" >/dev/null 2>&1; then
   HAS_TAG=1
-  ok "tag $TAG exists"
+  TAG_COMMIT=$(git -C "$ROOT" rev-parse "${TAG}^{commit}")
+  ok "tag $TAG exists ($TAG_COMMIT)"
 else
   TOTAL_TAGS=$(git -C "$ROOT" tag | wc -l | tr -d " ")
   missing_ "tag $TAG not found (repository has $TOTAL_TAGS tags; tagging requires release authorization, see X-01)"
@@ -81,6 +93,61 @@ fi
 git_file() { # git_file <path> -> content on stdout, empty on failure
   git -C "$ROOT" show "$TAG:$1" 2>/dev/null || true
 }
+
+parse_mod_dirs() { # parse_mod_dirs <go.work file> -> fail-closed module list on stdout
+  local gw_json
+  gw_json=$(GOWORK=off go work edit -json "$1")
+  printf '%s' "$gw_json" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+uses = d.get("Use") or []
+if not uses:
+    raise SystemExit("empty go.work Use list")
+dirs = [(u.get("DiskPath") or ".").lstrip("./") or "." for u in uses]
+print(" ".join(dirs))
+'
+}
+
+if [ "$HAS_TAG" -eq 1 ]; then
+  GOWORK_FILE=$(git_file go.work)
+  if [ -z "$GOWORK_FILE" ]; then
+    missing_ "go.work absent at tag $TAG"
+  else
+    modtmp=$(mktemp -d)
+    TMP_DIRS+=("$modtmp")
+    printf "%s\n" "$GOWORK_FILE" > "$modtmp/go.work"
+    if ! MOD_DIRS=$(parse_mod_dirs "$modtmp/go.work"); then
+      echo "[ERROR] failed to parse go.work at tag $TAG" >&2
+      exit 2
+    fi
+    HEAD_COMMIT=$(git -C "$ROOT" rev-parse "HEAD^{commit}")
+    if [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
+      note "root tag $TAG ($TAG_COMMIT) differs from HEAD ($HEAD_COMMIT)"
+    fi
+    mod_count=0
+    for md in $MOD_DIRS; do
+      mod_count=$((mod_count+1))
+      if [ "$md" = "." ]; then
+        mod_tag="$TAG"
+      else
+        mod_tag="$md/$TAG"
+      fi
+      if ! git -C "$ROOT" rev-parse -q --verify "refs/tags/$mod_tag" >/dev/null 2>&1; then
+        missing_ "module tag $mod_tag not found"
+        continue
+      fi
+      mod_commit=$(git -C "$ROOT" rev-parse "${mod_tag}^{commit}")
+      if [ "$mod_commit" != "$TAG_COMMIT" ]; then
+        mismatch_ "module tag $mod_tag points to $mod_commit, expected $TAG_COMMIT ($TAG)"
+      fi
+    done
+    if [ "$mod_count" -eq 24 ]; then
+      ok "checked all $mod_count workspace module tags for $TAG"
+    else
+      note "checked $mod_count workspace module tags for $TAG (current repository expects 24 modules)"
+    fi
+  fi
+fi
 
 # --- release assets (ownership) ---
 if [ "$HAS_TAG" -eq 1 ]; then
@@ -96,7 +163,7 @@ if [ "$HAS_TAG" -eq 1 ]; then
   if [ -z "$CHANGELOG" ]; then
     missing_ "CHANGELOG.md at tag absent or empty"
   else
-    VER_HEADING=$(printf "%s\n" "$CHANGELOG" | grep -E "^#{1,3} +v?[0-9]+\.[0-9]+\.[0-9]+" | head -1)
+    VER_HEADING=$(printf "%s\n" "$CHANGELOG" | awk '/^#{1,3} +v?[0-9]+\.[0-9]+\.[0-9]+/{print; exit}')
     if [ -z "$VER_HEADING" ]; then
       mismatch_ "CHANGELOG.md has no version heading (expected one matching $TAG)"
     else
@@ -122,25 +189,39 @@ if [ "$HAS_TAG" -eq 1 ]; then
   if [ -z "$NOTICE" ]; then NOTICE=$(git_file THIRD_PARTY.md); fi
   if [ -z "$NOTICE" ]; then
     missing_ "third-party notice file (NOTICE.md or THIRD_PARTY.md) absent at tag"
+  elif [ -z "$MOD_DIRS" ]; then
+    missing_ "third-party notice unverifiable without parsed go.work modules at tag $TAG"
   else
-    GOWORK_FILE=$(git_file go.work)
-    modtmp=$(mktemp -d)
-    if [ -n "$GOWORK_FILE" ]; then
-      printf "%s\n" "$GOWORK_FILE" > "$modtmp/go.work"
-      MOD_DIRS=$(go work edit -json "$modtmp/go.work" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(" ".join((u.get("DiskPath") or ".").lstrip("./") or "." for u in d.get("Use") or []))')
-    else
-      MOD_DIRS="."
-    fi
+    deptmp=$(mktemp -d)
+    TMP_DIRS+=("$deptmp")
     DEPS=""
     for md in $MOD_DIRS; do
       if [ "$md" = "." ]; then gm_path="go.mod"; else gm_path="$md/go.mod"; fi
       gm=$(git_file "$gm_path")
-      [ -z "$gm" ] && continue
-      printf "%s\n" "$gm" > "$modtmp/go.mod"
-      found=$(go mod edit -json "$modtmp/go.mod" | python3 -c 'import json,sys; mod=sys.argv[1]; d=json.load(sys.stdin); print(" ".join(r["Path"] for r in d.get("Require") or [] if not r.get("Indirect") and r["Path"]!=mod and not r["Path"].startswith(mod+"/")))' "$MODULE")
+      if [ -z "$gm" ]; then
+        missing_ "missing $gm_path at tag $TAG"
+        continue
+      fi
+      printf "%s\n" "$gm" > "$deptmp/go.mod"
+      if ! mod_json=$(GOWORK=off go mod edit -json "$deptmp/go.mod"); then
+        echo "[ERROR] go mod edit -json failed for $gm_path" >&2
+        exit 2
+      fi
+      if ! found=$(printf '%s' "$mod_json" | python3 -c '
+import json, sys
+mod = sys.argv[1]
+d = json.load(sys.stdin)
+reqs = d.get("Require") or []
+print(" ".join(
+    r["Path"] for r in reqs
+    if not r.get("Indirect") and r["Path"] != mod and not r["Path"].startswith(mod + "/")
+))
+' "$MODULE"); then
+        echo "[ERROR] python dependency extraction failed for $gm_path" >&2
+        exit 2
+      fi
       if [ -n "$found" ]; then DEPS="$DEPS $found"; fi
     done
-    rm -rf "$modtmp"
     DEPS=$(printf "%s\n" $DEPS | sort -u | tr '\n' ' ')
     if [ -z "${DEPS// /}" ]; then
       ok "no direct third-party dependencies to declare"
@@ -160,7 +241,7 @@ fi
 
 # --- CLI version constant matches tag ---
 if [ "$HAS_TAG" -eq 1 ]; then
-  CLI_VER=$(git_file cmd/ggo/main.go | grep -E '^const version = ' | head -1 | awk -F'"' '{print $2}')
+  CLI_VER=$(git_file cmd/ggo/main.go | awk -F'"' '/^const version = /{print $2; exit}')
   if [ -z "$CLI_VER" ]; then
     mismatch_ "CLI version constant not found in cmd/ggo/main.go at tag"
   elif [ "$CLI_VER" = "${TAG#v}" ]; then
@@ -168,14 +249,14 @@ if [ "$HAS_TAG" -eq 1 ]; then
   else
     mismatch_ "CLI version $CLI_VER does not match tag $TAG"
   fi
-  MCP_VER=$(git_file cmd/ggo/mcp/tools.go | grep -oE 'Version: *"[0-9]+\.[0-9]+\.[0-9]+[^"]*"' | head -1 | awk -F'"' '{print $2}')
+  MCP_VER=$(git_file cmd/ggo/mcp/tools.go | sed -nE 's/.*Version:[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+[^"]*)".*/\1/p' | sed -n '1p')
   if [ "$MCP_VER" = "${TAG#v}" ]; then
     ok "MCP server version $MCP_VER matches tag"
   else
     mismatch_ "MCP server version ${MCP_VER:-missing} in cmd/ggo/mcp/tools.go does not match tag $TAG"
   fi
   ADAPTER_SRC=$(git_file cmd/ggo/adapter.go)
-  ADAPTER_VER=$(printf "%s\n" "$ADAPTER_SRC" | grep -oE 'return "v[0-9]+\.[0-9]+\.[0-9]+[^"]*"' | head -1 | awk -F'"' '{print $2}')
+  ADAPTER_VER=$(printf "%s\n" "$ADAPTER_SRC" | sed -nE 's/.*return "(v[0-9]+\.[0-9]+\.[0-9]+[^"]*)".*/\1/p' | sed -n '1p')
   if [ -n "$ADAPTER_VER" ] && [ "$ADAPTER_VER" != "v${TAG#v}" ]; then
     mismatch_ "adapter fallback version $ADAPTER_VER in cmd/ggo/adapter.go does not match tag $TAG"
   elif [ -z "$ADAPTER_VER" ] && ! printf "%s\n" "$ADAPTER_SRC" | grep -Fq 'return "v" + version, nil' && ! printf "%s\n" "$ADAPTER_SRC" | grep -Fq 'return "v"+version, nil'; then
@@ -194,12 +275,12 @@ elif [ "$HAS_TAG" -eq 0 ]; then
   pending "clean module download skipped: tag $TAG does not exist locally"
 else
   probe=$(mktemp -d)
-  if (cd "$probe" && go mod init installprobe >/dev/null 2>&1 && GOFLAGS=-mod=mod go get "$MODULE/core@$TAG" >/dev/null 2>&1); then
+  TMP_DIRS+=("$probe")
+  if (cd "$probe" && GOWORK=off go mod init installprobe >/dev/null 2>&1 && GOWORK=off GOFLAGS=-mod=mod go get "$MODULE/core@$TAG" >/dev/null 2>&1); then
     ok "clean install go get $MODULE/core@$TAG"
   else
     pending "module $MODULE/core@$TAG not installable (go get rejects the path, or the tag predates it; publish a new tag to close)"
   fi
-  rm -rf "$probe"
 fi
 
 if [ "$mismatch" -gt 0 ]; then RC=2; elif [ "$missing" -gt 0 ]; then RC=1; else RC=0; fi

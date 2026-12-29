@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -234,8 +235,15 @@ func TestDuplicateUserNameConflict(t *testing.T) {
 
 	body := map[string]any{"userName": "dupuser", "nickName": "重复", "password": "Test@123456"}
 	ta.Post("/system/user").Header("Authorization", "Bearer "+token).JSON(body).Do().AssertStatus(200)
-	// 软删后再建同名 → 预检查必须仍能命中（UNIQUE 约束覆盖全部行）
-	ta.Delete("/system/user/100,101").Header("Authorization", "Bearer "+token).Do()
+	var list TableR[SysUser]
+	ta.Get("/system/user/list?pageNum=1&pageSize=10&userName=dupuser").
+		Header("Authorization", "Bearer "+token).Do().AssertStatus(200).Decode(&list)
+	if len(list.Rows) != 1 {
+		t.Fatalf("expected dupuser to exist once before delete, got %+v", list.Rows)
+	}
+	// 软删真实 ID 后再建同名 → 预检查必须仍能命中（UNIQUE 约束覆盖全部行）
+	ta.Delete("/system/user/"+strconv.FormatInt(list.Rows[0].UserID, 10)).
+		Header("Authorization", "Bearer "+token).Do().AssertStatus(200)
 	resp := ta.Post("/system/user").Header("Authorization", "Bearer "+token).JSON(body).Do()
 	resp.AssertStatus(409)
 }

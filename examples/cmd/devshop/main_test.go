@@ -8,18 +8,16 @@ import (
 	"testing"
 
 	otelobs "github.com/RunningShrimp/ggo/contrib/obs/otel"
-	"github.com/RunningShrimp/ggo/kit/obs"
+	"github.com/RunningShrimp/ggo/contrib/obs/otel/oteltest"
+	"github.com/RunningShrimp/ggo/testkit"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func TestDevShopEndToEndTrace(t *testing.T) {
 	const trace = "4bf92f3577b34da6a3ce929d0e0e4736"
-	query := obs.TraceQuery{TraceID: trace}
-	makeService := func(name, url string) (*obs.TraceBuffer, http.Handler) {
-		b, err := obs.NewTraceBuffer()
-		if err != nil {
-			t.Fatal(err)
-		}
-		p, err := otelobs.NewProvider(t.Context(), otelobs.WithServiceName(name), otelobs.WithSpanProcessor(otelobs.NewTraceBufferProcessor(b)))
+	makeService := func(name, url string) (*tracetest.SpanRecorder, http.Handler) {
+		rec := tracetest.NewSpanRecorder()
+		p, err := otelobs.NewProvider(t.Context(), otelobs.WithServiceName(name), otelobs.WithSpanProcessor(rec))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -37,7 +35,7 @@ func TestDevShopEndToEndTrace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return b, srv
+		return rec, srv
 	}
 	downstream, stock := makeService("inventory-svc", "")
 	inv := httptest.NewServer(stock)
@@ -48,8 +46,21 @@ func TestDevShopEndToEndTrace(t *testing.T) {
 	r.Header.Set("traceparent", "00-"+trace+"-00f067aa0ba902b7-01")
 	w := httptest.NewRecorder()
 	orders.ServeHTTP(w, r)
-	a, b := upstream.Query(query), downstream.Query(query)
-	if w.Code != 201 || !strings.Contains(w.Body.String(), `"accepted":true`) || a.Total != 2 || b.Total != 1 || a.Spans[0].Route != "/v1/orders" || b.Spans[0].ParentSpanID != a.Spans[1].SpanID || b.Spans[0].Service != "inventory-svc" || a.Spans[1].ParentSpanID != a.Spans[0].SpanID {
+
+	filterTrace := func(rec *tracetest.SpanRecorder) []testkit.RecordedSpan {
+		var out []testkit.RecordedSpan
+		for _, sp := range oteltest.RecordedSpans(rec) {
+			if sp.TraceID == trace {
+				out = append(out, sp)
+			}
+		}
+		return out
+	}
+	a, b := filterTrace(upstream), filterTrace(downstream)
+	if w.Code != 201 || !strings.Contains(w.Body.String(), `"accepted":true`) || len(a) != 2 || len(b) != 1 {
 		t.Fatalf("HTTP %d %q spans %+v %+v", w.Code, w.Body.String(), a, b)
+	}
+	if a[1].Attributes["http.route"] != "/v1/orders" || a[0].ParentID != a[1].SpanID || b[0].ParentID != a[0].SpanID {
+		t.Fatalf("unexpected span hierarchy upstream=%+v downstream=%+v", a, b)
 	}
 }

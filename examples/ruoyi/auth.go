@@ -210,6 +210,14 @@ func NewAuthService(opts ...AuthOption) (*AuthService, error) {
 
 // LoadUser 查用户与角色（登录用，按登录名）。
 func (s *AuthService) LoadUser(ctx context.Context, userName string) (*SysUser, []string, []int64, []string, error) {
+	u, _, roleKeys, roleIDs, perms, err := s.loadUserWithPassword(ctx, userName)
+	return u, roleKeys, roleIDs, perms, err
+}
+
+func (s *AuthService) loadUserWithPassword(
+	ctx context.Context,
+	userName string,
+) (*SysUser, string, []string, []int64, []string, error) {
 	var (
 		u                SysUser
 		password, status string
@@ -219,15 +227,20 @@ func (s *AuthService) LoadUser(ctx context.Context, userName string) (*SysUser, 
 		 FROM sys_user WHERE user_name = ? AND del_flag = '0'`, userName).
 		Scan(&u.UserID, &u.DeptID, &u.UserName, &u.NickName, &u.Email, &u.Phonenumber, &u.Sex, &status, &password, &u.Remark)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, nil, nil, errBadCredentials
+		return nil, "", nil, nil, nil, errBadCredentials
 	}
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("ruoyi: query user: %w", err)
+		return nil, "", nil, nil, nil, fmt.Errorf("ruoyi: query user: %w", err)
 	}
 	if status != "0" {
-		return nil, nil, nil, nil, errUserDisabled
+		return nil, "", nil, nil, nil, errUserDisabled
 	}
-	return loadDetail(s, ctx, &u)
+	u.Status = status
+	out, roleKeys, roleIDs, perms, err := loadDetail(s, ctx, &u)
+	if err != nil {
+		return nil, "", nil, nil, nil, err
+	}
+	return out, password, roleKeys, roleIDs, perms, nil
 }
 
 // LoadUserByID 查用户与角色（getInfo 用，按 JWT sub 里的 user_id）。
@@ -249,6 +262,7 @@ func (s *AuthService) LoadUserByID(ctx context.Context, userID int64) (*SysUser,
 	if status != "0" {
 		return nil, nil, nil, nil, errUserDisabled
 	}
+	u.Status = status
 	return loadDetail(s, ctx, &u)
 }
 
@@ -284,7 +298,7 @@ func loadDetail(s *AuthService, ctx context.Context, u *SysUser) (*SysUser, []st
 
 // loadPerms 汇总用户角色可见的权限串；admin 角色展开为全部权限（RuoYi 的超级管理员语义）。
 func (s *AuthService) loadPerms(ctx context.Context, userID int64) ([]string, error) {
-	isAdmin, err := queryInt64(s.db,
+	isAdmin, err := queryInt64(ctx, s.db,
 		`SELECT COUNT(1) FROM sys_user_role ur JOIN sys_role r ON r.role_id = ur.role_id
 		 WHERE ur.user_id = ? AND r.role_key = 'admin' AND r.status = '0' AND r.del_flag = '0'`, userID)
 	if err != nil {
@@ -358,14 +372,9 @@ func (s *AuthService) recordLoginLog(ctx context.Context, name string, err error
 
 // doLogin 原登录主链路（凭据校验 → 签发 → 落用户登录痕迹）。
 func (s *AuthService) doLogin(ctx context.Context, req *LoginReq) (*LoginResp, error) {
-	u, roleKeys, _, perms, err := s.LoadUser(ctx, req.UserName)
+	u, passwordHash, roleKeys, _, perms, err := s.loadUserWithPassword(ctx, req.UserName)
 	if err != nil {
 		return nil, err
-	}
-	var passwordHash string
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT password FROM sys_user WHERE user_id = ?`, u.UserID).Scan(&passwordHash); err != nil {
-		return nil, fmt.Errorf("ruoyi: load password: %w", err)
 	}
 	if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(req.Password)) != nil {
 		return nil, errBadCredentials

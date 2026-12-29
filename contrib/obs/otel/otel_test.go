@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -318,7 +319,11 @@ func TestWrapRoundTripperSanitizesURLError(t *testing.T) {
 	rawErr := &url.Error{Op: "Get", URL: "https://alice:secretpass@api.example.com/pay?api_key=tok123", Err: context.DeadlineExceeded}
 	rt := p.WrapRoundTripper(failingRT{err: rawErr})
 	req := httptest.NewRequest(http.MethodGet, "https://alice:secretpass@api.example.com/pay?api_key=tok123", nil)
-	if _, got := rt.RoundTrip(req); got != rawErr {
+	resp, got := rt.RoundTrip(req)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if !errors.Is(got, rawErr) {
 		t.Fatalf("expected original error returned to caller, got %v", got)
 	}
 	spans := rec.Ended()

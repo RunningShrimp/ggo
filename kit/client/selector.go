@@ -541,14 +541,6 @@ func (s *Selector) resolveSnap(ctx context.Context, key string, fs ...Filter) ([
 	return ns, snap, nil
 }
 
-func (s *Selector) resolve(ctx context.Context, key string, fs ...Filter) ([]Node, <-chan struct{}, error) {
-	ns, snap, err := s.resolveSnap(ctx, key, fs...)
-	if snap == nil {
-		return ns, nil, err
-	}
-	return ns, snap.changed, err
-}
-
 // Snapshot returns cloned candidate nodes matching the selector's default filters.
 func (s *Selector) Snapshot(ctx context.Context, key string) ([]Node, error) {
 	ns, _, err := s.resolveSnap(ctx, key)

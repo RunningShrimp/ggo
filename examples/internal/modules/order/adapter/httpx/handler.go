@@ -107,6 +107,7 @@ func (h *Handler) Routes(s *httpx.Server) {
 		httpx.Errors(
 			contract.ErrorSpec{Status: http.StatusNotFound, Code: CodeNotFound, Description: "order not found"},
 			contract.ErrorSpec{Status: http.StatusForbidden, Code: CodeForbidden, Description: "order belongs to another owner"},
+			contract.ErrorSpec{Status: http.StatusConflict, Code: CodeExpired, Description: "order expired"},
 			contract.ErrorSpec{Status: http.StatusConflict, Code: CodeInvalidState, Description: "order not pending"},
 		),
 	)

@@ -15,7 +15,15 @@ class FixtureTest(unittest.TestCase):
         old = json.loads((root / "tasks_v2.json").read_text())["tasks"]
         tasks = json.loads((root / "tasks_v3.json").read_text())["tasks"]
         self.assertEqual(len(old), 13)
-        self.assertEqual(tasks[:13], old)
+        normalized = [
+            {**t, "verify": [c.replace("go test -race -count=1 ", "go test -race ") for c in t["verify"]]}
+            for t in tasks[:13]
+        ]
+        self.assertEqual(normalized, old)
+        for task in tasks[:13]:
+            for cmd in task["verify"]:
+                if "go test" in cmd:
+                    self.assertIn("-count=", cmd, task["id"])
         self.assertEqual([t["id"] for t in tasks[13:]], [f"T{n}{suffix}" for n in range(11, 15) for suffix in "ab"])
         categories = ("multi-service-debug", "distributed-bug-replay", "closed-loop-runtime", "mcp-auth-parity")
         for i, task in enumerate(tasks[13:]):

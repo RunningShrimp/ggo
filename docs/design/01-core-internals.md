@@ -1,6 +1,8 @@
 # 详细设计 01：`core` 微内核内部架构与执行机制
 
-- 状态：Detailed Design v1.0
+> **历史文档说明**：本文档反映 pre-v0.5 单模块时期的内部设计，当前 24 模块 `core/{contract,spi,host,httpx}` 架构与 API 请以 [docs/architecture.md](../architecture.md) 与 [docs/core-api-spec.md](../core-api-spec.md) 为准。
+
+- 状态：Detailed Design v1.0 (pre-v0.5 历史参考)
 - 所属层级：Layer 0（零第三方依赖，仅依赖 Go 1.24+ 标准库）
 - 对应上游规范：`docs/architecture.md`、`docs/core-api-spec.md`
 

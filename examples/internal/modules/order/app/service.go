@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/RunningShrimp/ggo/core/spi"
@@ -139,7 +140,8 @@ func NewService(opts ...Option) (*Service, error) {
 
 // Create validates idempotency, quotes pricing, checks stock and overflow, and writes order + outbox atomically.
 func (s *Service) Create(ctx context.Context, cmd CreateCommand) (*domain.Order, error) {
-	if cmd.Actor.Tenant == "" || cmd.Actor.Subject == "" || cmd.SKU == "" || cmd.Quantity <= 0 {
+	if cmd.Actor.Tenant == "" || cmd.Actor.Subject == "" ||
+		strings.TrimSpace(cmd.SKU) == "" || len(cmd.SKU) > domain.MaxSKULength || cmd.Quantity <= 0 {
 		return nil, domain.ErrInvalidInput
 	}
 	if cmd.IdempotencyKey != "" {
@@ -215,10 +217,9 @@ func (s *Service) Pay(ctx context.Context, cmd ActionCommand) (*domain.Order, er
 	now := s.now()
 	if err := o.Pay(now); err != nil {
 		if errors.Is(err, domain.ErrExpired) {
-			_ = s.tx.WithinTx(ctx, func(txCtx context.Context) error {
-				_, uerr := s.repo.TransitionStatus(txCtx, o.Tenant, o.ID, domain.StatusPending, domain.StatusExpired)
-				return uerr
-			})
+			if txErr := s.markExpired(ctx, o); txErr != nil {
+				return nil, txErr
+			}
 		}
 		return nil, err
 	}
@@ -243,10 +244,15 @@ func (s *Service) Cancel(ctx context.Context, cmd ActionCommand) (*domain.Order,
 	if err != nil {
 		return nil, err
 	}
-	if err := o.Cancel(); err != nil {
+	now := s.now()
+	if err := o.Cancel(now); err != nil {
+		if errors.Is(err, domain.ErrExpired) {
+			if txErr := s.markExpired(ctx, o); txErr != nil {
+				return nil, txErr
+			}
+		}
 		return nil, err
 	}
-	now := s.now()
 	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
 		ok, uerr := s.repo.TransitionStatus(txCtx, o.Tenant, o.ID, domain.StatusPending, domain.StatusCancelled)
 		if uerr != nil {
@@ -260,6 +266,16 @@ func (s *Service) Cancel(ctx context.Context, cmd ActionCommand) (*domain.Order,
 		return nil, fmt.Errorf("order/app: cancel order: %w", err)
 	}
 	return o, nil
+}
+
+func (s *Service) markExpired(ctx context.Context, o *domain.Order) error {
+	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		_, uerr := s.repo.TransitionStatus(txCtx, o.Tenant, o.ID, domain.StatusPending, domain.StatusExpired)
+		return uerr
+	}); err != nil {
+		return fmt.Errorf("order/app: expire order: %w", err)
+	}
+	return nil
 }
 
 func (s *Service) findExisting(ctx context.Context, actor Actor, key, sku string, qty int) (*domain.Order, error) {

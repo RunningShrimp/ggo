@@ -103,9 +103,14 @@ func run(cfg config, w io.Writer) (*summary, error) {
 	jobs := make(chan struct{}, cfg.Concurrency*2)
 	var wg sync.WaitGroup
 	for i := 0; i < cfg.Concurrency; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
+			defer func() {
+				if recover() != nil {
+					mu.Lock()
+					results = append(results, result{0, 1})
+					mu.Unlock()
+				}
+			}()
 			for range jobs {
 				start := time.Now()
 				ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
@@ -147,7 +152,7 @@ func run(cfg config, w io.Writer) (*summary, error) {
 				results = append(results, result{d, cls})
 				mu.Unlock()
 			}
-		}()
+		})
 	}
 
 	interval := time.Duration(float64(time.Second) / cfg.Rate)

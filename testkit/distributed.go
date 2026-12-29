@@ -339,7 +339,9 @@ func (b *MemoryBroker) SubscribeDelivery(
 				}
 				d := &delivery{msg: item.msg}
 				if err := fn(runCtx, d); err != nil {
-					recordErr(err)
+					if ctx.Err() == nil || !errors.Is(err, ctx.Err()) {
+						recordErr(err)
+					}
 					return
 				}
 				if runCtx.Err() != nil {

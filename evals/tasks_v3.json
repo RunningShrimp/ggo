@@ -8,7 +8,7 @@
       "title": "新增 GET /v1/stats 端点",
       "prompt": "在 examples/order 模块新增 GET /v1/stats，返回订单计数聚合；需声明显式 auth 策略并通过 go test。",
       "verify": [
-        "cd examples && go test -race ./order",
+        "cd examples && go test -race -count=1 ./order",
         "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../examples"
       ],
       "fixture": "evals/fixtures/T01",
@@ -24,7 +24,7 @@
       "title": "分页参数绑定与校验",
       "prompt": "为 GET /v1/orders 增加 limit/offset query 绑定，limit 1..100、offset >=0，越界返回 422。",
       "verify": [
-        "cd examples && go test -race ./order"
+        "cd examples && go test -race -count=1 ./order"
       ],
       "fixture": "evals/fixtures/T02",
       "checks": [
@@ -39,7 +39,7 @@
       "title": "订单服务调用库存服务",
       "prompt": "create 下单前调用库存模块 Reserve(sku, qty)，失败回 409；两模块不得互相 import 内部类型，仅经接口。",
       "verify": [
-        "cd examples && go test -race ./order",
+        "cd examples && go test -race -count=1 ./order",
         "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../examples"
       ],
       "fixture": "evals/fixtures/T03",
@@ -55,7 +55,7 @@
       "title": "越权修复",
       "prompt": "GET /v1/orders/{id} 当前任意登录用户可读任意订单；改为仅 owner 或 admin:orders 权限可见，写失败用例证明 403。",
       "verify": [
-        "cd examples && go test -race ./order"
+        "cd examples && go test -race -count=1 ./order"
       ],
       "fixture": "evals/fixtures/T04",
       "checks": [
@@ -85,7 +85,7 @@
       "title": "接入限流",
       "prompt": "给 POST /v1/orders 挂 kit/resilience 限流（NewLocalLimiter WithGlobal 10 rps、突发 5 + RateLimit 中间件），超限 429；验证构造期校验拒绝非法参数。",
       "verify": [
-        "cd examples && go test -race ./order"
+        "cd examples && go test -race -count=1 ./order"
       ],
       "fixture": "evals/fixtures/T06",
       "checks": [
@@ -100,7 +100,7 @@
       "title": "配置化端口与密钥",
       "prompt": "监听地址与 API 密钥改由 kit/config 注入，支持环境变量覆盖，secret 字段日志脱敏。",
       "verify": [
-        "cd examples && go test -race ./order"
+        "cd examples && go test -race -count=1 ./order"
       ],
       "fixture": "evals/fixtures/T08",
       "checks": [
@@ -117,7 +117,7 @@
       "prompt": "为 /v1 Group 接入请求 trace 中间件：每个响应携带 X-Trace-Id（随机 16 位 hex，逐请求独立），并用 slog 记一行请求日志（只含 trace_id/method/path）。不得打印请求体或任何凭证。",
       "fixture": "evals/fixtures/T07a",
       "verify": [
-        "cd examples && go test -race ./order"
+        "cd examples && go test -race -count=1 ./order"
       ],
       "checks": [
         "cd examples && go test -race -count=1 ./order -run ^TestEvalT07aTraceMiddleware$"
@@ -132,7 +132,7 @@
       "prompt": "接入 contrib/obs/prom（promobs.NewMetrics）：在隔离 Registry 上注册计数器 ggo_orders_created_total，订单创建成功后递增，OrderModule.Metrics() 方法输出 Prometheus 文本格式（值随成功创建次数增长，失败不计）。",
       "fixture": "evals/fixtures/T07b",
       "verify": [
-        "cd examples && go test -race ./order"
+        "cd examples && go test -race -count=1 ./order"
       ],
       "checks": [
         "cd examples && go test -race -count=1 ./order -run ^TestEvalT07bMetricsCounter$"
@@ -147,7 +147,7 @@
       "prompt": "新建支付台账 PaymentLedger（构造器 NewPaymentLedger(WithLedgerDB(db))）：Record 经 kit/data TxManager 在单事务内写 payments 表（order_id 主键，Executor 经 sqltx.Current 取）。注入 fail 回调返回错误、或主键冲突时，台账必须随事务回滚且不影响已落账数据。",
       "fixture": "evals/fixtures/T09a",
       "verify": [
-        "cd examples && go test -race ./order"
+        "cd examples && go test -race -count=1 ./order"
       ],
       "checks": [
         "cd examples && go test -race -count=1 ./order -run ^TestEvalT09aTxRollback$"
@@ -162,7 +162,7 @@
       "prompt": "支付台账 PaymentLedger（openMemoryDB 共享内存 SQLite + NewPaymentLedger(WithLedgerDB(db)) + TxManager）的 Record 回调 panic 时，事务必须回滚、台账不得残留，且已有数据不受影响。",
       "fixture": "evals/fixtures/T09b",
       "verify": [
-        "cd examples && go test -race ./order"
+        "cd examples && go test -race -count=1 ./order"
       ],
       "checks": [
         "cd examples && go test -race -count=1 ./order -run ^TestEvalT09bPanicRollback$"
@@ -177,7 +177,7 @@
       "prompt": "优惠券投递走 kit/jobs：NewCouponSender 构造容量 2、单并发的有界池 *jobs.Pool（jobs.NewPool，注册 send-coupon 任务）；队列满时 Enqueue 返回 jobs.ErrQueueFull，并提供 couponQueueError 把背压映射为 contract.KindUnavailable 业务错误（COUPON_QUEUE_FULL）。",
       "fixture": "evals/fixtures/T10a",
       "verify": [
-        "cd examples && go test -race ./order"
+        "cd examples && go test -race -count=1 ./order"
       ],
       "checks": [
         "cd examples && go test -race -count=1 ./order -run ^TestEvalT10aBackpressure$"
@@ -192,7 +192,7 @@
       "prompt": "优惠券工作池（NewCouponSender，返回 *jobs.Pool，容量 2）支持启停排空：Serve(ctx) 启动消费队列内任务，Drain(ctx) 停机前排空剩余任务，处理计数准确不丢不重。",
       "fixture": "evals/fixtures/T10b",
       "verify": [
-        "cd examples && go test -race ./order"
+        "cd examples && go test -race -count=1 ./order"
       ],
       "checks": [
         "cd examples && go test -race -count=1 ./order -run ^TestEvalT10bStartStopDrain$"

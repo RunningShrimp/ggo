@@ -2,19 +2,27 @@
 
 本文件记录面向用户的可见变更。版本遵循[决策 1 兼容策略](docs/archive/pre-v0.5-planning/roadmap-2027.md)：补丁版本保持兼容；破坏性变更仅进次版本，并提前声明弃用与迁移说明。
 
+## Unreleased — Wave 4 收敛与治理加固
+
+- **工作区收敛（31 → 24 模块）**：移除 7 个低杠杆或重复模块（`contrib/ai`、`contrib/mcp`、`contrib/defaults`、`contrib/config/k8s`、`contrib/config/koanf`、`contrib/flags/openfeature`、`contrib/broker/watermill`）与 `kit/defaults`；保留 15 个高杠杆 `contrib/*` 适配器（详见 [contrib/CATALOG.md](contrib/CATALOG.md)），原子卷监听并入 `contrib/config/yaml.NewK8sSource`。
+- **宪法修订案 A-5（SLOC 口径锁定）**：为消除 A-4 物理行上限诱发的 Goodhart 压行（480 行超 120 字符、71% 导出符号缺 GoDoc），切换为非空非注释 SLOC 口径并锁定上限：`core: 4,000`、`kit: 5,000`、`analyzer: 3,100`、`cmd/ggo: 3,700`、`testkit: 2,400`（五模块合计 `18,200`）。
+- **契约测试与工具收敛**：`testkit/spitest` 新增 `TestLocker` 与 `TestAuthenticator` TCK；`cmd/ggo mcp` 收敛至 6 个高信号工具（`ggo_smoke_call` 不再携带 `spans`/`ggo_trace_inspect`）；`contrib/CATALOG.md` 与 `NOTICE.md` 对齐 24 模块与 31 个第三方直接依赖。
+- **CI、脚本、Linter 与 Eval 加固**：`.github/workflows/bench.yml` 改为同机 `git archive` 基线对比且 fail-closed；`scripts/verify_release.sh` 启用 `set -euo pipefail`、检查全部工作区模块标签、强制 `GOWORK=off` 并在 Python 解析失败时 fail-closed；`scripts/ruoyi-dev.sh` 改用 `mktemp` 私有运行目录、检查 `:8080` 占用并对齐 `.cache/ruoyi-ui/ruoyi-ui`；`scripts/check_vuln.sh` 增扫 `monolith` 与 `order-svc`；`scripts/ci_local.sh` 打印未格式化文件并将 `unsafe` 检查扩展至测试导入；`scripts/loadgen/main.go` 改用 `wg.Go` + `recover()` 满足 `GGO013`；`.golangci.yml` 启用 `bodyclose`、`rowserrcheck`、`sqlclosecheck`、`errorlint`、`nilerr`；`evals/runner.py` 叠加 `os.environ` 覆盖 `.env` 并显式输出 `"cap"`/`"timeout"`/`"steps"`；`evals/probe.py` 保持 MCP `stderr=subprocess.PIPE`；`evals/tasks_v3.json` 为 `T01`–`T10b` 补齐 `-count=1`。
+- **Eval v3 诚实披露（[evals/baseline-v3.md](evals/baseline-v3.md)）**：`DeepSeek-Flash` 105 对样本中 `pass_at_1`（`1.0` vs `1.0`，McNemar `p=1`）与 `rework_rate`（`0.0` vs `0.0`，McNemar `p=1`）均已饱和，因此综合判定为 **`ROI: FAIL`**；`tokens_median` 降低（`18,559` vs `23,296`，PASS，Wilcoxon `p=2.275e-7`），`violations_per_task` 为 `0.0` vs `0.019`（95% CI `[-0.0571, 0.0000]`，PASS），`violation_density` 为 `0.0` vs `0.6223`（win，`p=0.2008`）。
+
 ## v1.6.0 (2026-12-28)
 
-基于 [v1.6.0 对抗性深度审查报告](docs/architecture-review-v1.6.0.md) 的多波次加固与 31 模块生态演进汇总：
+基于 [v1.6.0 对抗性深度审查报告](docs/architecture-review-v1.6.0.md) 的多波次加固与 31 模块生态演进汇总（注：模块清单与 SLOC 口径已在上述 Unreleased 中更新为 24 模块与 A-5 SLOC）：
 
-- **31 模块 `go.work` 工作区与适配器矩阵**：扩展至 31 个独立模块（含 22 个 `contrib/*` 适配器与 9 个 `kit/*` 标准件，详见 [contrib/CATALOG.md](contrib/CATALOG.md)），覆盖 ConnectRPC、gRPC、Kafka、NATS JetStream、Watermill、etcd、Nacos、k8s、koanf、Redis `Limiter`/`Locker`、Sentinel、OpenFeature、pgx、OIDC、OTel、Prometheus、OpenAPI、运行时 MCP/A2A 与 `contrib/ai`。
-- **宪法修订案 A-4**：重校五个预算模块非测试 Go 物理行上限为 `core: 3,800`、`kit: 4,500`、`analyzer: 1,950`、`cmd/ggo: 4,000`、`testkit: 1,150`（合计 `15,400`），保持 P1–P9、零第三方运行时依赖与零 `unsafe` 边界不变。
-- **静态分析与 CLI/MCP 升级**：`analyzer` 扩展至 `GGO001`–`GGO014`（覆盖跨传输鉴权、事务内出站调用、双写、协程逃逸与高基数指标），`cmd/ggo` 新增 `ggo dev`、`ggo add`、`ggo gen adapter`、`--workspace`、`--otel-weaver` / `--weaver-check` 与运行时诊断工具 `ggo_trace_inspect` / `ggo_smoke_call`。
+- **31 模块 `go.work` 工作区与适配器矩阵（历史状态）**：当时扩展至 31 个独立模块（含 22 个 `contrib/*` 适配器与 9 个 `kit/*` 标准件），覆盖 ConnectRPC、gRPC、Kafka、NATS JetStream、Watermill、etcd、Nacos、k8s、koanf、Redis `Limiter`/`Locker`、Sentinel、OpenFeature、pgx、OIDC、OTel、Prometheus、OpenAPI、运行时 MCP/A2A 与 `contrib/ai`。
+- **宪法修订案 A-4（历史状态）**：重校五个预算模块非测试 Go 物理行上限为 `core: 3,800`、`kit: 4,500`、`analyzer: 1,950`、`cmd/ggo: 4,000`、`testkit: 1,150`（合计 `15,400`），保持 P1–P9、零第三方运行时依赖与零 `unsafe` 边界不变。
+- **静态分析与 CLI/MCP 升级**：`analyzer` 扩展至 `GGO001`–`GGO014`（覆盖跨传输鉴权、事务内出站调用、双写、协程逃逸与高基数指标），`cmd/ggo` 新增 `ggo dev`、`ggo add`、`ggo gen adapter`、`--workspace`、`--otel-weaver` / `--weaver-check` 与运行时诊断工具。
 - **安全与可靠性加固**：修复跨租户 Baggage 注入、多协议幂等元数据绕过、分析器规则漏检、供应链 `GOWORK=off` 独立模块扫描、核心生命周期/SSE/TLS/绑定安全、`testkit/spitest` 契约校验严格度、`evals/runner.py` 沙箱与中止保护，以及示例项目部门树查询、IPv6 解析、密钥 fail-closed 与健康门控。
-- **Eval v3 基准**：新增 `evals/tasks_v3.json`、Darwin `sandbox-exec` 隔离执行器（`evals/isolation.py`）、探针桥（`evals/probe.py`）与配对统计报告 [evals/baseline-v3.md](evals/baseline-v3.md)。
+- **Eval v3 基准**：新增 `evals/tasks_v3.json`、Darwin `sandbox-exec` 隔离执行器（`evals/isolation.py`）、探针桥（`evals/probe.py`）与配对统计报告 [evals/baseline-v3.md](evals/baseline-v3.md)（`pass_at_1` 饱和，`ROI: FAIL`，见上方披露）。
 
 ## v0.6.0-rc.2 (2026-12-27)
 
-预发布版本（保留远端 `v0.6.0-rc` 标签不动）。详见[架构审查与迁移说明](docs/architecture-review-v0.4.md)与 [v0.5 审查记录](docs/architecture-review-v0.5.md)。
+预发布版本（保留远端 `v0.6.0-rc` 标签不动）。详见[架构审查与迁移说明](docs/archive/architecture-review-v0.4.md)与 [v0.5 审查记录](docs/archive/architecture-review-v0.5.md)。
 
 - **破坏性架构重组（Multi-Module `go.work` & 微内核减重）**：工作区拆分为 19 个 Go 模块（根模块、`core/`、`kit/`、`testkit/`、`analyzer/`、`cmd/ggo/`、11 个 `contrib/*`、2 个 `examples/*`）。`core/` 拆分为 `spi`、`errors`、`httpx`、`host` 四层，保持零第三方运行时依赖与零 `unsafe`；5 个核心模块非测试代码收口至 `7,985 / 8,050` 行（`core=2,800`、`kit=2,298`、`analyzer=1,087`、`testkit=350`、`cmd/ggo=1,450`）。
 - **核心生命周期与运行时硬化**：

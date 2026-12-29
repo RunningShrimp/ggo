@@ -647,6 +647,10 @@ func (b *Broker) process(
 	return rewind, progressed, errors.Join(failures...)
 }
 
+func (b *Broker) isStopping(ctx context.Context) bool {
+	return ctx.Err() != nil || b.pulls.Err() != nil
+}
+
 func (b *Broker) handle(ctx context.Context, r *kgo.Record, fn func(context.Context, spi.Delivery) error) (advance, retryLater bool, err error) {
 	for attempt := 0; ; attempt++ {
 		d := &delivery{msg: decode(r)}
@@ -672,7 +676,7 @@ func (b *Broker) handle(ctx context.Context, r *kgo.Record, fn func(context.Cont
 			return true, false, nil
 		}
 		// Never dead-letter or commit offsets when shutting down or canceled.
-		if ctx.Err() != nil || b.pulls.Err() != nil {
+		if b.isStopping(ctx) {
 			return false, false, nil
 		}
 		if state == rejected {
@@ -691,7 +695,7 @@ func (b *Broker) handle(ctx context.Context, r *kgo.Record, fn func(context.Cont
 				continue
 			}
 		}
-		if ctx.Err() != nil || b.pulls.Err() != nil {
+		if b.isStopping(ctx) {
 			return false, false, nil
 		}
 		if b.cfg.dlq != "" && r.Topic != b.cfg.dlq {
@@ -704,7 +708,7 @@ func (b *Broker) handle(ctx context.Context, r *kgo.Record, fn func(context.Cont
 }
 
 func (b *Broker) deadLetterOrSkip(ctx context.Context, r *kgo.Record, cause error) (advance, retryLater bool, err error) {
-	if ctx.Err() != nil || b.pulls.Err() != nil {
+	if b.isStopping(ctx) {
 		return false, false, nil
 	}
 	if b.cfg.dlq == "" || r.Topic == b.cfg.dlq {
@@ -718,7 +722,7 @@ func (b *Broker) deadLetterOrSkip(ctx context.Context, r *kgo.Record, cause erro
 	dead.Topic = b.cfg.dlq
 	dead.Headers["x-original-topic"] = r.Topic
 	if sendErr := b.send(ctx, dead); sendErr != nil {
-		if ctx.Err() != nil || b.pulls.Err() != nil {
+		if b.isStopping(ctx) {
 			return false, false, nil
 		}
 		b.cfg.log.ErrorContext(ctx, "kafka: DLQ publish failed, rewinding partition",

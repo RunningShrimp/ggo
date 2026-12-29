@@ -1,6 +1,8 @@
 # 详细设计 03：Harness 工具链详细设计（`testkit`、`analyzer`、`cmd/ggo` 与 `mcp`）
 
-- 状态：Detailed Design v1.0
+> **历史文档说明**：本文档反映 pre-v0.5 时期的设计，当前 `testkit/spitest`、`GGO001`–`GGO014` 与 6 工具 MCP 规范请以 [docs/architecture.md](../architecture.md)、[docs/core-api-spec.md](../core-api-spec.md) 与 [docs/harness-and-boundaries.md](../harness-and-boundaries.md) 为准。
+
+- 状态：Detailed Design v1.0 (pre-v0.5 历史参考)
 - 所属层级：Layer 2（开发、测试、CI 与 AI Agent 协作底座，零生产运行时侵入）
 - 对应上游规范：`docs/harness-and-boundaries.md`、`AI友好型开发框架特征.md`
 

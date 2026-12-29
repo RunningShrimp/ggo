@@ -1,7 +1,7 @@
 # gGo 架构设计主文档
 
-- 本文记录设计目标。已交付能力、限制及验证范围见[工程审查](architecture-review-v0.4.md)。
-- Go 版本以 [go.mod](../go.mod) 为准。当前最低 1.26.0，推荐工具链 1.27.5。
+- 本文记录设计目标与当前 24 模块微内核架构（历史审查见 [archive/architecture-review-v0.4.md](archive/architecture-review-v0.4.md)、[archive/architecture-review-v0.5.md](archive/architecture-review-v0.5.md)，近期审查见 [architecture-review-v1.6.0.md](architecture-review-v1.6.0.md)）。
+- Go 版本以各模块 `go.mod` 与 [go.work](../go.work) 为准。当前最低 1.26.0，推荐工具链 1.27.5。
 - 适用范围：企业级 Web API、微服务、内部中台服务与 AI Agent 协同高频迭代工程
 
 ---
@@ -10,7 +10,7 @@
 
 ### 1.1 取舍
 
-gGo 以标准 HTTP 服务和类型化契约为中心。已有路由器的项目可以复用 `http.Handler`，需要服务发现或多协议传输时由应用装配成熟组件。选型时先检查团队真正要维护的依赖、生成物和故障恢复流程。对标框架与验证方法见[工程审查](architecture-review-v0.4.md)。
+gGo 以标准 HTTP 服务和类型化契约为中心。已有路由器的项目可以复用 `http.Handler`，需要服务发现或多协议传输时由应用按需引入独立 `contrib/*` 模块。选型时先检查团队真正要维护的依赖、生成物和故障恢复流程。对标框架与验证方法见[历史工程审查](archive/architecture-review-v0.4.md)。
 
 ### 1.2 AI 时代的新约束
 
@@ -30,7 +30,7 @@ gGo 以标准 HTTP 服务和类型化契约为中心。已有路由器的项目�
 
 ## 2. 顶层分层架构
 
-`gGo` 采用 **三层微内核架构（Microkernel + First-Party Kit + Native Harness）**，严格限定单向依赖关系：
+`gGo` 采用 **24 模块 `go.work` 单向隔离架构（`core` 微内核 + `kit` 标准件 + 15 个独立 `contrib/*` 适配器 + 旁路 Harness）**：
 
 ```text
 +-------------------------------------------------------------------------+
@@ -42,19 +42,21 @@ gGo 以标准 HTTP 服务和类型化契约为中心。已有路由器的项目�
           v                          v                          v
 +--------------------+    +--------------------+    +--------------------+
 |  Layer 2: harness  |    |   Layer 1: kit     |    |   Layer 0: core    |
-|  (开发/测试/Agent)  |    | (企业标准件按需插拔) |    | (极简微内核, 零外依) |
+|  (开发/测试/Agent)  |    | (8 个标准件按需用) |    | (4 子包, 零外依)   |
 +--------------------+    +--------------------+    +--------------------+
-| - testkit (内存E2E) |    | - kit/config       |    | - App & Module     |
-| - analyzer (AST门禁)|    | - kit/obs (slog/OT)|    | - 泛型契约 Router   |
-| - cmd/ggo (CLI/MCP)|    | - kit/resilience   |    | - Startup Plan 编译 |
-| - docsgen (llms.txt)|   | - kit/auth (Policy)|    | - ggo.Error 体系    |
-|                    |    | - kit/data (TxMgr) |    | - 标准 Middleware   |
-|                    |    | - kit/jobs         |    | - Context 封装      |
+| - testkit/spitest  |    | - kit/config       |    | - core/contract    |
+| - analyzer (001-14)|    | - kit/obs          |    | - core/spi         |
+| - cmd/ggo (CLI/MCP)|    | - kit/resilience   |    | - core/host        |
+| - docs (OpenAPI/   |    | - kit/auth         |    | - core/httpx       |
+|   llms.txt)        |    | - kit/data, outbox |    |   (零 unsafe/外依) |
+|                    |    | - kit/client, jobs |    |                    |
 +---------+----------+    +---------+----------+    +---------+----------+
           |                         |                         |
           +------------+------------+                         |
                        v                                      v
             [仅依赖 core + stdlib]                  [100% Go 标准库]
+
+        可选第三方适配器：contrib/*（15 个独立 go.mod，见 contrib/CATALOG.md）
 ```
 
 ### 分层依赖铁律
@@ -131,21 +133,25 @@ gGo 以标准 HTTP 服务和类型化契约为中心。已有路由器的项目�
 
 ```text
 gGo-framework/
-├── AGENTS.md                        # AI 仓库入口导航（严控 <3000 字符）
+├── AGENTS.md                        # AI 仓库入口导航
+├── go.work                          # 24 模块工作区声明
 ├── docs/
 │   ├── architecture.md              # 本文档：顶层架构与 ADR
-│   ├── core-api-spec.md             # core / kit API 规范与项目模板
+│   ├── core-api-spec.md             # core / kit API 规范速查
 │   ├── harness-and-boundaries.md    # testkit / analyzer / CLI / MCP 门禁设计
-│   ├── design/                      # 各子系统内部详细设计规范（01–04）
+│   ├── sdd/                         # 架构宪法（A-5 SLOC）与 SDD 规格
+│   ├── design/                      # 历史 pre-v0.5 内部设计归档（01–04）
+│   ├── archive/                     # 历史审查报告（v0.4/v0.5）与验收记录
 │   └── roadmap.md                   # 分阶段实施计划与验收标准
-├── core/                            # Layer 0：微内核（零第三方依赖）
-├── kit/                             # Layer 1：企业级标准件（config/obs/resilience/auth/data/jobs）
-├── testkit/                         # Layer 2：内存级零端口端到端测试底座
-├── analyzer/                        # Layer 2：go/analysis 架构边界与安全门禁
-├── cmd/ggo/                         # Layer 2：Headless CLI、代码生成、文档导出与 MCP Server
-├── examples/                        # 参考企业级垂直切片示例（含完整行为测试与基准测试）
-├── .golangci.yml                    # 统一静态检查规则
-└── Makefile                         # 一键 verify / test-race / bench / lint 入口
+├── core/                            # Layer 0：contract / spi / host / httpx（零第三方依赖、零 unsafe）
+├── kit/                             # Layer 1：config/obs/resilience/auth/data/outbox/client/jobs
+├── contrib/                         # 15 个独立适配器模块（目录矩阵见 contrib/CATALOG.md）
+├── testkit/                         # Layer 2：内存级测试底座与 spitest 契约 TCK
+├── analyzer/                        # Layer 2：go/analysis 静态门禁（GGO001–GGO014）
+├── cmd/ggo/                         # Layer 2：Headless CLI、脚手架、文档导出与 6 工具 MCP Server
+├── examples/                        # 参考垂直切片、双装配示例与互操作演练（3 模块）
+├── .golangci.yml                    # 统一静态检查规则（v2）
+└── Makefile                         # 构建 / vet / lint / test-race / audit 入口
 ```
 
 ---

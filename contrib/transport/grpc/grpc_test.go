@@ -554,7 +554,7 @@ func TestGRPCStreamInvokerMiddlewareAndSensitiveHeaders(t *testing.T) {
 	go func() { done <- tr.Serve(t.Context()) }()
 	defer func() {
 		_ = tr.Drain(t.Context())
-		_ = <-done
+		<-done
 	}()
 	conn, err := grpc.NewClient("passthrough:///bufnet",
 		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),

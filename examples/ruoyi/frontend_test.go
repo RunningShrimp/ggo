@@ -64,6 +64,9 @@ func TestUserBlankGet(t *testing.T) {
 	if resp.Code != 200 || resp.Data == nil {
 		t.Fatalf("user blank get: %+v", resp)
 	}
+	if len(resp.Posts) == 0 || len(resp.Roles) == 0 {
+		t.Fatalf("user blank should populate posts and roles: %+v", resp)
+	}
 }
 
 // TestUserStatusAndResetPwd 状态停用挡登录；重置密码后新密码可登录。

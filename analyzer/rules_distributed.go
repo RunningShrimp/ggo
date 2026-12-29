@@ -3,6 +3,7 @@ package analyzer
 import (
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 	"iter"
 	"regexp"
@@ -139,6 +140,158 @@ func isExemptGRPCReg(f *types.Func) bool {
 		isPkg(f, "google.golang.org/grpc/reflection", true)
 }
 
+func descEntryNames(p *analysis.Pass, listExpr ast.Expr, field string) ([]string, bool) {
+	listExpr = ast.Unparen(listExpr)
+	if id, ok := listExpr.(*ast.Ident); ok && id.Name == "nil" {
+		return nil, true
+	}
+	cl, ok := listExpr.(*ast.CompositeLit)
+	if !ok {
+		return nil, false
+	}
+	var names []string
+	for _, el := range cl.Elts {
+		ec, ok := ast.Unparen(el).(*ast.CompositeLit)
+		if !ok {
+			return nil, false
+		}
+		name := ""
+		for _, fieldEl := range ec.Elts {
+			kv, ok := fieldEl.(*ast.KeyValueExpr)
+			if !ok {
+				return nil, false
+			}
+			if exprText(kv.Key) == field {
+				name = strings.TrimSpace(textConst(p, kv.Value))
+			}
+		}
+		if name == "" {
+			return nil, false
+		}
+		names = append(names, name)
+	}
+	return names, true
+}
+
+func isVarFieldMutated(p *analysis.Pass, vr *types.Var) bool {
+	mutated := false
+	scan := func(root ast.Node) {
+		ast.Inspect(root, func(n ast.Node) bool {
+			if as, ok := n.(*ast.AssignStmt); ok {
+				for _, lhs := range as.Lhs {
+					if sel, ok := ast.Unparen(lhs).(*ast.SelectorExpr); ok {
+						if id, ok := ast.Unparen(sel.X).(*ast.Ident); ok && p.TypesInfo.ObjectOf(id) == vr {
+							mutated = true
+						}
+					}
+				}
+			}
+			return !mutated
+		})
+	}
+	if fd := enclosingFuncDecl(p, vr.Pos()); fd != nil && fd.Body != nil {
+		scan(fd.Body)
+	}
+	return mutated
+}
+
+func resolveServiceDescMethods(
+	p *analysis.Pass,
+	e ast.Expr,
+	seenVar map[*types.Var]bool,
+	seenFn map[*types.Func]bool,
+) ([]string, bool) {
+	e = ast.Unparen(e)
+	if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.AND {
+		e = ast.Unparen(u.X)
+	}
+	switch v := e.(type) {
+	case *ast.CompositeLit:
+		if !isExactNamed(p.TypesInfo.TypeOf(v), "google.golang.org/grpc", "ServiceDesc") {
+			return nil, false
+		}
+		svc := ""
+		var methodNames, streamNames []string
+		for _, el := range v.Elts {
+			kv, ok := el.(*ast.KeyValueExpr)
+			if !ok {
+				return nil, false
+			}
+			switch exprText(kv.Key) {
+			case "ServiceName":
+				svc = strings.TrimSpace(textConst(p, kv.Value))
+				if svc == "" {
+					return nil, false
+				}
+			case "Methods":
+				ns, ok := descEntryNames(p, kv.Value, "MethodName")
+				if !ok {
+					return nil, false
+				}
+				methodNames = ns
+			case "Streams":
+				ns, ok := descEntryNames(p, kv.Value, "StreamName")
+				if !ok {
+					return nil, false
+				}
+				streamNames = ns
+			}
+		}
+		if svc == "" {
+			return nil, false
+		}
+		paths := make([]string, 0, len(methodNames)+len(streamNames))
+		for _, m := range append(methodNames, streamNames...) {
+			paths = append(paths, "/"+svc+"/"+m)
+		}
+		return paths, true
+	case *ast.Ident:
+		vr, ok := p.TypesInfo.ObjectOf(v).(*types.Var)
+		if !ok || seenVar[vr] || isVarFieldMutated(p, vr) {
+			return nil, false
+		}
+		seenVar[vr] = true
+		rhs, overwrites := resolveVarExprs(p, vr)
+		if len(rhs) != 1 || overwrites != 1 {
+			return nil, false
+		}
+		return resolveServiceDescMethods(p, rhs[0], seenVar, seenFn)
+	case *ast.CallExpr:
+		fn, _ := funcObj(p, v)
+		body := localBody(p, fn)
+		if body == nil || seenFn[fn] {
+			return nil, false
+		}
+		seenFn[fn] = true
+		var paths []string
+		returns := 0
+		ok := true
+		ast.Inspect(body, func(n ast.Node) bool {
+			if _, isLit := n.(*ast.FuncLit); isLit {
+				return false
+			}
+			ret, isRet := n.(*ast.ReturnStmt)
+			if !isRet {
+				return true
+			}
+			returns++
+			if len(ret.Results) != 1 {
+				ok = false
+				return false
+			}
+			ps, resOK := resolveServiceDescMethods(p, ret.Results[0], seenVar, seenFn)
+			if !resOK {
+				ok = false
+				return false
+			}
+			paths = append(paths, ps...)
+			return true
+		})
+		return paths, ok && returns > 0
+	}
+	return nil, false
+}
+
 func grpcPolicies(p *analysis.Pass, c *ast.CallExpr, covered map[*ast.CallExpr]bool) {
 	allowed := map[string]bool{}
 	var regs []*ast.BlockStmt
@@ -173,6 +326,17 @@ func grpcPolicies(p *analysis.Pass, c *ast.CallExpr, covered map[*ast.CallExpr]b
 	checkReg := func(call *ast.CallExpr, f *types.Func) bool {
 		if isRegisterServiceCall(f) {
 			covered[call] = true
+			if len(call.Args) >= 1 {
+				seenVar, seenFn := map[*types.Var]bool{}, map[*types.Func]bool{}
+				if paths, ok := resolveServiceDescMethods(p, call.Args[0], seenVar, seenFn); ok {
+					for _, path := range paths {
+						if !allowed[path] {
+							p.Reportf(c.Pos(), "missing gRPC auth policy for %s", path)
+						}
+					}
+					return true
+				}
+			}
 			p.Reportf(c.Pos(), "cannot verify gRPC auth policy for RegisterService")
 			return true
 		}

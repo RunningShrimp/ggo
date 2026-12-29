@@ -58,10 +58,14 @@ while IFS= read -r dir; do
   (cd "$dir" && GOWORK=off govulncheck ./...)
 done < "$MODLIST"
 
-for modpkg in ./cmd/ggo:. ./examples/ruoyi:.; do
-  dir="$STAGE/${modpkg%%:*}"
-  sub="${modpkg##*:}"
-  bin="$tmpdir/$(basename "$dir")"
+for spec in \
+  ./cmd/ggo:.:ggo \
+  ./examples:./ruoyi:ruoyi \
+  ./examples:./cmd/monolith:monolith \
+  ./examples:./cmd/order-svc:order-svc; do
+  IFS=: read -r mod sub name <<< "$spec"
+  dir="$STAGE/$mod"
+  bin="$tmpdir/$name"
   (cd "$dir" && GOWORK=off go build -trimpath -o "$bin" "$sub")
   go version -m "$bin" | awk 'NR<=2'
   GOWORK=off govulncheck -mode=binary "$bin"

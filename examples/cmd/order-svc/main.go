@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nacos-group/nacos-sdk-go/v2/common/constant"
+	"go.opentelemetry.io/otel/propagation"
 	_ "modernc.org/sqlite"
 
 	natsbroker "github.com/RunningShrimp/ggo/contrib/broker/nats"
@@ -30,6 +31,7 @@ import (
 	"github.com/RunningShrimp/ggo/core/httpx"
 	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/RunningShrimp/ggo/examples/internal/modules/order"
+	"github.com/RunningShrimp/ggo/examples/internal/modules/order/adapter/grpcx"
 	"github.com/RunningShrimp/ggo/examples/internal/modules/order/adapter/pricing"
 	"github.com/RunningShrimp/ggo/kit/auth"
 	"github.com/RunningShrimp/ggo/kit/data"
@@ -60,6 +62,16 @@ func resolveAPIKey(provided string, demo bool) (string, error) {
 	return "", errors.New("order-svc: ORDER_SVC_API_KEY is required (or pass --demo for local demo key)")
 }
 
+func resolveNATSURL(provided string, demo bool) (string, error) {
+	if provided = strings.TrimSpace(provided); provided != "" {
+		return provided, nil
+	}
+	if demo {
+		return "", nil
+	}
+	return "", errors.New("order-svc: NATS_URL is required (or pass --demo for noop log publisher)")
+}
+
 func main() {
 	demo := flag.Bool("demo", false, "allow built-in demo API key when ORDER_SVC_API_KEY is unset (local demo only)")
 	flag.Parse()
@@ -80,6 +92,10 @@ func run(ctx context.Context, logger *slog.Logger, demo bool) error {
 	if demo && strings.TrimSpace(os.Getenv("ORDER_SVC_API_KEY")) == "" {
 		logger.Warn("using built-in demo API key; do not use --demo in production")
 	}
+	natsURL, err := resolveNATSURL(os.Getenv("NATS_URL"), demo)
+	if err != nil {
+		return err
+	}
 	pricingURL := os.Getenv("PRICING_SERVICE_URL")
 	if pricingURL == "" {
 		pricingURL = "http://127.0.0.1:8081"
@@ -88,6 +104,12 @@ func run(ctx context.Context, logger *slog.Logger, demo bool) error {
 	if err != nil {
 		return err
 	}
+	ownedByHost := false
+	defer func() {
+		if !ownedByHost {
+			_ = otelProvider.OnStop(context.WithoutCancel(ctx))
+		}
+	}()
 	db, err := data.NewDB(ctx,
 		data.WithDriver("sqlite"),
 		data.WithDSN("file:order-svc.db?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)"),
@@ -99,6 +121,11 @@ func run(ctx context.Context, logger *slog.Logger, demo bool) error {
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if !ownedByHost {
+			_ = db.OnStop(context.WithoutCancel(ctx))
+		}
+	}()
 	breaker, err := resilience.NewCircuitBreaker(
 		resilience.WithBreakerName("pricing-remote"),
 		resilience.WithFailureThreshold(5),
@@ -115,7 +142,13 @@ func run(ctx context.Context, logger *slog.Logger, demo bool) error {
 	if err != nil {
 		return err
 	}
-	mod, err := order.NewModule(ctx, order.WithDB(db.SQL()), order.WithPricing(remotePricing))
+	mod, err := order.NewModule(ctx,
+		order.WithDB(db.SQL()),
+		order.WithPricing(remotePricing),
+		order.WithTraceInjector(func(ctx context.Context, headers map[string]string) {
+			otelProvider.Propagator().Inject(ctx, propagation.MapCarrier(headers))
+		}),
+	)
 	if err != nil {
 		return err
 	}
@@ -139,8 +172,7 @@ func run(ctx context.Context, logger *slog.Logger, demo bool) error {
 		httpx.WithAuthVerifier(verifier),
 		httpx.WithErrorMapper(order.ErrorMapper),
 		httpx.WithTraceExtractor(otelProvider.TraceExtractor()),
-		httpx.WithMiddleware(otelProvider.Middleware()),
-		httpx.WithPostAuthMiddleware(pm.Middleware()),
+		httpx.WithMiddleware(otelProvider.Middleware(), pm.Middleware()),
 	)
 	if err != nil {
 		return err
@@ -163,20 +195,27 @@ func run(ctx context.Context, logger *slog.Logger, demo bool) error {
 	if err := httpSrv.Build(); err != nil {
 		return err
 	}
-	grpcSrv, err := mod.NewGRPCTransport("127.0.0.1:9090", verifier)
+	grpcSrv, err := grpcx.NewTransport(
+		grpcx.WithService(mod.Service),
+		grpcx.WithAddr("127.0.0.1:9090"),
+		grpcx.WithAuthVerifier(verifier),
+	)
 	if err != nil {
 		return err
 	}
 
 	transports := []host.Transport{httpSrv, grpcSrv}
-	var pub spi.Publisher = logPublisher{logger: logger}
-	if natsURL := os.Getenv("NATS_URL"); natsURL != "" {
+	var pub spi.Publisher
+	if natsURL != "" {
 		broker, err := natsbroker.New(natsbroker.WithURL(natsURL), natsbroker.WithLogger(logger))
 		if err != nil {
 			return err
 		}
 		pub = broker
 		transports = append(transports, broker)
+	} else {
+		logger.Warn("using noop log outbox publisher; do not use --demo in production")
+		pub = logPublisher{logger: logger}
 	}
 	worker, err := outbox.NewRelay(outbox.WithStore(mod.Repo.Outbox), outbox.WithPublisher(pub), outbox.WithLogger(logger))
 	if err != nil {
@@ -240,6 +279,7 @@ func run(ctx context.Context, logger *slog.Logger, demo bool) error {
 	if err != nil {
 		return err
 	}
+	ownedByHost = true
 	hostRef.Store(h)
 	return h.Run(ctx)
 }

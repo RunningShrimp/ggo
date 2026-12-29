@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	otelobs "github.com/RunningShrimp/ggo/contrib/obs/otel"
@@ -80,14 +81,6 @@ func run(ctx context.Context) (runErr error) {
 	if os.Getenv("GGO_DEV_TRACE_INSPECT") != "1" || !strings.HasPrefix(addr, "127.0.0.1:") {
 		return errors.New("use ggo dev on loopback")
 	}
-	b, err := obs.NewTraceBuffer()
-	if err != nil {
-		return err
-	}
-	admin, err := obs.NewAdminServer(obs.WithAdminAddr(os.Getenv("GGO_DEV_ADMIN_ADDR")), obs.WithTraceBuffer(b))
-	if err != nil {
-		return err
-	}
 	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return err
@@ -103,11 +96,27 @@ func run(ctx context.Context) (runErr error) {
 	if err != nil {
 		return err
 	}
-	p, err := otelobs.NewProvider(ctx, otelobs.WithServiceName(name), otelobs.WithSpanProcessor(otelobs.NewTraceBufferProcessor(b)), otelobs.WithExporter(exp))
+	p, err := otelobs.NewProvider(ctx, otelobs.WithServiceName(name), otelobs.WithExporter(exp))
 	if err != nil {
 		return err
 	}
 	defer func() { runErr = errors.Join(runErr, p.OnStop(context.WithoutCancel(ctx))) }()
+	hr, err := host.NewHealthRunner(host.WithHealthComponents(p))
+	if err != nil {
+		return err
+	}
+	var hostRef atomic.Pointer[host.Host]
+	admin, err := obs.NewAdminServer(
+		obs.WithAdminAddr(os.Getenv("GGO_DEV_ADMIN_ADDR")),
+		obs.WithHealthRunner(hr),
+		obs.WithReadinessGate(func() bool {
+			h := hostRef.Load()
+			return h != nil && h.Ready()
+		}),
+	)
+	if err != nil {
+		return err
+	}
 	s, err := service(name, addr, "http://127.0.0.1:28081", p, func(ctx context.Context, sku string) (int, error) {
 		var n int
 		err := pool.QueryRow(ctx, "SELECT CASE WHEN $1::text = 'shrimp' THEN 12 ELSE 0 END", sku).Scan(&n)
@@ -116,10 +125,11 @@ func run(ctx context.Context) (runErr error) {
 	if err != nil {
 		return err
 	}
-	h, err := host.New(host.WithComponents(p), host.WithTransports(s, admin), host.WithShutdownTimeout(6*time.Second))
+	h, err := host.New(host.WithHealthRunner(hr), host.WithComponents(p), host.WithTransports(s, admin), host.WithShutdownTimeout(6*time.Second))
 	if err != nil {
 		return err
 	}
+	hostRef.Store(h)
 	return h.Run(ctx)
 }
 

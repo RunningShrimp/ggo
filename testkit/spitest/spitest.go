@@ -648,7 +648,8 @@ func TestTxManager(t *testing.T, factory func(t *testing.T) (spi.TxManager, TxPr
 
 	func() {
 		defer func() {
-			if got := recover(); got != abort {
+			got := recover()
+			if e, ok := got.(error); !ok || !errors.Is(e, abort) {
 				t.Fatalf("lost callback panic: %v", got)
 			}
 		}()
@@ -669,7 +670,7 @@ func TestTxManager(t *testing.T, factory func(t *testing.T) (spi.TxManager, TxPr
 			return cmp.Or(probe.Insert(sc, "nested"), abort)
 		}, spi.WithSavepoint(true))
 		if !errors.Is(err, abort) {
-			return fmt.Errorf("savepoint lost callback error: %v", err)
+			return fmt.Errorf("savepoint lost callback error: %w", err)
 		}
 		return probe.Insert(tc, "after")
 	}))
@@ -683,7 +684,8 @@ func TestTxManager(t *testing.T, factory func(t *testing.T) (spi.TxManager, TxPr
 		}
 		func() {
 			defer func() {
-				if got := recover(); got != abort {
+				got := recover()
+				if e, ok := got.(error); !ok || !errors.Is(e, abort) {
 					t.Fatalf("lost savepoint panic: %v", got)
 				}
 			}()

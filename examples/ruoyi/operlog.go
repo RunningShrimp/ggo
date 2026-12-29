@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -84,11 +85,11 @@ func (q *operLogQueue) EnqueueOperLog(ctx context.Context, e OperLogR) {
 	_ = q.pool.Enqueue(ctx, jobs.Job{Type: "operlog", Payload: raw})
 }
 
-// writeOne 单条落库（参数化写入；失败仅记队列错误）。
+// writeOne 单条落库（参数化写入；失败返回给队列记录/处理）。
 func (q *operLogQueue) writeOne(ctx context.Context, job jobs.Job) error {
 	var e OperLogR
 	if err := json.Unmarshal(job.Payload, &e); err != nil {
-		return nil
+		return fmt.Errorf("ruoyi: decode operlog job: %w", err)
 	}
 	_, err := q.db.ExecContext(ctx,
 		`INSERT INTO sys_oper_log (title, business_type, request_method, oper_name, oper_url, oper_ip, status, oper_time)

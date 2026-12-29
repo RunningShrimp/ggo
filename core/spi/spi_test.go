@@ -2,6 +2,7 @@ package spi_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -69,7 +70,8 @@ func TestIdempotencyAndFlagPorts(t *testing.T) {
 	var _ func(spi.FlagEvaluator, context.Context, string, bool, spi.EvalContext) bool = spi.FlagEvaluator.BoolValue
 	var _ func(spi.FlagEvaluator, context.Context, string, string, spi.EvalContext) string = spi.FlagEvaluator.StringValue
 	var _ func(spi.FlagEvaluator, context.Context, string, int64, spi.EvalContext) int64 = spi.FlagEvaluator.IntValue
-	if spi.ErrIdempotencyInFlight == nil || spi.ErrIdempotencyConflict == nil || spi.ErrIdempotencyInFlight == spi.ErrIdempotencyConflict {
+	if spi.ErrIdempotencyInFlight == nil || spi.ErrIdempotencyConflict == nil ||
+		errors.Is(spi.ErrIdempotencyInFlight, spi.ErrIdempotencyConflict) {
 		t.Fatal("callers must be able to distinguish a replay conflict from a pending lease")
 	}
 }

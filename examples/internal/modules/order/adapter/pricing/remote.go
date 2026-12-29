@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -14,6 +15,8 @@ import (
 	"github.com/RunningShrimp/ggo/examples/internal/modules/order/domain"
 	"github.com/RunningShrimp/ggo/kit/resilience"
 )
+
+const maxQuoteBodyBytes = 64 << 10
 
 type quoteResp struct {
 	SKU       string `json:"sku"`
@@ -136,7 +139,10 @@ func (r *Remote) Quote(ctx context.Context, tenant, sku string, qty int) (domain
 	if err != nil {
 		return domain.Quote{}, fmt.Errorf("order/pricing: remote quote: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxQuoteBodyBytes))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode == http.StatusNotFound {
 		return domain.Quote{}, domain.ErrUnknownSKU
 	}
@@ -144,7 +150,7 @@ func (r *Remote) Quote(ctx context.Context, tenant, sku string, qty int) (domain
 		return domain.Quote{}, fmt.Errorf("order/pricing: remote status %d", resp.StatusCode)
 	}
 	var out quoteResp
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxQuoteBodyBytes)).Decode(&out); err != nil {
 		return domain.Quote{}, fmt.Errorf("order/pricing: decode quote: %w", err)
 	}
 	return domain.Quote{SKU: out.SKU, UnitCents: out.UnitCents, Stock: out.Stock}, nil

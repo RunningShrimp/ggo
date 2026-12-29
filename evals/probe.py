@@ -24,10 +24,10 @@ TOOLS = [
 
 
 @contextmanager
-def process(work, cmd, **kwargs):
+def process(work, cmd, stderr=subprocess.STDOUT, **kwargs):
     import isolation
     with isolation.popen(work, cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, text=True, loopback=True, **kwargs) as p:
+                         stderr=stderr, text=True, loopback=True, **kwargs) as p:
         try:
             yield p
         finally:
@@ -91,7 +91,7 @@ class Session:
             if args.get("body"):
                 args["headers"] = {"Content-Type": "application/json"}
             with process(self.work, [str(bindir / "ggo"), "mcp", "--root", "."],
-                         env={"GGO_DEV_TRACE_PEERS": peer}) as cli:
+                         stderr=subprocess.PIPE, env={"GGO_DEV_TRACE_PEERS": peer}) as cli:
                 rpc = connect(cli)
                 smoke = rpc("tools/call", dict(name=name, arguments=args), 3)["structuredContent"]
                 trace_id = smoke["trace_id"]

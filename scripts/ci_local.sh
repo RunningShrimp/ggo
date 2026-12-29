@@ -50,7 +50,10 @@ main() {
 
   echo; echo "=== gofmt ==="
   unformatted=$(find . \( -path './.git' -o -path './.gomodcache' -o -path './.gocache' -o -name 'testdata' \) -prune -o -name '*.go' -exec gofmt -l {} +)
-  test -z "$unformatted"
+  if [ -n "$unformatted" ]; then
+    printf '%s\n' "$unformatted"
+    return 1
+  fi
 
   echo; echo "=== build ==="
   mkdir -p "$TMPDIR_CI/build"
@@ -124,10 +127,10 @@ main() {
   test -z "$(go list -deps "${ROOT_MODULE}/core/..." | grep -E "^${ROOT_MODULE}/(testkit|analyzer|cmd)(/|$)")"
 
   echo; echo "=== dep: core zero unsafe ==="
-  go list -f '{{range .Imports}}{{println .}}{{end}}' ./core/... > "$TMPDIR_CI/imports"
+  go list -f '{{range .Imports}}{{println .}}{{end}}{{range .TestImports}}{{println .}}{{end}}{{range .XTestImports}}{{println .}}{{end}}' ./core/... > "$TMPDIR_CI/imports"
   if grep -x unsafe "$TMPDIR_CI/imports"; then return 1; fi
 
-  echo; echo "=== LOC: amendment A-4 ==="
+  echo; echo "=== LOC: amendment A-5 ==="
   python3 scripts/check_loc.py
   echo; echo "=== dep: GOWORK=off per-module ==="
   python3 scripts/check_modules.py --standalone

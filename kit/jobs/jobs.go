@@ -237,11 +237,13 @@ func (p *Pool) Serve(ctx context.Context) error {
 		p.mu.Unlock()
 		return ErrQueueClosed
 	}
-	if ctx.Err() != nil {
+	select {
+	case <-ctx.Done():
 		p.mu.Unlock()
 		p.closeQueue()
 		p.drainCancel()
 		return nil
+	default:
 	}
 	if p.active == 0 {
 		p.canceled = ctx.Done()

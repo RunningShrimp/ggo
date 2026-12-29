@@ -182,7 +182,7 @@ func Load(opts ...Option) (*Runner, error) {
 	r.cfg.Dashboard = DashboardSpec{true, "mcr.microsoft.com/dotnet/aspire-dashboard:9.5", "127.0.0.1", 18888, 4317, 4318}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
-	if dec.Decode(&r.cfg) != nil || dec.Decode(new(any)) != io.EOF || r.cfg.Version != 1 {
+	if dec.Decode(&r.cfg) != nil || !errors.Is(dec.Decode(new(any)), io.EOF) || r.cfg.Version != 1 {
 		return nil, errors.New("invalid ggo.dev.yaml v1")
 	}
 	dotRaw, err := readLocal(root, ".env")

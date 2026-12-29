@@ -139,8 +139,16 @@ func TestAuthRoleRequiresPermissionAndProtectsAdmin(t *testing.T) {
 		"userId": 2, "nickName": "ry", "roleIds": []int64{1}, "status": "0",
 	}).Do().AssertStatus(403)
 
-	// 普通管理员可正常给普通用户授予非超管角色。
+	// 普通管理员不可授予包含自身未持有菜单的角色（如 role 2 含 101/1101 等）。
 	ta.Put("/system/user/authRole?userId=2&roleIds=2").
+		Header("Authorization", "Bearer "+subAdminToken).Do().AssertStatus(403)
+
+	// 创建菜单子集角色（role 5，仅含 {100, 1001}），普通管理员可正常授予。
+	ta.Post("/system/role").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"roleName": "用户只读", "roleKey": "userviewer", "roleSort": 11, "status": "0",
+		"menuIds": []int64{100, 1001},
+	}).Do().AssertStatus(200)
+	ta.Put("/system/user/authRole?userId=2&roleIds=5").
 		Header("Authorization", "Bearer "+subAdminToken).Do().AssertStatus(200)
 
 	// 即使超管本人也不能通过 authRole 篡改 user_id=1。
@@ -400,4 +408,82 @@ func containsString(ss []string, target string) bool {
 		}
 	}
 	return false
+}
+
+// TestRoleAndMenuPrivilegeEscalationBlocked verifies non-superadmins cannot escalate via
+// user/role assignment (non-id-1 admin roleKey or unheld menus) or menu perms creation/edit.
+func TestRoleAndMenuPrivilegeEscalationBlocked(t *testing.T) {
+	ta, db, _ := newRuoYiAppWithOperLog(t)
+	adminToken := login(t, ta, "admin", "admin123")
+
+	// Create a sub-admin role (role 3) with user, role, and menu edit permissions only.
+	ta.Post("/system/role").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"roleName": "委派管理员", "roleKey": "delegated", "roleSort": 5, "status": "0",
+		"menuIds": []int64{100, 1001, 1002, 1003, 101, 1101, 1102, 1103, 102, 1111, 1112, 1113},
+	}).Do().AssertStatus(200)
+	ta.Post("/system/user").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"userName": "delegated", "nickName": "委派管理员", "password": "Test@123456",
+		"deptId": 100, "roleIds": []int64{3}, "status": "0",
+	}).Do().AssertStatus(200)
+	subToken := login(t, ta, "delegated", "Test@123456")
+
+	// Create a role (role 4) granting unheld menu 1004 (system:user:remove).
+	ta.Post("/system/role").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"roleName": "高权角色", "roleKey": "highpriv", "roleSort": 6, "status": "0",
+		"menuIds": []int64{1004},
+	}).Do().AssertStatus(200)
+
+	// All four assignment endpoints must reject unheld-menu role 4 for sub-admin.
+	ta.Post("/system/user").Header("Authorization", "Bearer "+subToken).JSON(map[string]any{
+		"userName": "esc1", "nickName": "esc1", "password": "Test@123456",
+		"deptId": 100, "roleIds": []int64{4}, "status": "0",
+	}).Do().AssertStatus(403)
+	ta.Put("/system/user").Header("Authorization", "Bearer "+subToken).JSON(map[string]any{
+		"userId": 2, "nickName": "ry", "roleIds": []int64{4}, "status": "0",
+	}).Do().AssertStatus(403)
+	ta.Put("/system/user/authRole?userId=2&roleIds=4").
+		Header("Authorization", "Bearer "+subToken).Do().AssertStatus(403)
+	ta.Put("/system/role/authUser/selectAll?roleId=4&userIds=2").
+		Header("Authorization", "Bearer "+subToken).Do().AssertStatus(403)
+
+	// Verify addUser/editUser/insertUserAuthRole/selectAllAuthUser reject a non-id-1 role with role_key='admin'.
+	if _, err := db.Exec(`UPDATE sys_role SET role_key = 'admin-temp' WHERE role_id = 1`); err != nil {
+		t.Fatalf("temp rename role 1: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO sys_role (role_id, role_name, role_key, role_sort, data_scope, status, del_flag)
+		VALUES (9, '影子超管', 'admin', 9, '1', '0', '0')`); err != nil {
+		t.Fatalf("insert shadow admin role: %v", err)
+	}
+	ta.Post("/system/user").Header("Authorization", "Bearer "+subToken).JSON(map[string]any{
+		"userName": "esc2", "nickName": "esc2", "password": "Test@123456",
+		"deptId": 100, "roleIds": []int64{9}, "status": "0",
+	}).Do().AssertStatus(403)
+	ta.Put("/system/user").Header("Authorization", "Bearer "+subToken).JSON(map[string]any{
+		"userId": 2, "nickName": "ry", "roleIds": []int64{9}, "status": "0",
+	}).Do().AssertStatus(403)
+	ta.Put("/system/user/authRole?userId=2&roleIds=9").
+		Header("Authorization", "Bearer "+subToken).Do().AssertStatus(403)
+	ta.Put("/system/role/authUser/selectAll?roleId=9&userIds=2").
+		Header("Authorization", "Bearer "+subToken).Do().AssertStatus(403)
+	if _, err := db.Exec(`DELETE FROM sys_role WHERE role_id = 9`); err != nil {
+		t.Fatalf("delete shadow role: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE sys_role SET role_key = 'admin' WHERE role_id = 1`); err != nil {
+		t.Fatalf("restore role 1: %v", err)
+	}
+
+	// Verify addMenu/editMenu reject unheld perms (system:user:remove) for non-superadmin,
+	// while permitting a perm the caller already holds (system:user:list).
+	ta.Post("/system/menu").Header("Authorization", "Bearer "+subToken).JSON(map[string]any{
+		"menuName": "提权按钮", "parentId": 100, "orderNum": 9, "menuType": "F",
+		"perms": "system:user:remove", "status": "0",
+	}).Do().AssertStatus(403)
+	ta.Put("/system/menu").Header("Authorization", "Bearer "+subToken).JSON(map[string]any{
+		"menuId": 1001, "menuName": "用户查询", "parentId": 100, "orderNum": 1, "menuType": "F",
+		"perms": "system:user:remove", "status": "0",
+	}).Do().AssertStatus(403)
+	ta.Post("/system/menu").Header("Authorization", "Bearer "+subToken).JSON(map[string]any{
+		"menuName": "合规按钮", "parentId": 100, "orderNum": 10, "menuType": "F",
+		"perms": "system:user:list", "status": "0",
+	}).Do().AssertStatus(200)
 }

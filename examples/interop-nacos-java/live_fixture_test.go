@@ -90,7 +90,8 @@ type liveRelay struct {
 
 func (got liveRelay) check(trace, endpoint string, port, maxItems int) error {
 	want := liveRelay{JavaTrace: trace, GoTrace: trace, Endpoint: endpoint, GrpcPort: port, MaxItems: maxItems}
-	want.JavaBaggage, want.GoLane, want.GoTenant = liveBaggage, liveLane, liveTenant
+	// Untrusted inbound Baggage (ggo.tenant) must never populate contract.TenantFromContext.
+	want.JavaBaggage, want.GoLane, want.GoTenant = liveBaggage, liveLane, ""
 	if got != want {
 		return fmt.Errorf("Java relay got %+v want %+v", got, want)
 	}

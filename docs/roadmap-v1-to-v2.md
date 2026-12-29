@@ -113,20 +113,20 @@
 
 ---
 
-## 5. 宪法修订案 LOC 天花板（已批准，修订案 A-4 现行口径）
+## 5. 宪法修订案 SLOC 天花板（已批准，修订案 A-5 现行口径）
 
 **保持不变**：[constitution.md](sdd/constitution.md) 的 9 条工程铁律 `P1`–`P9` 全部保留，尤其是 **`core/` 零第三方依赖**、**`kit/*` 零跨 `kit` 依赖**、**禁 `init()` 与全局可变状态**、**显式鉴权 Fail-Closed** 与 **删除优先**。
 
-**现行 LOC 天花板（修订案 A-4，2026-12-28 批准，详见 [constitution.md](sdd/constitution.md) 与 [architecture-review-v1.6.0.md](architecture-review-v1.6.0.md)）：**
+**现行 SLOC 天花板（修订案 A-5，替代 A-4 物理行口径，详见 [constitution.md](sdd/constitution.md)）：**
 
-| 模块 | 历史上限 (`v0.6-rc`) | 现行上限 (`A-4`) | 净增额度 | 主要用途 |
+| 模块 | 历史上限 (`v0.6-rc`) | 现行 SLOC 上限 (`A-5`) | 净增额度 | 主要用途 |
 |---|---:|---:|---:|---|
-| `core/` | 2,800 | **3,800** | +1,000 | 跨传输契约、生命周期和 HTTP 扩展（`Authenticator`/`Invoker`/`Middleware`/`Mount`/TLS/SSE） |
-| `kit/` | 2,300 | **4,500** | +2,200 | 客户端治理、配置、Outbox、幂等、`TraceBuffer` 与装配插槽 |
-| `analyzer/` | 1,100 | **1,950** | +850 | `GGO001`–`GGO014` 分布式规则与 `go.work` 工作区分析 |
-| `cmd/ggo/` | 1,500 | **4,000** | +2,500 | `ggo add`/`gen adapter`/`dev`、`$ref` 递归 diff、分层 `llms.txt`、`--workspace`、`--otel-weaver`、运行时 MCP 工具 |
-| `testkit/` | 350 | **1,150** | +800 | `testkit/spitest` 契约 TCK + gRPC/Connect/Broker/SpanRecorder 多传输测试助手 |
-| **五模块合计** | **8,050** | **15,400** | **+7,350** | 各模块额度独立、不能挪用，新增功能优先下沉 `contrib/*` |
+| `core/` | 2,800 | **4,000** | +1,200 | 跨传输契约、生命周期和 HTTP 扩展（`contract`/`spi`/`host`/`httpx`） |
+| `kit/` | 2,300 | **5,000** | +2,700 | 客户端治理、配置、Outbox、幂等、鉴权、观测与限流熔断 |
+| `analyzer/` | 1,100 | **3,100** | +2,000 | `GGO001`–`GGO014` 分布式规则与 `go.work` 工作区分析 |
+| `cmd/ggo/` | 1,500 | **3,700** | +2,200 | `ggo add`/`gen adapter`/`dev`、`$ref` 递归 diff、分层 `llms.txt`、`--workspace`、`--otel-weaver`、6 工具 MCP |
+| `testkit/` | 350 | **2,400** | +2,050 | `testkit/spitest` 契约 TCK + 多传输测试助手 |
+| **五模块合计** | **8,050** | **18,200** | **+10,150** | 各模块额度独立、不能挪用；总模块数已从 31 收敛至 24 |
 
 ---
 

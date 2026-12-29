@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -54,7 +55,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := h.Run(ctx); err != nil && err != http.ErrServerClosed {
+	if err := h.Run(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fatal("run: %v", err)
 	}
 }
@@ -249,7 +250,7 @@ type orderService struct {
 
 // Routes 在启动期注册端点（显式鉴权策略）。
 func (s *orderService) Routes(srv *httpx.Server) {
-	httpx.Post(srv, "/v1/orders", s.create, httpx.RequireAuth())
+	httpx.Post(srv, "/v1/orders", s.create, httpx.RequirePerm("order:create"))
 	httpx.Get(srv, "/v1/orders", s.list, httpx.Public())
 }
 

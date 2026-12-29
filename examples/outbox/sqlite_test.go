@@ -41,7 +41,7 @@ func TestOutboxSQLStore_SQLiteClaimAndRetry(t *testing.T) {
 		}))
 	check(t, err)
 	var store outbox.Store = sqlStore
-	now := time.Date(2026, 11, 29, 12, 34, 56, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	rec := outbox.Record{ID: "id-1", AggregateID: "order-1", Tenant: "tenant", Topic: "orders",
 		Key: "k", EventType: "order.paid", Source: "/checkout", Subject: "order", ContentType: "application/json",
 		IdempotencyKey: "once", TraceParent: "trace", Headers: map[string]string{"x": "a"}, Payload: []byte("{}"), CreatedAt: now}

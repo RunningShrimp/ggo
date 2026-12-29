@@ -47,6 +47,58 @@ func grpcPolicy(s rpc.OrdersServer, h health.HealthServer, desc *grpc.ServiceDes
 	regVar := func(g *grpc.Server) { rpc.RegisterOrdersServer(g, s) }
 	transport.New(transport.WithRegister(regVar)) // want "auth policy.*Create" "auth policy.*Cancel"
 }
+
+func orderServiceDesc() grpc.ServiceDesc {
+	return grpc.ServiceDesc{
+		ServiceName: "shop.Orders",
+		Methods: []grpc.MethodDesc{
+			{MethodName: "Create"},
+		},
+		Streams: []grpc.StreamDesc{
+			{StreamName: "Watch"},
+		},
+	}
+}
+
+func grpcRegisterService(s rpc.OrdersServer, dynName string, extDesc *grpc.ServiceDesc) {
+	desc := orderServiceDesc()
+	transport.New(
+		transport.WithMethodPolicy("/shop.Orders/Create", transport.MethodPolicy{Policy: contract.PolicyRequireAuth}),
+		transport.WithMethodPolicy("/shop.Orders/Watch", transport.MethodPolicy{Policy: contract.PolicyRequirePerm, Perm: "watch"}),
+		transport.WithRegister(func(g *grpc.Server) { g.RegisterService(&desc, s) }),
+	)
+	transport.New( // want "missing gRPC auth policy for /shop.Orders/Watch"
+		transport.WithMethodPolicy("/shop.Orders/Create", transport.MethodPolicy{Policy: contract.PolicyRequireAuth}),
+		transport.WithRegister(func(g *grpc.Server) { g.RegisterService(&desc, s) }),
+	)
+	inline := grpc.ServiceDesc{
+		ServiceName: "shop.Items",
+		Methods:     []grpc.MethodDesc{{MethodName: "Get"}},
+	}
+	transport.New(
+		transport.WithMethodPolicy("/shop.Items/Get", transport.MethodPolicy{Policy: contract.PolicyPublic}),
+		transport.WithRegister(func(g *grpc.Server) { g.RegisterService(&inline, s) }),
+	)
+	transport.New( // want "cannot verify gRPC auth policy for RegisterService"
+		transport.WithMethodPolicy("/shop.Items/Get", transport.MethodPolicy{Policy: contract.PolicyPublic}),
+		transport.WithRegister(func(g *grpc.Server) {
+			g.RegisterService(&grpc.ServiceDesc{
+				ServiceName: "shop.Items",
+				Methods:     []grpc.MethodDesc{{MethodName: dynName}},
+			}, s)
+		}),
+	)
+	transport.New( // want "cannot verify gRPC auth policy for RegisterService"
+		transport.WithRegister(func(g *grpc.Server) { g.RegisterService(extDesc, s) }),
+	)
+	mut := orderServiceDesc()
+	mut.Methods = append(mut.Methods, grpc.MethodDesc{MethodName: "Extra"})
+	transport.New( // want "cannot verify gRPC auth policy for RegisterService"
+		transport.WithMethodPolicy("/shop.Orders/Create", transport.MethodPolicy{Policy: contract.PolicyRequireAuth}),
+		transport.WithMethodPolicy("/shop.Orders/Watch", transport.MethodPolicy{Policy: contract.PolicyRequireAuth}),
+		transport.WithRegister(func(g *grpc.Server) { g.RegisterService(&mut, s) }),
+	)
+}
 func connectPolicy(a *adapter.Adapter, impl rpc.OrdersHandler) {
 	a.Mount(nil, "/shop.Orders/", nil)                        // want "auth policy"
 	a.Mount(nil, "/shop.Orders/", nil, httpx.RequirePerm("")) // want "auth policy"

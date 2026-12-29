@@ -4,7 +4,7 @@
 
 ## 命令区（Commands；就近优先：本会话新鲜输出 > 同一提交上的 CI > 文档）
 
-工作区已拆分为 Multi-Module `go.work`（共 31 个模块：`.`、`./analyzer`、`./cmd/ggo`、`./contrib/ai`、`./contrib/auth/oidc`、`./contrib/broker/kafka`、`./contrib/broker/nats`、`./contrib/broker/watermill`、`./contrib/config/k8s`、`./contrib/config/koanf`、`./contrib/config/nacos`、`./contrib/config/yaml`、`./contrib/data/pgx`、`./contrib/defaults`、`./contrib/flags/openfeature`、`./contrib/mcp`、`./contrib/obs/otel`、`./contrib/obs/prom`、`./contrib/openapi`、`./contrib/registry/etcd`、`./contrib/registry/nacos`、`./contrib/resilience/redis`、`./contrib/resilience/sentinel`、`./contrib/transport/connect`、`./contrib/transport/grpc`、`./core`、`./examples`、`./examples/interop-nacos-java`、`./examples/recipes`、`./kit`、`./testkit`），涉及跨模块检查优先使用 `bash scripts/ci_local.sh` 或 `make` 目标：
+工作区已拆分为 Multi-Module `go.work`（共 24 个模块：`.`、`./analyzer`、`./cmd/ggo`、`./contrib/auth/oidc`、`./contrib/broker/kafka`、`./contrib/broker/nats`、`./contrib/config/nacos`、`./contrib/config/yaml`、`./contrib/data/pgx`、`./contrib/obs/otel`、`./contrib/obs/prom`、`./contrib/openapi`、`./contrib/registry/etcd`、`./contrib/registry/nacos`、`./contrib/resilience/redis`、`./contrib/resilience/sentinel`、`./contrib/transport/connect`、`./contrib/transport/grpc`、`./core`、`./examples`、`./examples/interop-nacos-java`、`./examples/recipes`、`./kit`、`./testkit`），涉及跨模块检查优先使用 `bash scripts/ci_local.sh` 或 `make` 目标：
 
 - 构建：`make build`（遍历全部 `go.work` 模块，单模块如 `cd core && go build ./...`）
 - 测试：`make test-race`（遍历全部模块执行 `go test -race -count=1 -cover ./...`）
@@ -32,10 +32,11 @@
 ## When 修改 `core/`、`kit/`、示例或业务模块（Repository Boundaries）
 
 - `core/` MUST have zero third-party runtime dependencies (Go 1.26+ stdlib only). 多模块工作区统一经 `bash scripts/ci_local.sh` 校验（含 `GOWORK=off go list -C core -m all` 与逐家族依赖边界）。验证：`test -z "$(comm -23 <(go list -deps ./core/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/core(/|$)')"`
-- `kit/*` packages may depend only on `core/` and stdlib. 同一 kit 的子包可复用，跨 kit 依赖由 `bash scripts/ci_local.sh` 逐目录检查（完整 31 模块校验同走 `bash scripts/ci_local.sh`）。验证：`test -z "$(comm -23 <(go list -deps ./kit/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/(core|kit)(/|$)')"`
+- `kit/*` packages may depend only on `core/` and stdlib. 同一 kit 的子包可复用，跨 kit 依赖由 `bash scripts/ci_local.sh` 逐目录检查（完整 24 模块校验同走 `bash scripts/ci_local.sh`）。验证：`test -z "$(comm -23 <(go list -deps ./kit/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/(core|kit)(/|$)')"`
 - `testkit/`, `analyzer/`, and `cmd/ggo/` MUST NOT leak into `core/` runtime paths. 验证：`test -z "$(go list -deps ./core/... | grep -E '^github.com/RunningShrimp/ggo/(testkit|analyzer|cmd)(/|$)')"`
-- Every HTTP endpoint MUST declare an explicit auth policy (`Public`, `RequireAuth`, or `RequirePerm`). 验证：`make audit`（analyzer 规则 GGO004，识别 Get、Post、Put、Patch、Delete、Raw 注册调用）
+- Every HTTP endpoint MUST declare an explicit auth policy (`Public`, `RequireAuth`, or `RequirePerm`). 验证：`make audit`（analyzer 规则 GGO004，识别 Get、Post、Put、Patch、Delete、Raw、Mount 注册调用）
 - Follow the Single Handling Rule for errors: either wrap and return (`%w`), or log once at the boundary — never both. 验证：`make audit`（analyzer 规则 GGO002）
+- Goroutines MUST use supervised `WaitGroup.Go`/`errgroup.Group.Go` with `recover()` and MUST NOT capture `http.ResponseWriter`/`*http.Request`. 验证：`make audit`（analyzer 规则 GGO013）；SLOC 硬预算见 `docs/sdd/constitution.md` 修订案 A-5（`python3 scripts/check_loc.py`）。
 
 前两条的验证命令刻意不用 Go 模板语法（双花括号）：SuperProject 的占位符检查会把双花括号当成未填实的占位符。改写它们时请保持这一点。
 

@@ -322,16 +322,16 @@ func (h *harness) toolSnapshot(
 		Version: doc.Info.Version, Total: len(eps), Endpoints: eps,
 	}
 	_ = filepath.WalkDir(h.opts.Root, func(path string, d fs.DirEntry, werr error) error {
-		if werr != nil {
-			return nil
-		}
-		if d.IsDir() && slices.Contains([]string{".git", "testdata", ".gomodcache", ".gocache", "node_modules"}, d.Name()) {
-			return filepath.SkipDir
-		}
-		if !d.IsDir() && strings.HasSuffix(path, ".go") {
-			if info, ie := d.Info(); ie == nil && info.ModTime().After(fi.ModTime()) {
-				out.Stale = true
-				return filepath.SkipAll
+		if werr == nil && d != nil {
+			skipDirs := []string{".git", "testdata", ".gomodcache", ".gocache", "node_modules"}
+			if d.IsDir() && slices.Contains(skipDirs, d.Name()) {
+				return filepath.SkipDir
+			}
+			if !d.IsDir() && strings.HasSuffix(path, ".go") {
+				if info, ie := d.Info(); ie == nil && info.ModTime().After(fi.ModTime()) {
+					out.Stale = true
+					return filepath.SkipAll
+				}
 			}
 		}
 		return nil

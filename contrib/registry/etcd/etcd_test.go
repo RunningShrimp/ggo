@@ -167,7 +167,7 @@ func testRegistry(t *testing.T) (*Registry, *memoryEtcd) {
 			t.Error("borrowed client closed")
 		}
 		// NewCtxClient has no gRPC connection. Close returns its canceled context error.
-		if err := cl.Close(); err != context.Canceled {
+		if err := cl.Close(); !errors.Is(err, context.Canceled) {
 			t.Error(err)
 		}
 	})

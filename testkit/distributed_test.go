@@ -352,9 +352,9 @@ func TestDistributedTestkit_ReplayAndAssertions(t *testing.T) {
 	wg.Wait()
 	if !rc.Now().Equal(zero.Add(32*time.Second)) ||
 		rc.NextError("other") != nil ||
-		rc.NextError("send") != err ||
+		!errors.Is(rc.NextError("send"), err) ||
 		rc.NextError("send") != nil ||
-		rc.NextError("send") != err ||
+		!errors.Is(rc.NextError("send"), err) ||
 		rc.NextError("send") != nil {
 		t.Fatal("replay drift")
 	}

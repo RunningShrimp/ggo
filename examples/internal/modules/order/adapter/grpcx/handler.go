@@ -209,30 +209,39 @@ func NewTransport(opts ...Option) (*grpctransport.Transport, error) {
 	if c.svc == nil {
 		return nil, errors.New("order/grpcx: service is required")
 	}
+	if contract.IsNil(c.verifier) {
+		return nil, errors.New("order/grpcx: auth verifier is required")
+	}
+	a, ok := c.verifier.(contract.Authenticator)
+	if !ok {
+		a = contract.HTTPAuthAdapter(c.verifier)
+	}
 	desc := ServiceDesc()
 	srv := &Server{svc: c.svc}
-	tOpts := []grpctransport.Option{
+	return grpctransport.New(
 		grpctransport.WithName("order-grpc"),
 		grpctransport.WithAddr(c.addr),
 		grpctransport.WithErrorMapper(httpxadapter.ErrorMapper),
 		grpctransport.WithServerOptions(grpc.ForceServerCodecV2(JSONCodec{})),
-		grpctransport.WithMethodPolicy(MethodCreate, grpctransport.MethodPolicy{Policy: contract.PolicyRequirePerm, Perm: "order:create"}),
-		grpctransport.WithMethodPolicy(MethodGet, grpctransport.MethodPolicy{Policy: contract.PolicyRequireAuth}),
-		grpctransport.WithMethodPolicy(MethodPay, grpctransport.MethodPolicy{Policy: contract.PolicyRequirePerm, Perm: "order:pay"}),
-		grpctransport.WithMethodPolicy(MethodCancel, grpctransport.MethodPolicy{Policy: contract.PolicyRequirePerm, Perm: "order:cancel"}),
+		grpctransport.WithVerifier(grpctransport.AuthenticatorAdapter(a)),
+		grpctransport.WithUnaryInterceptors(c.interceptors...),
+		grpctransport.WithMethodPolicy(MethodCreate, grpctransport.MethodPolicy{
+			Policy: contract.PolicyRequirePerm,
+			Perm:   "order:create",
+		}),
+		grpctransport.WithMethodPolicy(MethodGet, grpctransport.MethodPolicy{
+			Policy: contract.PolicyRequireAuth,
+		}),
+		grpctransport.WithMethodPolicy(MethodPay, grpctransport.MethodPolicy{
+			Policy: contract.PolicyRequirePerm,
+			Perm:   "order:pay",
+		}),
+		grpctransport.WithMethodPolicy(MethodCancel, grpctransport.MethodPolicy{
+			Policy: contract.PolicyRequirePerm,
+			Perm:   "order:cancel",
+		}),
 		grpctransport.WithRegister(func(gs *grpc.Server) {
 			gs.RegisterService(&desc, srv)
 		}),
-	}
-	if c.verifier != nil {
-		a, ok := c.verifier.(contract.Authenticator)
-		if !ok {
-			a = contract.HTTPAuthAdapter(c.verifier)
-		}
-		tOpts = append(tOpts, grpctransport.WithVerifier(grpctransport.AuthenticatorAdapter(a)))
-	}
-	if len(c.interceptors) > 0 {
-		tOpts = append(tOpts, grpctransport.WithUnaryInterceptors(c.interceptors...))
-	}
-	return grpctransport.New(tOpts...)
+	)
 }

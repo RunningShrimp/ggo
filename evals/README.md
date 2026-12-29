@@ -9,7 +9,7 @@ v3 引入 Darwin `sandbox-exec` 隔离执行器（`evals/isolation.py`）、运�
 
 ```bash
 python3 evals/runner.py --protocol v3 --tasks evals/tasks_v3.json --out evals/results-v3 --rounds 5 --workers 3 --channel glm --thinking off
-python3 evals/summarize.py --protocol v3 --results evals/results-v3 --out evals/baseline-v3.md
+python3 evals/summarize.py --protocol v3 --input evals/results-v3 --out evals/baseline-v3.md
 ```
 
 - 任务集：[tasks_v3.json](tasks_v3.json)
@@ -50,9 +50,6 @@ python3 evals/runner.py --tasks evals/tasks_v2.json --out evals/results-v2 --rou
 | 绑定端点 | 见 core bench 门禁 | — | — |
 | 完整链（绑定+校验+Authz+Log+Metrics） | 见 core bench 门禁 | — | — |
 
-具体数字以 `go test -bench=. -benchmem -count=6 ./core/...` 与
-docs/design/04 §3.4 预算对照为准；CI 每次主干提交复测并 benchstat 对比
-上一基线（见 `.github/workflows/bench.yml`）。
+具体数字以 `cd core && go test -run=^$ -bench=. -benchmem -count=6 ./httpx/...` 为准；CI 每次主干提交在同机提取 `BASE_REF` 复测并由 `scripts/check_perf.py` 对比（见 `.github/workflows/bench.yml`）。
 
-> 注：baseline.md 的 agent 侧 6 维数据需真实模型跑分填充；本仓库交付的
-> 是可复现的评测协议、任务集与汇总脚本，不虚构跑分数字。
+> 注：历史汇总结果见 [baseline-v3.md](baseline-v3.md)（105 对真实样本，当前处于 `pass_at_1` 饱和状态，`ROI: FAIL`）；本仓库交付可复现的评测协议、任务集与汇总脚本，不虚构跑分数字。

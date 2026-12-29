@@ -220,6 +220,9 @@ func testBrokerConcurrency(t *testing.T, pub spi.Publisher, ds spi.DeliverySubsc
 			ctx = contract.ClearPrincipal(ctx)
 			m := d.Message()
 			if err := d.Ack(ctx); err != nil {
+				if subCtx.Err() != nil && errors.Is(err, subCtx.Err()) {
+					return nil
+				}
 				select {
 				case result <- err:
 				case <-subCtx.Done():

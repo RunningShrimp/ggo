@@ -644,7 +644,7 @@ func TestRecoverPanicAnd101Committed(t *testing.T) {
 		defer func() { rePanicked = recover() }()
 		s.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/abort", nil))
 	}()
-	if rePanicked != http.ErrAbortHandler {
+	if err, ok := rePanicked.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
 		t.Fatalf("expected ErrAbortHandler, got %v", rePanicked)
 	}
 

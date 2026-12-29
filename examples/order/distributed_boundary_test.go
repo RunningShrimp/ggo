@@ -5,7 +5,7 @@ package main
 // 不改写 core，不引入新驱动，不宣称真实代理下的语义。
 //
 // 场景 1 报价桥：匿名与缺权两例在鉴权门被拒，外呼替身零调用；允许调用把中间件
-// 注入的截止时间传递到外呼侧；慢调用收到取消并映射为 503 QUOTE_UPSTREAM_CANCELLED。
+// 注入的截止时间传递到外呼侧；慢调用收到取消并映射为脱敏的 503 SERVICE_UNAVAILABLE。
 // gRPC Health 探针（TestBridge）只代表出站连接，与本场景的调用预算无关。
 //
 // 场景 2 重复投递：两个连接池替身各投递同一事件 100 次，业务存储去重后业务效果
@@ -137,7 +137,7 @@ func TestQuoteBridgeSlowCallCancelled(t *testing.T) {
 	app := quoteBridgeApp(t, 30, ob)
 
 	app.Post("/v1/quotes").AsUser("carol", "quote:read").JSON(map[string]any{"orderNo": "ord-1"}).Do().
-		AssertStatus(503).AssertErrorCode("QUOTE_UPSTREAM_CANCELLED")
+		AssertStatus(503).AssertErrorCode("SERVICE_UNAVAILABLE")
 
 	if !ob.cancelled.Load() {
 		t.Fatal("slow outbound call must observe context cancellation")

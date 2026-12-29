@@ -162,28 +162,34 @@ type menuRow struct {
 
 const menuCols = `menu_id, menu_name, parent_id, order_num, path, component, menu_type, visible, icon, is_cache`
 
+const menuColsM = `m.menu_id, m.menu_name, m.parent_id, m.order_num, m.path, m.component, m.menu_type, m.visible, m.icon, m.is_cache`
+
 func scanMenuRow(rows *sql.Rows) (menuRow, error) {
 	var m menuRow
 	err := rows.Scan(&m.ID, &m.Name, &m.ParentID, &m.OrderNum, &m.Path, &m.Component, &m.Type, &m.Visible, &m.Icon, &m.IsCache)
 	return m, err
 }
 
-// menusForUser 返回当前用户可见的目录/菜单；userID==1 为超管取全量，
-// 其余按 sys_role_menu 取角色授权菜单。
+// menusForUser 返回当前用户可见的目录/菜单；持有启用且未删除的 admin 角色取全量，
+// 其余按启用且未删除的 sys_role 与 sys_role_menu 取去重授权菜单。
 func (s *AuthService) menusForUser(ctx context.Context, userID int64) ([]menuRow, error) {
-	var (
-		rows *sql.Rows
-		err  error
-	)
-	if userID == 1 {
+	isAdmin, err := queryInt64(ctx, s.db,
+		`SELECT COUNT(1) FROM sys_user_role ur JOIN sys_role r ON r.role_id = ur.role_id
+		 WHERE ur.user_id = ? AND r.role_key = 'admin' AND r.status = '0' AND r.del_flag = '0'`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("ruoyi: check admin menus: %w", err)
+	}
+	var rows *sql.Rows
+	if isAdmin > 0 {
 		rows, err = s.db.QueryContext(ctx,
 			`SELECT `+menuCols+` FROM sys_menu WHERE status = '0' AND menu_type IN ('M','C') ORDER BY parent_id, order_num`)
 	} else {
 		rows, err = s.db.QueryContext(ctx,
-			`SELECT `+menuCols+` FROM sys_menu m
+			`SELECT DISTINCT `+menuColsM+` FROM sys_menu m
 			 JOIN sys_role_menu rm ON m.menu_id = rm.menu_id
 			 JOIN sys_user_role ur ON rm.role_id = ur.role_id
-			 WHERE ur.user_id = ? AND m.status = '0' AND m.menu_type IN ('M','C')
+			 JOIN sys_role r ON r.role_id = ur.role_id
+			 WHERE ur.user_id = ? AND r.status = '0' AND r.del_flag = '0' AND m.status = '0' AND m.menu_type IN ('M','C')
 			 ORDER BY m.parent_id, m.order_num`, userID)
 	}
 	if err != nil {
@@ -276,9 +282,25 @@ type MenuTreeResp struct {
 	CheckedKeys []int64     `json:"checkedKeys"`
 }
 
-// userBlank 复刻 SysUserController.getInfo 空参分支：返回空 UserVo。
+// userBlank 复刻 SysUserController.getInfo 空参分支：返回空 UserVo 及全量岗位/角色选项。
 func (s *Store) userBlank(ctx context.Context, _ *struct{}) (*UserGetResp, error) {
-	return &UserGetResp{Code: 200, Msg: "操作成功", Data: &SysUser{}, PostIDs: []int64{}, RoleIDs: []int64{}}, nil
+	posts, err := s.listAllPosts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	roles, err := s.listAllRoles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &UserGetResp{
+		Code:    200,
+		Msg:     "操作成功",
+		Data:    &SysUser{},
+		Posts:   posts,
+		Roles:   roles,
+		PostIDs: []int64{},
+		RoleIDs: []int64{},
+	}, nil
 }
 
 func (s *Store) deptTreeSelect(ctx context.Context, _ *struct{}) (*TreeSelectResp, error) {
@@ -354,7 +376,7 @@ type RoleIDPathReq struct {
 
 func (s *Store) roleMenuTreeSelect(ctx context.Context, req *RoleIDPathReq) (*MenuTreeResp, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT menu_id, menu_name, parent_id FROM sys_menu WHERE status = '0' AND menu_type IN ('M','C') ORDER BY parent_id, order_num`)
+		`SELECT menu_id, menu_name, parent_id FROM sys_menu WHERE status = '0' AND menu_type IN ('M','C','F') ORDER BY parent_id, order_num`)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: role menu tree: %w", err)
 	}
@@ -643,8 +665,8 @@ func (s *Store) insertUserAuthRole(ctx context.Context, req *InsertAuthRoleReq) 
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: parse roleIds: %w", err)
 	}
-	if slices.Contains(ids, 1) && !isSuperAdmin(ctx) {
-		return nil, errAdminProtected
+	if err := s.checkAssignRolesAllowed(ctx, ids); err != nil {
+		return nil, err
 	}
 	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
 		exec := sqltx.Executor(txCtx, s.db)
@@ -691,45 +713,59 @@ func (s *Store) getProfile(ctx context.Context, _ *struct{}) (*ProfileResp, erro
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: get profile: %w", err)
 	}
-	roleGroup := map[string]string{}
+	roleGroup, err := s.loadProfileRoles(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	names, err := s.loadProfilePosts(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return &ProfileResp{Code: 200, Msg: "操作成功", Data: &u, RoleGroup: roleGroup, PostGroup: strings.Join(names, "、")}, nil
+}
+
+func (s *Store) loadProfileRoles(ctx context.Context, userID int64) (map[string]string, error) {
 	rrows, err := s.db.QueryContext(ctx,
-		`SELECT r.role_key, r.role_name FROM sys_role r JOIN sys_user_role ur ON r.role_id = ur.role_id WHERE ur.user_id = ?`, userID)
+		`SELECT DISTINCT r.role_key, r.role_name FROM sys_role r
+		 JOIN sys_user_role ur ON r.role_id = ur.role_id
+		 WHERE ur.user_id = ? AND r.status = '0' AND r.del_flag = '0'`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: profile roles: %w", err)
 	}
+	defer rrows.Close()
+	roleGroup := map[string]string{}
 	for rrows.Next() {
 		var key, name string
 		if err := rrows.Scan(&key, &name); err != nil {
-			rrows.Close()
 			return nil, fmt.Errorf("ruoyi: scan profile role: %w", err)
 		}
 		roleGroup[key] = name
 	}
 	if err := rrows.Err(); err != nil {
-		rrows.Close()
 		return nil, fmt.Errorf("ruoyi: profile role rows: %w", err)
 	}
-	rrows.Close()
+	return roleGroup, nil
+}
+
+func (s *Store) loadProfilePosts(ctx context.Context, userID int64) ([]string, error) {
 	prows, err := s.db.QueryContext(ctx,
 		`SELECT p.post_name FROM sys_post p JOIN sys_user_post up ON p.post_id = up.post_id WHERE up.user_id = ? ORDER BY p.post_sort`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: profile posts: %w", err)
 	}
+	defer prows.Close()
 	names := []string{}
 	for prows.Next() {
 		var name string
 		if err := prows.Scan(&name); err != nil {
-			prows.Close()
 			return nil, fmt.Errorf("ruoyi: scan profile post: %w", err)
 		}
 		names = append(names, name)
 	}
 	if err := prows.Err(); err != nil {
-		prows.Close()
 		return nil, fmt.Errorf("ruoyi: profile post rows: %w", err)
 	}
-	prows.Close()
-	return &ProfileResp{Code: 200, Msg: "操作成功", Data: &u, RoleGroup: roleGroup, PostGroup: strings.Join(names, "、")}, nil
+	return names, nil
 }
 
 // ProfileBody PUT /system/user/profile。
@@ -880,11 +916,17 @@ func (s *Store) cancelAuthUserAll(ctx context.Context, req *BatchAuthUserReq) (*
 	if slices.Contains(ids, 1) || (req.RoleID == 1 && !isSuperAdmin(ctx)) {
 		return nil, errAdminProtected
 	}
-	for _, id := range ids {
-		if _, err := s.db.ExecContext(ctx,
-			`DELETE FROM sys_user_role WHERE user_id = ? AND role_id = ?`, id, req.RoleID); err != nil {
-			return nil, fmt.Errorf("ruoyi: cancel auth user: %w", err)
+	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		for _, id := range ids {
+			if _, err := exec.ExecContext(txCtx,
+				`DELETE FROM sys_user_role WHERE user_id = ? AND role_id = ?`, id, req.RoleID); err != nil {
+				return fmt.Errorf("ruoyi: cancel auth user: %w", err)
+			}
 		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return rc(), nil
 }
@@ -894,14 +936,23 @@ func (s *Store) selectAllAuthUser(ctx context.Context, req *BatchAuthUserReq) (*
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: parse userIds: %w", err)
 	}
-	if slices.Contains(ids, 1) || (req.RoleID == 1 && !isSuperAdmin(ctx)) {
+	if slices.Contains(ids, 1) {
 		return nil, errAdminProtected
 	}
-	for _, id := range ids {
-		if _, err := s.db.ExecContext(ctx,
-			`INSERT OR IGNORE INTO sys_user_role (user_id, role_id) VALUES (?, ?)`, id, req.RoleID); err != nil {
-			return nil, fmt.Errorf("ruoyi: select auth user: %w", err)
+	if err := s.checkAssignRolesAllowed(ctx, []int64{req.RoleID}); err != nil {
+		return nil, err
+	}
+	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		for _, id := range ids {
+			if _, err := exec.ExecContext(txCtx,
+				`INSERT OR IGNORE INTO sys_user_role (user_id, role_id) VALUES (?, ?)`, id, req.RoleID); err != nil {
+				return fmt.Errorf("ruoyi: select auth user: %w", err)
+			}
 		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return rc(), nil
 }
@@ -1000,12 +1051,15 @@ func (s *Store) applySort(ctx context.Context, ids, orders, stmt string) error {
 	if len(idList) != len(orderList) {
 		return contract.NewError(contract.KindInvalidArgument, "", "ids 与 orderNums 长度不一致")
 	}
-	for i, id := range idList {
-		if _, err := s.db.ExecContext(ctx, stmt, orderList[i], id); err != nil {
-			return fmt.Errorf("ruoyi: apply sort: %w", err)
+	return s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		for i, id := range idList {
+			if _, err := exec.ExecContext(txCtx, stmt, orderList[i], id); err != nil {
+				return fmt.Errorf("ruoyi: apply sort: %w", err)
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // ---- 字典：类型下拉 / 字典数据 CRUD / 缓存刷新 ----
@@ -1401,12 +1455,15 @@ func (s *Store) deleteByIds(ctx context.Context, ids, stmt string) error {
 	if err != nil {
 		return fmt.Errorf("ruoyi: parse ids: %w", err)
 	}
-	for _, id := range list {
-		if _, err := s.db.ExecContext(ctx, stmt, id); err != nil {
-			return fmt.Errorf("ruoyi: delete id %d: %w", id, err)
+	return s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		for _, id := range list {
+			if _, err := exec.ExecContext(txCtx, stmt, id); err != nil {
+				return fmt.Errorf("ruoyi: delete id %d: %w", id, err)
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // defaultStr 空值取缺省（表列有 NOT NULL DEFAULT 语义）。

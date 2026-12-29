@@ -13,7 +13,7 @@ func TestApplyOptionsStopsBeforeInvalidMutation(t *testing.T) {
 	good := contract.CheckedOption(true, "", set)
 	sentinel := errors.New("stop")
 	var n int
-	if err := contract.ApplyOptions(&n, []opt{good, func(*int) error { return sentinel }, good}, "nil option"); err != sentinel || n != 1 {
+	if err := contract.ApplyOptions(&n, []opt{good, func(*int) error { return sentinel }, good}, "nil option"); !errors.Is(err, sentinel) || n != 1 {
 		t.Fatal(n, err)
 	}
 	if err := contract.ApplyOptions(&n, []opt{nil, good}, "nil option"); err == nil || err.Error() != "nil option" || n != 1 {

@@ -13,7 +13,7 @@
 
 运行 `bash scripts/ci_local.sh`，覆盖构建、格式、vet、竞态测试、全量审计、依赖边界和供应链扫描。各命令见 [AGENTS.md](AGENTS.md)。
 
-改动 `core/` 热路径时另跑：`go test -bench=. -benchmem -count=6 ./core/...`，不得劣化 [bench_test.go](core/bench_test.go) 中的预算注释口径。
+改动 `core/httpx/` 热路径时另跑：`cd core && go test -run=^$ -bench=. -benchmem -count=6 ./httpx/...`，不得劣化 [bench_test.go](core/httpx/bench_test.go) 中的预算注释口径。
 
 ## 规则与约定
 

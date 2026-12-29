@@ -13,7 +13,6 @@ import (
 	"github.com/RunningShrimp/ggo/kit/client"
 	"github.com/RunningShrimp/ggo/kit/data/sqltx"
 	"github.com/RunningShrimp/ggo/kit/outbox"
-	"go.opentelemetry.io/otel/propagation"
 )
 
 const schemaSQL = `
@@ -65,8 +64,9 @@ func InitSchema(ctx context.Context, db *sql.DB) error {
 
 // Repo implements domain.OrderRepo and domain.OutboxWriter against *sql.DB.
 type Repo struct {
-	db     *sql.DB
-	Outbox *outbox.SQLStore
+	db            *sql.DB
+	Outbox        *outbox.SQLStore
+	traceInjector func(context.Context, map[string]string)
 }
 
 var (
@@ -84,6 +84,17 @@ func WithDB(db *sql.DB) Option {
 			return errors.New("order/sqlrepo: nil db")
 		}
 		r.db = db
+		return nil
+	}
+}
+
+// WithTraceInjector injects an optional propagator for outbound outbox headers.
+func WithTraceInjector(fn func(context.Context, map[string]string)) Option {
+	return func(r *Repo) error {
+		if fn == nil {
+			return errors.New("order/sqlrepo: nil trace injector")
+		}
+		r.traceInjector = fn
 		return nil
 	}
 }
@@ -183,7 +194,9 @@ func (r *Repo) TransitionStatus(ctx context.Context, tenant, id string, from, to
 func (r *Repo) Write(ctx context.Context, evt domain.OutboxEvent) error {
 	headers := map[string]string{}
 	client.W3CTraceBaggagePropagator{}.Inject(ctx, headers)
-	propagation.TraceContext{}.Inject(ctx, propagation.MapCarrier(headers))
+	if r.traceInjector != nil {
+		r.traceInjector(ctx, headers)
+	}
 	return r.Outbox.Enqueue(ctx, outbox.Record{
 		ID: evt.ID, AggregateID: evt.AggregateID, Tenant: evt.Tenant, Topic: evt.Topic, Key: evt.AggregateID,
 		EventType: evt.Topic, Source: "/orders", Subject: evt.AggregateID, TraceParent: headers["traceparent"], Headers: headers,

@@ -370,7 +370,11 @@ func TestDualAssemblyEquivalence(t *testing.T) {
 
 func TestGRPCAdapterEquivalence(t *testing.T) {
 	env := setupEnv(t, "local")
-	tr, err := env.mod.NewGRPCTransport("127.0.0.1:0", headerVerifier{})
+	tr, err := grpcx.NewTransport(
+		grpcx.WithService(env.mod.Service),
+		grpcx.WithAddr("127.0.0.1:0"),
+		grpcx.WithAuthVerifier(headerVerifier{}),
+	)
 	if err != nil {
 		t.Fatalf("new grpc transport: %v", err)
 	}
@@ -560,4 +564,95 @@ func TestOrderOutboxRelayAndGetSummary(t *testing.T) {
 	if err != nil || retry != 0 || dead != 0 || sent2 != 0 {
 		t.Fatalf("second Flush = (%d, %v), want (0, nil)", sent2, err)
 	}
+}
+
+type failExpireTx struct {
+	err error
+}
+
+func (f failExpireTx) WithinTx(_ context.Context, _ func(context.Context) error, _ ...spi.TxOption) error {
+	return f.err
+}
+
+type stubOutbox struct{}
+
+func (stubOutbox) Write(context.Context, domain.OutboxEvent) error { return nil }
+
+func TestOrderCancelExpirySKUBoundsAndPayTxError(t *testing.T) {
+	t.Run("cancel_expired_order_returns_err_expired", func(t *testing.T) {
+		env := setupEnv(t, "local")
+		var created ordercontract.OrderSummary
+		env.ta.Post("/v1/orders").
+			Header("X-Test-User", "alice").
+			Header("X-Test-Tenant", "t1").
+			Header("X-Test-Perms", "order:create,order:cancel").
+			JSON(map[string]any{"sku": "sku-book", "quantity": 1}).
+			Do().AssertStatus(http.StatusCreated).Decode(&created)
+
+		env.clock.Advance(20 * time.Minute)
+		env.ta.Post("/v1/orders/"+created.ID+"/cancel").
+			Header("X-Test-User", "alice").
+			Header("X-Test-Tenant", "t1").
+			Header("X-Test-Perms", "order:cancel").
+			Do().AssertStatus(http.StatusConflict).
+			AssertJSONPath("error.code", httpxadapter.CodeExpired)
+
+		var after ordercontract.OrderSummary
+		env.ta.Get("/v1/orders/"+created.ID).
+			Header("X-Test-User", "alice").
+			Header("X-Test-Tenant", "t1").
+			Do().AssertStatus(http.StatusOK).Decode(&after)
+		if after.Status != string(domain.StatusExpired) {
+			t.Fatalf("expected expired status after late cancel, got %+v", after)
+		}
+	})
+
+	t.Run("sku_length_bounds_enforced_in_app_service", func(t *testing.T) {
+		env := setupEnv(t, "local")
+		tooLong := make([]byte, domain.MaxSKULength+1)
+		for i := range tooLong {
+			tooLong[i] = 'a'
+		}
+		for _, sku := range []string{"", "   ", string(tooLong)} {
+			_, err := env.mod.Service.Create(t.Context(), app.CreateCommand{
+				Actor:    app.Actor{Subject: "alice", Tenant: "t1"},
+				SKU:      sku,
+				Quantity: 1,
+			})
+			if !errors.Is(err, domain.ErrInvalidInput) {
+				t.Fatalf("Create(sku len=%d) err = %v, want ErrInvalidInput", len(sku), err)
+			}
+		}
+	})
+
+	t.Run("pay_expired_propagates_tx_error", func(t *testing.T) {
+		env := setupEnv(t, "local")
+		o, err := env.mod.Service.Create(t.Context(), app.CreateCommand{
+			Actor:    app.Actor{Subject: "alice", Tenant: "t1"},
+			SKU:      "sku-book",
+			Quantity: 1,
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		env.clock.Advance(20 * time.Minute)
+		txErr := errors.New("tx boom")
+		svc, err := app.NewService(
+			app.WithRepo(env.mod.Repo),
+			app.WithPricing(env.pricing),
+			app.WithOutbox(stubOutbox{}),
+			app.WithTxManager(failExpireTx{err: txErr}),
+			app.WithClock(env.clock.Now),
+		)
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		_, err = svc.Pay(t.Context(), app.ActionCommand{
+			Actor:   app.Actor{Subject: "alice", Tenant: "t1"},
+			OrderID: o.ID,
+		})
+		if !errors.Is(err, txErr) {
+			t.Fatalf("Pay on expired order with failing WithinTx = %v, want wrapped %v", err, txErr)
+		}
+	})
 }

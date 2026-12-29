@@ -44,6 +44,7 @@ cleanup() {
   [ -n "$OK_PID" ] && kill "$OK_PID" 2>/dev/null || true
   [ -n "$REC_PID" ] && kill "$REC_PID" 2>/dev/null || true
   podman rm -f b5-prom b5-am >/dev/null 2>&1 || true
+  [ -n "${TMP:-}" ] && rm -rf "$TMP" || true
 }
 trap cleanup EXIT
 
@@ -129,9 +130,7 @@ start_orderkit() {
   ORDERKIT_LISTEN="127.0.0.1:${BIZ_PORT}" \
   ORDERKIT_ADMIN_ADDR="0.0.0.0:${ADMIN_PORT}" \
   ORDERKIT_ENV=drill \
-  ORDERKIT_JWT_ISSUER=orderkit-drill \
-  ORDERKIT_JWT_AUDIENCE=orderkit-drill \
-  ORDERKIT_JWT_HMAC_SECRET=drill-secret-at-least-16-bytes \
+  ORDERKIT_API_KEY=drill-secret-at-least-32-bytes-ok \
     "$OK_ORDERKIT" >"$TMP/orderkit.log" 2>&1 &
   OK_PID=$!
   for _ in $(seq 1 100); do

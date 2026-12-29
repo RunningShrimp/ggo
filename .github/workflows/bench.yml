@@ -1,7 +1,8 @@
 name: bench
 
-# Phase 4 DoD：主干提交跑基准并以 benchstat 对比上一基线。
-# 基线文件 bench-baseline.txt 由维护者更新（go test -bench 6 轮输出原样粘贴）。
+# 主干与 PR 均在同一 runner 上用 git archive 提取 BASE_REF 的 core/ 与 HEAD 对比，
+# 满足 scripts/check_perf.py 对相同 cpu/goos/goarch/pkg 的硬校验，避免跨机器噪声
+# 与缺失 bench-baseline.txt 时的永久空转（fail-closed）。
 on:
   push:
     branches: [main]
@@ -14,19 +15,40 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27.5"
       - name: Run benchmarks (6 rounds)
         run: cd core && go test -run=^$ -bench=. -benchmem -count=6 ./httpx/... | tee ../bench-current.txt
       - name: Compare with baseline
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
-          if [ -f bench-baseline.txt ]; then
-            python3 scripts/check_perf.py bench-baseline.txt bench-current.txt
-          else
-            echo "no baseline yet; promoting current run"
-            cp bench-current.txt bench-baseline.txt
+          set -euo pipefail
+          if [ ! -f bench-baseline.txt ]; then
+            BASE_REF=""
+            if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+              BASE_REF="$PR_BASE_SHA"
+            elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+              BASE_REF="$PUSH_BEFORE"
+            else
+              BASE_REF="$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || git rev-parse --verify HEAD^ 2>/dev/null || true)"
+            fi
+            if [ -z "$BASE_REF" ] || ! git rev-parse -q --verify "${BASE_REF}^{commit}" >/dev/null; then
+              echo "FAIL: no bench-baseline.txt and no resolvable BASE_REF (${BASE_REF:-empty})" >&2
+              exit 1
+            fi
+            echo "Benchmarking baseline ref ${BASE_REF} on the same runner"
+            BASE_DIR="$(mktemp -d)"
+            trap 'rm -rf "$BASE_DIR"' EXIT
+            git archive "$BASE_REF" core | tar -x -C "$BASE_DIR"
+            (cd "$BASE_DIR/core" && go test -run=^$ -bench=. -benchmem -count=6 ./httpx/... | tee "$GITHUB_WORKSPACE/bench-baseline.txt")
           fi
+          python3 scripts/check_perf.py bench-baseline.txt bench-current.txt
       - uses: actions/upload-artifact@v4
         with:
           name: bench-current

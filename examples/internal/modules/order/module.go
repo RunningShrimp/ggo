@@ -1,4 +1,4 @@
-// Package order provides thin wiring combining domain, app, sqlrepo, pricing, httpx, and grpcx.
+// Package order provides thin wiring combining domain, app, sqlrepo, pricing, and httpx.
 package order
 
 import (
@@ -8,10 +8,8 @@ import (
 	"fmt"
 	"time"
 
-	grpctransport "github.com/RunningShrimp/ggo/contrib/transport/grpc"
 	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/httpx"
-	"github.com/RunningShrimp/ggo/examples/internal/modules/order/adapter/grpcx"
 	httpxadapter "github.com/RunningShrimp/ggo/examples/internal/modules/order/adapter/httpx"
 	"github.com/RunningShrimp/ggo/examples/internal/modules/order/adapter/sqlrepo"
 	"github.com/RunningShrimp/ggo/examples/internal/modules/order/app"
@@ -24,9 +22,10 @@ import (
 type Option func(*cfg) error
 
 type cfg struct {
-	db      *sql.DB
-	pricing domain.PricingPort
-	clock   func() time.Time
+	db            *sql.DB
+	pricing       domain.PricingPort
+	clock         func() time.Time
+	traceInjector func(context.Context, map[string]string)
 }
 
 func WithDB(db *sql.DB) Option {
@@ -59,6 +58,17 @@ func WithClock(fn func() time.Time) Option {
 	}
 }
 
+// WithTraceInjector forwards an optional trace header injector to sqlrepo for outbox records.
+func WithTraceInjector(fn func(context.Context, map[string]string)) Option {
+	return func(c *cfg) error {
+		if fn == nil {
+			return errors.New("order: nil trace injector")
+		}
+		c.traceInjector = fn
+		return nil
+	}
+}
+
 // Module bundles the wired order use-case service, repository, and HTTP adapter.
 type Module struct {
 	Service *app.Service
@@ -85,7 +95,11 @@ func NewModule(ctx context.Context, opts ...Option) (*Module, error) {
 	if err := sqlrepo.InitSchema(ctx, c.db); err != nil {
 		return nil, err
 	}
-	repo, err := sqlrepo.New(sqlrepo.WithDB(c.db))
+	repoOpts := []sqlrepo.Option{sqlrepo.WithDB(c.db)}
+	if c.traceInjector != nil {
+		repoOpts = append(repoOpts, sqlrepo.WithTraceInjector(c.traceInjector))
+	}
+	repo, err := sqlrepo.New(repoOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -114,15 +128,6 @@ func (m *Module) Routes(s *httpx.Server) { m.HTTP.Routes(s) }
 
 // ErrorMapper exposes the module's contract error mapper.
 func ErrorMapper(err error) *contract.Error { return httpxadapter.ErrorMapper(err) }
-
-// NewGRPCTransport mounts the exact same app.Service on contrib/transport/grpc.
-func (m *Module) NewGRPCTransport(addr string, verifier contract.AuthVerifier) (*grpctransport.Transport, error) {
-	opts := []grpcx.Option{grpcx.WithService(m.Service), grpcx.WithAddr(addr)}
-	if verifier != nil {
-		opts = append(opts, grpcx.WithAuthVerifier(verifier))
-	}
-	return grpcx.NewTransport(opts...)
-}
 
 // GetSummary implements ordercontract.OrderReader for cross-module reads.
 func (m *Module) GetSummary(ctx context.Context, tenant, id string) (ordercontract.OrderSummary, error) {

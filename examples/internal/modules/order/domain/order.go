@@ -5,8 +5,12 @@ package domain
 import (
 	"errors"
 	"math"
+	"strings"
 	"time"
 )
+
+// MaxSKULength bounds SKU length consistently across domain and application layers.
+const MaxSKULength = 64
 
 // Status represents the lifecycle state of an order.
 type Status string
@@ -81,7 +85,7 @@ func NewOrder(opts ...OrderOption) (*Order, error) {
 			return nil, err
 		}
 	}
-	if o.ID == "" || o.Tenant == "" || o.OwnerID == "" || o.SKU == "" {
+	if o.ID == "" || o.Tenant == "" || o.OwnerID == "" || strings.TrimSpace(o.SKU) == "" || len(o.SKU) > MaxSKULength {
 		return nil, ErrInvalidInput
 	}
 	if o.Quantity <= 0 || o.UnitCents <= 0 {
@@ -125,10 +129,14 @@ func (o *Order) Pay(now time.Time) error {
 	return nil
 }
 
-// Cancel transitions a pending order to cancelled.
-func (o *Order) Cancel() error {
+// Cancel transitions a pending, non-expired order to cancelled.
+func (o *Order) Cancel(now time.Time) error {
 	if o.Status != StatusPending {
 		return ErrInvalidState
+	}
+	if o.IsExpired(now) {
+		o.Status = StatusExpired
+		return ErrExpired
 	}
 	o.Status = StatusCancelled
 	return nil

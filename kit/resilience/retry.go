@@ -323,12 +323,20 @@ func (rt *outboundRT) RoundTrip(req *http.Request) (*http.Response, error) {
 			if attempt == 1 {
 				firstSent = true
 			}
-			resp, err = rt.base.RoundTrip(clone.WithContext(c))
-			if err == nil && resp != nil && isBreakerStatus(resp.StatusCode) {
+			r, callErr := rt.base.RoundTrip(clone.WithContext(c))
+			if callErr != nil {
+				if r != nil && r.Body != nil {
+					_ = r.Body.Close()
+				}
+				resp = nil
+				return callErr
+			}
+			resp = r
+			if resp != nil && isBreakerStatus(resp.StatusCode) {
 				statusErr = &HTTPStatusError{StatusCode: resp.StatusCode}
 				return statusErr
 			}
-			return err
+			return nil
 		}
 		if rt.breaker != nil {
 			err = rt.breaker.Execute(aCtx, do)
@@ -345,9 +353,6 @@ func (rt *outboundRT) RoundTrip(req *http.Request) (*http.Response, error) {
 				return statusErr
 			}
 			err = nil
-		} else if err != nil && resp != nil && resp.Body != nil && canRetry && attempt < rt.retryCfg.maxAttempts {
-			_ = resp.Body.Close()
-			resp = nil
 		}
 		if err == nil && cancel != nil && resp != nil && resp.Body != nil {
 			keep = true

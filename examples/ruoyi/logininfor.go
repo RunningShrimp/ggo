@@ -11,6 +11,7 @@ import (
 
 	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/httpx"
+	"github.com/RunningShrimp/ggo/kit/data/sqltx"
 	"github.com/RunningShrimp/ggo/kit/jobs"
 )
 
@@ -61,11 +62,11 @@ func (q *loginLogQueue) EnqueueLoginLog(ctx context.Context, e LoginLogR) {
 	_ = q.pool.Enqueue(ctx, jobs.Job{Type: "logininfor", Payload: raw})
 }
 
-// writeOne 单条落库（参数化写入；失败仅记队列错误）。
+// writeOne 单条落库（参数化写入；失败返回给队列记录/处理）。
 func (q *loginLogQueue) writeOne(ctx context.Context, job jobs.Job) error {
 	var e LoginLogR
 	if err := json.Unmarshal(job.Payload, &e); err != nil {
-		return nil
+		return fmt.Errorf("ruoyi: decode logininfor job: %w", err)
 	}
 	_, err := q.db.ExecContext(ctx,
 		`INSERT INTO sys_logininfor (user_name, ipaddr, login_location, browser, os, status, msg, login_time)
@@ -246,10 +247,16 @@ func (s *Store) delLogininfors(ctx context.Context, req LogininforDelReq) (R, er
 	if err != nil {
 		return R{}, contract.NewError(contract.KindInvalidArgument, "", "删除登录日志参数错误，ID 列表格式应为 '1,2,3'")
 	}
-	for _, id := range ids {
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM sys_logininfor WHERE info_id = ?`, id); err != nil {
-			return R{}, fmt.Errorf("ruoyi: delete logininfor: %w", err)
+	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		for _, id := range ids {
+			if _, err := exec.ExecContext(txCtx, `DELETE FROM sys_logininfor WHERE info_id = ?`, id); err != nil {
+				return fmt.Errorf("ruoyi: delete logininfor: %w", err)
+			}
 		}
+		return nil
+	}); err != nil {
+		return R{}, err
 	}
 	return *rc(), nil
 }

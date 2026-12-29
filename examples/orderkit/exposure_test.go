@@ -7,12 +7,16 @@ package main
 import (
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/httpx"
+	"github.com/RunningShrimp/ggo/kit/auth"
+	"github.com/RunningShrimp/ggo/kit/jobs"
 	"github.com/RunningShrimp/ggo/kit/obs"
 )
 
@@ -266,4 +270,72 @@ func TestExposureAdminReadinessGate(t *testing.T) {
 	if code, body := getExposure(t, base+"/readyz"); code != http.StatusServiceUnavailable {
 		t.Fatalf("admin /readyz before host ready: got %d (%s), want 503", code, body)
 	}
+}
+
+func TestOrderCreateRequiresOrderCreatePerm(t *testing.T) {
+	verifier, err := auth.NewAPIKeyVerifier(
+		auth.WithKey(auth.APIKeyEntry{Key: "orderkit-no-perm-key-01", Subject: "reader", Perms: []string{"order:read"}}),
+		auth.WithKey(auth.APIKeyEntry{Key: "orderkit-writer-key-001", Subject: "writer", Perms: []string{"order:create"}}),
+	)
+	if err != nil {
+		t.Fatalf("verifier: %v", err)
+	}
+	pool, err := jobs.NewPool(jobs.WithName("perm-test-jobs"), jobs.WithConcurrency(1), jobs.WithQueueSize(8))
+	if err != nil {
+		t.Fatalf("jobs.NewPool: %v", err)
+	}
+	if err := pool.Register("send-coupon", func(context.Context, jobs.Job) error { return nil }); err != nil {
+		t.Fatalf("register job: %v", err)
+	}
+	if _, err := pool.Bind(context.Background()); err != nil {
+		t.Fatalf("pool bind: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = pool.Serve(context.Background())
+	}()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = pool.Drain(ctx)
+		<-done
+	})
+
+	srv, err := httpx.New(httpx.WithAuthVerifier(verifier))
+	if err != nil {
+		t.Fatalf("httpx.New: %v", err)
+	}
+	(&orderService{logger: defaultTestLogger(), pool: pool}).Routes(srv)
+	if err := srv.Build(); err != nil {
+		t.Fatalf("srv.Build: %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	postOrder := func(key string) int {
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/v1/orders", strings.NewReader(`{"sku":"sku-1","qty":1}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-API-Key", key)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := postOrder("orderkit-no-perm-key-01"); code != http.StatusForbidden {
+		t.Fatalf("POST /v1/orders without order:create perm: got %d, want 403", code)
+	}
+	if code := postOrder("orderkit-writer-key-001"); code != http.StatusOK {
+		t.Fatalf("POST /v1/orders with order:create perm: got %d, want 200", code)
+	}
+}
+
+func defaultTestLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }

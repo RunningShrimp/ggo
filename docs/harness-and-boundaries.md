@@ -81,7 +81,7 @@ func (res *ResponseAssertion) Decode(target any) *ResponseAssertion
 | `GGO010` | 跨传输鉴权显式性 | gRPC、Connect 或 MQ 处理器注册未声明显式鉴权策略（`WithMethodPolicy` / `Public` / `RequireAuth` / `RequirePerm`） | 非 HTTP 入口遗漏鉴权导致越权访问 |
 | `GGO011` | 事务内出站调用 | 在 `WithinTx` 回调（含辅助函数）内发起 HTTP/gRPC/Connect 网络调用 | 慢下游长持数据库锁拖垮连接池 |
 | `GGO012` | 双写检测 | 同一函数内同时执行数据库写操作与 `spi.Publisher.Publish` | DB 与消息队列状态不一致、消息丢失或幽灵消息 |
-| `GGO013` | 裸协程与池化上下文逃逸 | 未使用 `WaitGroup.Go`/`errgroup.Group.Go` 与 `recover()` 保护裸 `go`，或将 `*httpx.Context` 传入协程 | 协程泄漏、未捕获 panic 崩溃与数据竞态 |
+| `GGO013` | 裸协程与池化上下文逃逸 | 未使用 `WaitGroup.Go`/`errgroup.Group.Go` 与 `recover()` 保护裸 `go`，或在协程中捕获 `http.ResponseWriter`/`*http.Request` | 协程泄漏、未捕获 panic 崩溃与数据竞态 |
 | `GGO014` | OTel 高基数属性 | 在 OTel Meter 调用上使用动态变量、ID 或原始路径作为指标属性 | 遥测指标高基数爆炸 |
 
 ### 3.2 Diff 模式 vs Audit 模式与历史基线治理
@@ -108,7 +108,7 @@ func (res *ResponseAssertion) Decode(target any) *ResponseAssertion
       "line": 24,
       "column": 2,
       "reason": "endpoint POST /v1/orders has no explicit auth policy option",
-      "context": "httpx.Post(srv, \"/v1/orders\", m.createOrder, httpx.Summary(\"create order\"))",
+      "context": "httpx.Post(srv, \"/v1/orders\", m.createOrder, httpx.WithSummary(\"create order\"))",
       "suggested_fix": "Add httpx.RequirePerm(\"order:create\"), httpx.RequireAuth(), or httpx.Public() to endpoint options."
     }
   ]
@@ -137,18 +137,22 @@ func (res *ResponseAssertion) Decode(target any) *ResponseAssertion
 | :--- | :--- | :--- |
 | `ggo check [--mode=diff\|audit] [--format=json]` | 内环一站式门禁：编译 + `analyzer` + 变更相关 `go test -race` + 契约漂移检测 | `< 3s`（增量内环） |
 | `ggo map --compact [--module=order] [--format=json\|md]` | 基于 AST 导出低 Token 体积的模块拓扑、路由契约、权限表与错误码清单 | `< 500ms` |
-| `ggo docs llms [--out=.]` | 从单一事实来源生成 `openapi.json`、`llms.txt`、`llms-full.txt` 与 `/.well-known/skills/index.json` | `< 1s` |
-| `ggo new <app-name>` | 按垂直切片模板初始化企业级应用（自动生成 `<3000` 字符的 `AGENTS.md` 与 `Makefile`） | `< 500ms` |
+| `ggo docs [--out=...] [--otel-weaver] [--weaver-check]` | 从单一事实来源生成 `openapi.json`、`llms.txt` 与可选 OTel Weaver 遥测注册表 | `< 1s` |
+| `ggo new <app-name>` | 按垂直切片模板初始化企业级应用（自动生成 `AGENTS.md` 与 `Makefile`） | `< 500ms` |
+| `ggo add <contrib>` | 按 `contrib/CATALOG.md` 将独立适配器接入目标项目（`--root=DIR`、`--dry-run`） | `< 500ms` |
+| `ggo gen adapter <port> <name>` | 生成符合 `spi` 契约与 `spitest` 的独立适配器骨架 | `< 300ms` |
 | `ggo gen module <name>` | 生成标准垂直切片骨架（`contract.go`、`module.go`、`service.go`、`repo.go`、`<name>_test.go`） | `< 300ms` |
-| `ggo mcp` | 启动本地 stdio MCP Server，向 Coding Agent 提供符号级与门禁工具 | 常驻轻量进程 |
+| `ggo mcp --root .` | 启动官方 `modelcontextprotocol/go-sdk` stdio MCP Server（6 工具） | 常驻轻量进程 |
 
 ### 4.2 内置 MCP Server 工具清单（`ggo mcp`）
 
-为避免 Agent 在大仓中依赖盲目 `grep` 翻页导致上下文塌陷，`ggo mcp` 暴露最小高信噪比工具集：
-1. `ggo_project_map(module?, max_tokens?)`：返回模块依赖图与路由/权限/错误码契约索引。
-2. `ggo_endpoint_inspect(method, path)`：精确返回单个端点的 Req/Resp Schema、鉴权策略、文件行号与关联测试路径。
-3. `ggo_check_diff(paths?)`：执行增量编译、架构边界检查与受影响包的 `-race` 测试，返回结构化诊断。
-4. `ggo_run_behavior_test(module, test_pattern?)`：运行指定垂直切片的内存端到端测试并折叠无关日志，仅返回失败断言与上下文片段。
+为避免 Agent 在大仓中依赖盲目 `grep` 翻页导致上下文塌陷，`ggo mcp` 暴露 6 个最小高信噪比工具：
+1. `ggo_check`：运行 `analyzer` 静态门禁（`mode`: `diff`|`audit`，可选 `base`）。
+2. `ggo_map`：基于 AST/types 导出路由、鉴权、错误与模块依赖图（可选 `module`、`snapshot`）。
+3. `ggo_delta`：在受限根目录内执行双向 OpenAPI 3.1.0 契约 diff（`old`、`new`）。
+4. `ggo_run_behavior_test`：执行 `go test -race -count=1 <target>` 并折叠无关输出。
+5. `ggo_contract_snapshot`：读取受限根目录内的 OpenAPI 3.1.0 快照文件。
+6. `ggo_smoke_call`：调用本地回环开发服务，返回 `trace_id`、`status`、`latency_ms`、`content_type`、`body_preview`、`contract_issues` 与 `truncated`。
 
 ### 4.3 零幻觉文档发现协议（AX Discovery）
 

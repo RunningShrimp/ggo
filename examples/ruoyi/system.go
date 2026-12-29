@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -290,7 +289,7 @@ type UserAddReq struct {
 	DeptID      int64   `json:"deptId"`
 	UserName    string  `json:"userName" validate:"required,min=2,max=30"`
 	NickName    string  `json:"nickName" validate:"required,min=1,max=30"`
-	Password    string  `json:"password" validate:"min=5,max=20"`
+	Password    string  `json:"password" validate:"omitempty,min=5,max=20"`
 	Status      string  `json:"status"`
 	Email       string  `json:"email"`
 	Phonenumber string  `json:"phonenumber"`
@@ -300,8 +299,8 @@ type UserAddReq struct {
 }
 
 func (s *Store) addUser(ctx context.Context, req *UserAddReq) (*R, error) {
-	if slices.Contains(req.RoleIDs, 1) && !isSuperAdmin(ctx) {
-		return nil, errAdminProtected
+	if err := s.checkAssignRolesAllowed(ctx, req.RoleIDs); err != nil {
+		return nil, err
 	}
 	var exists int64
 	if err := s.db.QueryRowContext(ctx,
@@ -397,8 +396,11 @@ func (s *Store) getUser(ctx context.Context, req *UserGetReq) (*UserGetResp, err
 }
 
 func (s *Store) editUser(ctx context.Context, req *UserBody) (*R, error) {
-	if req.UserID == 1 || (slices.Contains(req.RoleIDs, 1) && !isSuperAdmin(ctx)) {
+	if req.UserID == 1 {
 		return nil, errAdminProtected
+	}
+	if err := s.checkAssignRolesAllowed(ctx, req.RoleIDs); err != nil {
+		return nil, err
 	}
 	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
 		exec := sqltx.Executor(txCtx, s.db)
@@ -439,12 +441,18 @@ func (s *Store) delUser(ctx context.Context, req *UserDelReq) (*R, error) {
 			return nil, errAdminProtected
 		}
 	}
-	for _, id := range ids {
-		if _, err := s.db.ExecContext(ctx,
-			`UPDATE sys_user SET del_flag = '2', update_by = ?, update_time = ? WHERE user_id = ?`,
-			userName(ctx), nowSeconds(), id); err != nil {
-			return nil, fmt.Errorf("ruoyi: delete user: %w", err)
+	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		for _, id := range ids {
+			if _, err := exec.ExecContext(txCtx,
+				`UPDATE sys_user SET del_flag = '2', update_by = ?, update_time = ? WHERE user_id = ?`,
+				userName(txCtx), nowSeconds(), id); err != nil {
+				return fmt.Errorf("ruoyi: delete user: %w", err)
+			}
 		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return rc(), nil
 }
@@ -496,6 +504,75 @@ type RoleBody struct {
 	Status    string  `json:"status"`
 	Remark    string  `json:"remark"`
 	MenuIDs   []int64 `json:"menuIds"`
+}
+
+func (s *Store) checkAssignRolesAllowed(ctx context.Context, roleIDs []int64) error {
+	if isSuperAdmin(ctx) || len(roleIDs) == 0 {
+		return nil
+	}
+	placeholders := make([]string, 0, len(roleIDs))
+	args := make([]any, 0, len(roleIDs))
+	for _, rid := range roleIDs {
+		if rid == 1 {
+			return errAdminProtected
+		}
+		var roleKey string
+		err := s.db.QueryRowContext(ctx, `SELECT role_key FROM sys_role WHERE role_id = ?`, rid).Scan(&roleKey)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errRoleNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("ruoyi: query role %d: %w", rid, err)
+		}
+		if roleKey == "admin" {
+			return errAdminProtected
+		}
+		placeholders = append(placeholders, "?")
+		args = append(args, rid)
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT DISTINCT menu_id FROM sys_role_menu WHERE role_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return fmt.Errorf("ruoyi: query assigned role menus: %w", err)
+	}
+	defer rows.Close()
+	var menuIDs []int64
+	for rows.Next() {
+		var mid int64
+		if err := rows.Scan(&mid); err != nil {
+			return fmt.Errorf("ruoyi: scan assigned role menu: %w", err)
+		}
+		menuIDs = append(menuIDs, mid)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("ruoyi: assigned role menus rows: %w", err)
+	}
+	return s.checkRoleMenusAllowed(ctx, menuIDs)
+}
+
+func (s *Store) checkMenuPermAllowed(ctx context.Context, perm string) error {
+	perm = strings.TrimSpace(perm)
+	if isSuperAdmin(ctx) || perm == "" {
+		return nil
+	}
+	userID, err := strconv.ParseInt(userName(ctx), 10, 64)
+	if err != nil {
+		return fmt.Errorf("ruoyi: parse user id: %w", err)
+	}
+	n, err := queryInt64(ctx, s.db,
+		`SELECT COUNT(1) FROM sys_menu m
+		 JOIN sys_role_menu rm ON rm.menu_id = m.menu_id
+		 JOIN sys_user_role ur ON ur.role_id = rm.role_id
+		 JOIN sys_role r ON r.role_id = ur.role_id
+		 WHERE ur.user_id = ? AND r.status = '0' AND r.del_flag = '0' AND m.status = '0' AND m.perms = ?`,
+		userID, perm)
+	if err != nil {
+		return fmt.Errorf("ruoyi: check caller perm: %w", err)
+	}
+	if n == 0 {
+		return errAdminProtected
+	}
+	return nil
 }
 
 func (s *Store) checkRoleMenusAllowed(ctx context.Context, menuIDs []int64) error {
@@ -637,12 +714,18 @@ func (s *Store) delRole(ctx context.Context, req *RoleDelReq) (*R, error) {
 			return &R{}, contract.NewError(contract.KindForbidden, "", "不允许操作内置管理员角色")
 		}
 	}
-	for _, id := range ids {
-		if _, err := s.db.ExecContext(ctx,
-			`UPDATE sys_role SET del_flag = '2', update_by = ?, update_time = ? WHERE role_id = ?`,
-			userName(ctx), nowSeconds(), id); err != nil {
-			return nil, fmt.Errorf("ruoyi: delete role: %w", err)
+	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		for _, id := range ids {
+			if _, err := exec.ExecContext(txCtx,
+				`UPDATE sys_role SET del_flag = '2', update_by = ?, update_time = ? WHERE role_id = ?`,
+				userName(txCtx), nowSeconds(), id); err != nil {
+				return fmt.Errorf("ruoyi: delete role: %w", err)
+			}
 		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return rc(), nil
 }
@@ -706,6 +789,9 @@ type MenuBody struct {
 }
 
 func (s *Store) addMenu(ctx context.Context, req *MenuBody) (*R, error) {
+	if err := s.checkMenuPermAllowed(ctx, req.Perms); err != nil {
+		return nil, err
+	}
 	if _, err := s.db.ExecContext(ctx,
 		`INSERT INTO sys_menu (menu_name, parent_id, order_num, path, component, menu_type, visible, status, perms, icon, create_by, create_time)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -738,6 +824,24 @@ func (s *Store) getMenu(ctx context.Context, req *MenuGetReq) (*MenuR, error) {
 func (s *Store) editMenu(ctx context.Context, req *MenuBody) (*R, error) {
 	if req.MenuID == req.ParentID {
 		return &R{}, contract.NewError(contract.KindInvalidArgument, "", "修改菜单失败，上级菜单不能选择自己")
+	}
+	if err := s.checkMenuPermAllowed(ctx, req.Perms); err != nil {
+		return nil, err
+	}
+	seen := map[int64]bool{req.MenuID: true}
+	for cur := req.ParentID; cur > 0; {
+		if seen[cur] {
+			return &R{}, contract.NewError(contract.KindInvalidArgument, "", "修改菜单失败，上级菜单不能是自己的子菜单")
+		}
+		seen[cur] = true
+		var next int64
+		if err := s.db.QueryRowContext(ctx, `SELECT parent_id FROM sys_menu WHERE menu_id = ?`, cur).Scan(&next); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return &R{}, errMenuNotFound
+			}
+			return nil, fmt.Errorf("ruoyi: check menu parent: %w", err)
+		}
+		cur = next
 	}
 	if _, err := s.db.ExecContext(ctx,
 		`UPDATE sys_menu SET menu_name = ?, parent_id = ?, order_num = ?, path = ?, component = ?, menu_type = ?, visible = ?, status = ?, perms = ?, icon = ?, update_by = ?, update_time = ?
@@ -854,13 +958,97 @@ func (s *Store) editDept(ctx context.Context, req *DeptBody) (*R, error) {
 	if req.DeptID == req.ParentID {
 		return &R{}, contract.NewError(contract.KindInvalidArgument, "", "修改部门失败，上级部门不能是自己")
 	}
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE sys_dept SET parent_id = ?, dept_name = ?, order_num = ?, leader = ?, status = ?, update_by = ?, update_time = ?
-		 WHERE dept_id = ? AND del_flag = '0'`,
-		req.ParentID, req.DeptName, req.OrderNum, req.Leader, req.Status, userName(ctx), nowSeconds(), req.DeptID); err != nil {
-		return nil, fmt.Errorf("ruoyi: update dept: %w", err)
+	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		var oldAncestors string
+		err := exec.QueryRowContext(txCtx,
+			`SELECT ancestors FROM sys_dept WHERE dept_id = ? AND del_flag = '0'`, req.DeptID).Scan(&oldAncestors)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errDeptNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("ruoyi: load dept ancestors: %w", err)
+		}
+		newAncestors := "0"
+		if req.ParentID > 0 {
+			var parentAncestors string
+			err := exec.QueryRowContext(txCtx,
+				`SELECT ancestors FROM sys_dept WHERE dept_id = ? AND del_flag = '0'`, req.ParentID).Scan(&parentAncestors)
+			if errors.Is(err, sql.ErrNoRows) {
+				return errDeptNotFound
+			}
+			if err != nil {
+				return fmt.Errorf("ruoyi: load parent dept ancestors: %w", err)
+			}
+			idStr := strconv.FormatInt(req.DeptID, 10)
+			if strings.Contains(","+parentAncestors+",", ","+idStr+",") {
+				return contract.NewError(contract.KindInvalidArgument, "", "修改部门失败，上级部门不能是自己的子部门")
+			}
+			newAncestors = parentAncestors + "," + strconv.FormatInt(req.ParentID, 10)
+		}
+		if _, err := exec.ExecContext(txCtx,
+			`UPDATE sys_dept SET parent_id = ?, ancestors = ?, dept_name = ?, order_num = ?, leader = ?, status = ?, update_by = ?, update_time = ?
+			 WHERE dept_id = ? AND del_flag = '0'`,
+			req.ParentID, newAncestors, req.DeptName, req.OrderNum, req.Leader, req.Status, userName(txCtx), nowSeconds(), req.DeptID); err != nil {
+			return fmt.Errorf("ruoyi: update dept: %w", err)
+		}
+		if newAncestors != oldAncestors {
+			if err := recomputeDeptDescendants(txCtx, exec, req.DeptID, oldAncestors, newAncestors); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return rc(), nil
+}
+
+type deptDescRow struct {
+	id  int64
+	anc string
+}
+
+func loadDeptDescendants(ctx context.Context, exec sqltx.DBTX, oldPrefix string) ([]deptDescRow, error) {
+	rows, err := exec.QueryContext(ctx,
+		`SELECT dept_id, ancestors FROM sys_dept WHERE ancestors = ? OR ancestors LIKE ?`,
+		oldPrefix, oldPrefix+",%")
+	if err != nil {
+		return nil, fmt.Errorf("ruoyi: query descendant depts: %w", err)
+	}
+	defer rows.Close()
+	var descendants []deptDescRow
+	for rows.Next() {
+		var d deptDescRow
+		if err := rows.Scan(&d.id, &d.anc); err != nil {
+			return nil, fmt.Errorf("ruoyi: scan descendant dept: %w", err)
+		}
+		descendants = append(descendants, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("ruoyi: descendant dept rows: %w", err)
+	}
+	return descendants, nil
+}
+
+func recomputeDeptDescendants(
+	ctx context.Context, exec sqltx.DBTX, deptID int64, oldAncestors, newAncestors string,
+) error {
+	idStr := strconv.FormatInt(deptID, 10)
+	oldPrefix := oldAncestors + "," + idStr
+	newPrefix := newAncestors + "," + idStr
+	descendants, err := loadDeptDescendants(ctx, exec, oldPrefix)
+	if err != nil {
+		return err
+	}
+	for _, d := range descendants {
+		updated := newPrefix + strings.TrimPrefix(d.anc, oldPrefix)
+		if _, err := exec.ExecContext(ctx,
+			`UPDATE sys_dept SET ancestors = ? WHERE dept_id = ?`, updated, d.id); err != nil {
+			return fmt.Errorf("ruoyi: update descendant ancestors: %w", err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) delDept(ctx context.Context, req *DeptGetReq) (*R, error) {

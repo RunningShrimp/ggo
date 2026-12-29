@@ -1,6 +1,8 @@
 # 详细设计 04：安全基线、并发模型与性能工程规范
 
-- 状态：Detailed Design v1.0
+> **历史文档说明**：本文档反映 pre-v0.5 时期的设计，当前 24 模块安全基线、规则与基准命令请以 [docs/architecture.md](../architecture.md) 与 [docs/core-api-spec.md](../core-api-spec.md) 为准。
+
+- 状态：Detailed Design v1.0 (pre-v0.5 历史参考)
 - 目标：确保 `gGo` 框架自身及基于其构建的企业服务在默认配置下即具备生产级安全性、零竞态并发鲁棒性与可度量的高性能。
 
 ---

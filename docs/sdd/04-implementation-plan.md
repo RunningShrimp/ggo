@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go 1.26.0+（工具链 Go 1.27.5）、`net/http` (`ServeMux` / `ResponseController`)、`log/slog`、`os.Root`、`testing/synctest`、`golang.org/x/tools/go/analysis`、`github.com/modelcontextprotocol/go-sdk/mcp`、`gopkg.in/yaml.v3`、`nacos-sdk-go/v2`、`go.opentelemetry.io/otel`、`prometheus/client_golang`、`jackc/pgx/v5`、`nats.go`、`go-redis/v9`、`google.golang.org/grpc`。
 
-**Spec:** [架构宪法](constitution.md) · [规格 01：core 与 SPI](01-core-host-and-spi-spec.md) · [规格 02：kit、contrib 与生态](02-kit-contrib-and-ecosystem-spec.md) · [规格 03：工具链、安全与评测](03-harness-security-and-eval-spec.md) · [审查报告 v0.5](../architecture-review-v0.5.md)
+**Spec:** [架构宪法](constitution.md) · [规格 01：core 与 SPI](01-core-host-and-spi-spec.md) · [规格 02：kit、contrib 与生态](02-kit-contrib-and-ecosystem-spec.md) · [规格 03：工具链、安全与评测](03-harness-security-and-eval-spec.md) · [审查报告 v0.5](../archive/architecture-review-v0.5.md)
 
 ## Global Constraints
 

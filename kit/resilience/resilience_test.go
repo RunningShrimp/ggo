@@ -190,8 +190,13 @@ func TestRetryRejectsNegativeDelayAndOutboundDeadlineBudget(t *testing.T) {
 	shortCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(shortCtx, http.MethodGet, srv.URL, nil)
-	if _, err := rt.RoundTrip(req); !errors.Is(err, context.DeadlineExceeded) {
+	if resp, err := rt.RoundTrip(req); !errors.Is(err, context.DeadlineExceeded) {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		t.Fatalf("expected DeadlineExceeded for low budget, got %v", err)
+	} else if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("expected 0 hits on low budget, got %d", hits.Load())
@@ -391,6 +396,9 @@ func TestOutboundRoundTripClearsClosedResponseBeforeNextAttemptError(t *testing.
 	req.GetBody = func() (io.ReadCloser, error) { return nil, getBodyErr }
 
 	resp, err := rt.RoundTrip(req)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if !errors.Is(err, getBodyErr) {
 		t.Fatalf("err = %v, want %v", err, getBodyErr)
 	}
@@ -535,6 +543,9 @@ func TestRetryNilFnCircuitOpenAndRetryStatusWithCustomPredicate(t *testing.T) {
 	}
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com", nil)
 	resp, err := rt.RoundTrip(req)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if err != nil || resp.StatusCode != http.StatusOK || hits.Load() != 2 {
 		t.Fatalf("503 not retried with custom predicate: hits=%d resp=%v err=%v", hits.Load(), resp, err)
 	}
@@ -695,11 +706,21 @@ func TestRetryAndOutboundHardening(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := plainRT.RoundTrip(nil); err == nil {
+	if resp, err := plainRT.RoundTrip(nil); err == nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		t.Fatal("nil request accepted")
+	} else if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
 	}
-	if _, err := plainRT.RoundTrip(&http.Request{}); err == nil {
+	if resp, err := plainRT.RoundTrip(&http.Request{}); err == nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		t.Fatal("nil URL accepted")
+	} else if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
 	}
 
 	// HTTP 500 counts as breaker failure (without retry) and exposes HTTPStatusError (not unexported sentinel).
@@ -743,8 +764,13 @@ func TestRetryAndOutboundHardening(t *testing.T) {
 	// Early ErrCircuitOpen and DeadlineExceeded must close req.Body.
 	openBody := &trackingBody{Reader: strings.NewReader("payload")}
 	openReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://example.com", openBody)
-	if _, err := rt500.RoundTrip(openReq); !errors.Is(err, resilience.ErrCircuitOpen) {
+	if resp, err := rt500.RoundTrip(openReq); !errors.Is(err, resilience.ErrCircuitOpen) {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		t.Fatalf("expected ErrCircuitOpen, got %v", err)
+	} else if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
 	}
 	if openBody.closed.Load() != 1 {
 		t.Fatalf("req.Body not closed on ErrCircuitOpen: closed=%d", openBody.closed.Load())
@@ -766,15 +792,25 @@ func TestRetryAndOutboundHardening(t *testing.T) {
 	bCtx, bCancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
 	defer bCancel()
 	bReq, _ := http.NewRequestWithContext(bCtx, http.MethodGet, "http://example.com", nil)
-	if _, err := rtBudget.RoundTrip(bReq); !errors.Is(err, context.DeadlineExceeded) || budgetHits.Load() != 1 {
+	if resp, err := rtBudget.RoundTrip(bReq); !errors.Is(err, context.DeadlineExceeded) || budgetHits.Load() != 1 {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		t.Fatalf("minBudget not enforced on attempt 2: hits=%d err=%v", budgetHits.Load(), err)
+	} else if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
 	}
 	lowBody := &trackingBody{Reader: strings.NewReader("x")}
 	lowCtx, lowCancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 	defer lowCancel()
 	lowReq, _ := http.NewRequestWithContext(lowCtx, http.MethodPost, "http://example.com", lowBody)
-	if _, err := rtBudget.RoundTrip(lowReq); !errors.Is(err, context.DeadlineExceeded) || lowBody.closed.Load() != 1 {
+	if resp, err := rtBudget.RoundTrip(lowReq); !errors.Is(err, context.DeadlineExceeded) || lowBody.closed.Load() != 1 {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		t.Fatalf("req.Body not closed on low budget: closed=%d err=%v", lowBody.closed.Load(), err)
+	} else if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
 	}
 
 	// Transient transport errors, attempt-scoped DeadlineExceeded, empty method, and http.NoBody retry cleanly.

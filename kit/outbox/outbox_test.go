@@ -127,6 +127,27 @@ func TestOutboxSQLStore_SQLiteTimestampFormatFencingAndInbox(t *testing.T) {
 		strings.Contains(outbox.SQLiteSchema(), "CURRENT_TIMESTAMP") {
 		t.Fatalf("sqlite schema defaults do not match sqliteTimeLayout:\n%s", outbox.SQLiteSchema())
 	}
+
+	// Reschedule fences against wall-clock time.Now().UTC(), unaffected by a skewed Claim timestamp.
+	past := time.Date(2026, 11, 29, 12, 34, 56, 0, time.UTC)
+	if _, err := s.Claim(t.Context(), outbox.ClaimRequest{OwnerID: "o1", Limit: 1, LeaseTTL: time.Minute, Now: past}); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now().UTC()
+	if err := s.Reschedule(t.Context(), "1", "o1", 2, past.Add(time.Hour), "retry-past"); err != nil {
+		t.Fatal(err)
+	}
+	after := time.Now().UTC()
+	cc.mu.Lock()
+	fenceStr, _ := cc.args[len(cc.args)-1][6].Value.(string)
+	cc.mu.Unlock()
+	fenceTS, err := time.Parse("2006-01-02T15:04:05.000000000Z", fenceStr)
+	if err != nil {
+		t.Fatalf("parse fence timestamp %q: %v", fenceStr, err)
+	}
+	if fenceTS.Before(before) || fenceTS.After(after) {
+		t.Fatalf("Reschedule fence %v outside wall-clock [%v, %v]", fenceTS, before, after)
+	}
 	cc.mu.Lock()
 	cc.affErr = errors.New("rows affected failed")
 	cc.mu.Unlock()

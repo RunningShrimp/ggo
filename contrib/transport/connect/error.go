@@ -50,7 +50,8 @@ func ToConnectError(err error, mapper contract.ErrorMapper) *connect.Error {
 			case connect.CodeInvalidArgument, connect.CodeUnauthenticated, connect.CodePermissionDenied,
 				connect.CodeNotFound, connect.CodeAlreadyExists, connect.CodeResourceExhausted,
 				connect.CodeFailedPrecondition, connect.CodeAborted, connect.CodeOutOfRange, connect.CodeUnimplemented:
-				if err == connErr {
+				// Only pass through a direct *connect.Error; wrapped downstream errors must be sanitized.
+				if err == connErr { //nolint:errorlint // intentional pointer identity check to reject wrapped errors
 					return connErr
 				}
 			}

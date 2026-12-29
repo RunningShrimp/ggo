@@ -1,12 +1,12 @@
 # gGo v0.5 / v1.0 SDD（规格驱动开发）文档体系索引
 
-本目录将 [gGo v0.5 全面批判性审查报告](../architecture-review-v0.5.md) 转化为可执行、可测试、可机械验证的规格与实施计划。
+本目录将 [gGo v0.5 全面批判性审查报告](../archive/architecture-review-v0.5.md) 转化为可执行、可测试、可机械验证的规格与实施计划。
 
 ## 1. 文档拓扑
 
 ```mermaid
 flowchart TD
-    R["docs/architecture-review-v0.5.md<br/>审查总账与问题基线"] --> C["docs/sdd/constitution.md<br/>架构宪法 (P1-P9 / 多模块 / LOC 天花板)"]
+    R["docs/archive/architecture-review-v0.5.md<br/>审查总账与问题基线"] --> C["docs/sdd/constitution.md<br/>架构宪法 (P1-P9 / 多模块 / SLOC 天花板)"]
     C --> S1["docs/sdd/01-core-host-and-spi-spec.md<br/>core/host, contract, spi, httpx"]
     C --> S2["docs/sdd/02-kit-contrib-and-ecosystem-spec.md<br/>kit/*, contrib/*, Nacos/Java, SDK, Clean Arch"]
     C --> S3["docs/sdd/03-harness-security-and-eval-spec.md<br/>analyzer, cmd/ggo, testkit, 安全/性能/AI 门禁"]
@@ -27,7 +27,7 @@ flowchart TD
 
 1. **需求溯源**：每一次代码提交或 PR 必须引用至少一个 `REQ-*` 编号与一个 `T*.*` 任务编号；未落在规格内的扩展须先更新规格并核对 `constitution.md`。
 2. **先红后绿 TDD**：每个任务必须先编写能复现缺陷或契约的失败测试，确认失败原因准确后再做最小实现。
-3. **宪法硬约束不可绕过**：不得突破 `go.work` 依赖隔离方向、不得新增未经批准的第三方依赖进 `core/` 或 `kit/`、不得突破逐包 LOC 天花板（修订案 A-4：`core ≤ 3,800`、`kit ≤ 4,500`、`analyzer ≤ 1,950`、`cmd/ggo ≤ 4,000`、`testkit ≤ 1,150`，五模块合计 **≤ 15,400** 行；`v0.6-rc` 阶段历史基线为 `≤ 8,050` 行，实测 `7,969` 行）。
+3. **宪法硬约束不可绕过**：不得突破 `go.work` 依赖隔离方向、不得新增未经批准的第三方依赖进 `core/` 或 `kit/`、不得突破逐包 SLOC 天花板（修订案 A-5：`core ≤ 4,000`、`kit ≤ 5,000`、`analyzer ≤ 3,100`、`cmd/ggo ≤ 3,700`、`testkit ≤ 2,400`，五模块合计 **≤ 18,200** SLOC；`v0.6-rc` 阶段历史基线为 `≤ 8,050` 物理行，实测 `7,969` 行）。
 4. **文档即代码同步**：任何公开 API、标签语法、CLI 子命令、退出码或 OpenAPI 行为变更，必须在同一变更集中同步更新对应 SDD 规格与可编译示例测试。
 5. **诚实门禁**：只有本会话新鲜运行的全量命令全部退出 0 且满足对应验收条件，才能将任务或里程碑标记为完成。
 

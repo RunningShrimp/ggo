@@ -23,7 +23,7 @@ class LOCBudget(unittest.TestCase):
         return run
 
     def test_amendment_a5_ceilings(self):
-        limits = {"core": 3800, "kit": 4500, "analyzer": 1950, "cmd/ggo": 4000, "testkit": 1150}
+        limits = {"core": 4000, "kit": 5000, "analyzer": 3100, "cmd/ggo": 3700, "testkit": 2400}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             run = self._setup_repo(root)
@@ -34,7 +34,7 @@ class LOCBudget(unittest.TestCase):
             run("git", "add", ".").check_returncode()
             ok = run(sys.executable, "scripts/check_loc.py")
             self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
-            self.assertIn("total: 15400/15400", ok.stdout)
+            self.assertIn("total: 18200/18200", ok.stdout)
             for mod, count in limits.items():
                 self.assertIn(f"{mod}: {count}/{count}", ok.stdout)
                 with self.subTest(mod=mod):
@@ -92,5 +92,5 @@ class LOCBudget(unittest.TestCase):
             run("git", "add", ".").check_returncode()
             res = run(sys.executable, "scripts/check_loc.py")
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            self.assertIn("core: 16/3800", res.stdout)
-            self.assertIn("total: 20/15400", res.stdout)
+            self.assertIn("core: 16/4000", res.stdout)
+            self.assertIn("total: 20/18200", res.stdout)

@@ -1,23 +1,23 @@
 # gGo
 
-gGo 是一个基于 `net/http` 的模块化 Go Web 与微服务框架（当前版本：`v1.6.0`，多模块 `go.work` 工作区，共 **31** 个独立模块）。
+gGo 是一个基于 `net/http` 的模块化 Go Web 与微服务框架（当前版本：`v1.6.0`，多模块 `go.work` 工作区，共 **24** 个独立模块）。
 
 写一个接口时，你在路由上显式声明访问策略（`httpx.Public`、`httpx.RequireAuth` 或 `httpx.RequirePerm`），在 Go 结构体上通过标签声明绑定来源与校验规则。`core/` 仅依赖 Go 标准库（零第三方依赖、零 `unsafe`），启动期编译绑定与校验计划，热路径保持无反射执行。
 
 ## 多模块工作区布局（`go.work`）
 
-仓库通过 [go.work](go.work) 组织为 31 个单向隔离的 Go 模块（Go `1.26.0` minimum / `1.27.5` toolchain）：
+仓库通过 [go.work](go.work) 组织为 24 个单向隔离的 Go 模块（Go `1.26.0` minimum / `1.27.5` toolchain）：
 
 - **核心层（仅标准库）**：[core/](core/) — 拆分为四个子包：`core/contract`（错误语义与身份主体）、`core/spi`（纯标准库端口接口）、`core/host`（6 阶段生命周期与健康探针编排）、`core/httpx`（安全绑定、校验、中间件、SSE/`Mount` 与路由引擎）。
-- **轻量工具层（仅依赖 `core` + 标准库）**：[kit/](kit/) — `kit/config`、`kit/auth`、`kit/client`、`kit/data`、`kit/defaults`、`kit/obs`、`kit/outbox`、`kit/resilience`、`kit/jobs`。
-- **生态适配器（22 个独立模块，按需引入，完整矩阵见 [contrib/CATALOG.md](contrib/CATALOG.md)）**：
-  - [contrib/config/yaml](contrib/config/yaml/)、[contrib/config/k8s](contrib/config/k8s/)、[contrib/config/koanf](contrib/config/koanf/)、[contrib/config/nacos](contrib/config/nacos/)
-  - [contrib/auth/oidc](contrib/auth/oidc/)、[contrib/flags/openfeature](contrib/flags/openfeature/)
-  - [contrib/obs/otel](contrib/obs/otel/)、[contrib/obs/prom](contrib/obs/prom/)、[contrib/ai](contrib/ai/)
-  - [contrib/openapi](contrib/openapi/)、[contrib/mcp](contrib/mcp/)、[contrib/defaults](contrib/defaults/)
+- **轻量工具层（仅依赖 `core` + 标准库）**：[kit/](kit/) — `kit/config`、`kit/auth`、`kit/client`、`kit/data`、`kit/obs`、`kit/outbox`、`kit/resilience`、`kit/jobs`。
+- **生态适配器（15 个独立模块，按需引入，完整矩阵见 [contrib/CATALOG.md](contrib/CATALOG.md)）**：
+  - [contrib/config/yaml](contrib/config/yaml/)（含可选 `NewK8sSource` 原子卷监听）、[contrib/config/nacos](contrib/config/nacos/)
+  - [contrib/auth/oidc](contrib/auth/oidc/)
+  - [contrib/obs/otel](contrib/obs/otel/)、[contrib/obs/prom](contrib/obs/prom/)
+  - [contrib/openapi](contrib/openapi/)
   - [contrib/registry/etcd](contrib/registry/etcd/)、[contrib/registry/nacos](contrib/registry/nacos/)
   - [contrib/data/pgx](contrib/data/pgx/)
-  - [contrib/broker/kafka](contrib/broker/kafka/)、[contrib/broker/nats](contrib/broker/nats/)、[contrib/broker/watermill](contrib/broker/watermill/)
+  - [contrib/broker/kafka](contrib/broker/kafka/)、[contrib/broker/nats](contrib/broker/nats/)
   - [contrib/resilience/redis](contrib/resilience/redis/)、[contrib/resilience/sentinel](contrib/resilience/sentinel/)
   - [contrib/transport/connect](contrib/transport/connect/)、[contrib/transport/grpc](contrib/transport/grpc/)
 - **工具链与测试（位于运行时依赖链之外）**：[analyzer/](analyzer/)（`GGO001`–`GGO014` 静态规则）、[cmd/ggo/](cmd/ggo/)（CLI、本地开发编排与官方 MCP SDK 服务）、[testkit/](testkit/)（内存 HTTP 测试客户端与 `testkit/spitest` 契约 TCK）。
@@ -123,13 +123,13 @@ OpenAPI 3.1.0 文档默认不随 `core/httpx` 启用；需要对外暴露时，�
 
 | 能力域 | `kit/*`（仅 `core` + stdlib） | `contrib/*`（独立模块） |
 | --- | --- | --- |
-| 配置与特性 | [kit/config](kit/config/)（多层合并、JSON、Env、`secretfile`、递归脱敏、`Dynamic[T].OnChange`） | [contrib/config/yaml](contrib/config/yaml/)、[contrib/config/k8s](contrib/config/k8s/)、[contrib/config/koanf](contrib/config/koanf/)、[contrib/config/nacos](contrib/config/nacos/)、[contrib/flags/openfeature](contrib/flags/openfeature/) |
-| 鉴权 | [kit/auth](kit/auth/)（恒时比对 `APIKeyVerifier`、原子轮换） | [contrib/auth/oidc](contrib/auth/oidc/)（JWT / JWKS / OIDC） |
-| 观测与 AI | [kit/obs](kit/obs/)（`slog` 结构化日志、脱敏、`TraceBuffer`、`AdminServer`、pprof 开关） | [contrib/obs/otel](contrib/obs/otel/)（OpenTelemetry）、[contrib/obs/prom](contrib/obs/prom/)（Prometheus）、[contrib/ai](contrib/ai/)（GenAI 观测 / SSE） |
+| 配置 | [kit/config](kit/config/)（多层合并、JSON、Env、`secretfile`、递归脱敏、`Dynamic[T].OnChange`） | [contrib/config/yaml](contrib/config/yaml/)（含可选 `NewK8sSource`）、[contrib/config/nacos](contrib/config/nacos/) |
+| 鉴权 | [kit/auth](kit/auth/)（恒时比对 `APIKeyVerifier`、原子轮换、RBAC 中间件） | [contrib/auth/oidc](contrib/auth/oidc/)（JWT / JWKS / OIDC） |
+| 观测 | [kit/obs](kit/obs/)（`slog` 结构化日志、脱敏、`AdminServer`、pprof 开关） | [contrib/obs/otel](contrib/obs/otel/)（OpenTelemetry）、[contrib/obs/prom](contrib/obs/prom/)（Prometheus） |
 | 数据与一致性 | [kit/data](kit/data/)（`database/sql` 连接池、事务、`Savepoint`、`sqltx`）、[kit/outbox](kit/outbox/)（事务 Outbox/Inbox/Relay） | [contrib/data/pgx](contrib/data/pgx/)（PostgreSQL `pgxpool`） |
-| 韧性与客户端 | [kit/resilience](kit/resilience/)（分片本地限流、熔断器、重试、幂等中间件）、[kit/client](kit/client/)（`Selector` P2C/WRR、泳道、W3C Baggage 传播） | [contrib/resilience/redis](contrib/resilience/redis/)（Redis `Limiter`/`Locker`）、[contrib/resilience/sentinel](contrib/resilience/sentinel/)（Sentinel 限流） |
-| 异步任务 / 消息 | [kit/jobs](kit/jobs/)（进程内有界重试 `Pool`） | [contrib/broker/kafka](contrib/broker/kafka/)、[contrib/broker/nats](contrib/broker/nats/)（Core/JetStream）、[contrib/broker/watermill](contrib/broker/watermill/) |
-| 传输 / 注册 / 装配 / 契约 | `core/httpx`（`net/http`、SSE、`Mount`）、[kit/defaults](kit/defaults/)（`EnterpriseSuite`） | [contrib/transport/connect](contrib/transport/connect/)、[contrib/transport/grpc](contrib/transport/grpc/)、[contrib/registry/etcd](contrib/registry/etcd/)、[contrib/registry/nacos](contrib/registry/nacos/)、[contrib/openapi](contrib/openapi/)、[contrib/mcp](contrib/mcp/)、[contrib/defaults](contrib/defaults/) |
+| 韧性与客户端 | [kit/resilience](kit/resilience/)（分片本地限流、熔断器、重试、`OutboundRoundTripper`）、[kit/client](kit/client/)（`Selector` P2C/WRR、泳道、W3C Baggage 传播） | [contrib/resilience/redis](contrib/resilience/redis/)（Redis `Limiter`/`Locker`）、[contrib/resilience/sentinel](contrib/resilience/sentinel/)（Sentinel 限流） |
+| 异步任务 / 消息 | [kit/jobs](kit/jobs/)（进程内有界重试 `Pool`） | [contrib/broker/kafka](contrib/broker/kafka/)、[contrib/broker/nats](contrib/broker/nats/)（Core/JetStream） |
+| 传输 / 注册 / 契约 | `core/httpx`（`net/http`、SSE、`Mount`） | [contrib/transport/connect](contrib/transport/connect/)、[contrib/transport/grpc](contrib/transport/grpc/)、[contrib/registry/etcd](contrib/registry/etcd/)、[contrib/registry/nacos](contrib/registry/nacos/)、[contrib/openapi](contrib/openapi/) |
 
 ## 示例项目
 
@@ -148,7 +148,7 @@ OpenAPI 3.1.0 文档默认不随 `core/httpx` 启用；需要对外暴露时，�
 
 | 命令 | 用途 |
 | --- | --- |
-| `ggo dev [status\|down]` | 基于 rootless Podman 编排本地依赖与 Aspire OTLP 面板（`--config=ggo.dev.yaml`） |
+| `ggo dev [compose\|up\|down\|status]` | 生成 `compose.yaml` 并基于 rootless Podman 编排本地依赖（`--config=ggo.dev.yaml`） |
 | `ggo new <app>` | 生成多模块就绪的 Clean Arch 工程骨架 |
 | `ggo add <contrib>` | 将 [contrib/CATALOG.md](contrib/CATALOG.md) 中的适配器接入目标项目（`--root=DIR`、`--dry-run`） |
 | `ggo gen adapter <port> <name>` | 生成符合 `spi` 契约与 `spitest` 测试框架的独立适配器骨架 |
@@ -156,14 +156,13 @@ OpenAPI 3.1.0 文档默认不随 `core/httpx` 启用；需要对外暴露时，�
 | `ggo check [--mode=diff\|audit] [--workspace] [--format=json]` | 运行 `analyzer` 静态门禁（`GGO001`–`GGO014`，支持 `--workspace` 工作区与 `--config=ggo.json`） |
 | `ggo map [--workspace] [--module=...] [--format=json\|md]` | 基于 AST/Types 提取路由、鉴权与依赖图（可选 `--workspace`、`--snapshot`） |
 | `ggo docs [--out=...] [--otel-weaver] [--weaver-check]` | 输出 `openapi.json`、分层 `llms.txt` 与可选 OTel Weaver 遥测注册表 |
-| `ggo sdk gen --lang go\|java\|ts --spec FILE --out DIR` | 封装 `oapi-codegen` / `openapi-generator` 生成客户端 SDK |
 | `ggo delta --kind=openapi\|proto\|asyncapi --old FILE --new FILE` | 双向 OpenAPI 3.1.0、Proto 与 AsyncAPI 契约 diff |
 | `ggo baseline prune` | 清除失效的 `.ggo-baseline.json` 条目 |
-| `ggo mcp --root .` | 通过官方 `modelcontextprotocol/go-sdk` 启动 stdio MCP 服务（含 `ggo_trace_inspect`、`ggo_smoke_call`） |
+| `ggo mcp --root .` | 通过官方 `modelcontextprotocol/go-sdk` 启动 stdio MCP 服务（6 工具，含 `ggo_smoke_call`） |
 
 ## 开发与本地门禁
 
-设计原则是**每一行代码都是负担**。在仓库根目录运行本地全量 CI（遍历全部 31 个模块执行 `gofmt`、`go build`、`go vet`、`golangci-lint` v2、`go test -race -count=1`、`ggo check --mode=audit`、三条依赖边界、`core/` 零 `unsafe` 与 `scripts/check_vuln.sh`）：
+设计原则是**每一行代码都是负担**。在仓库根目录运行本地全量 CI（遍历全部 24 个模块执行 `gofmt`、`go build`、`go vet`、`golangci-lint` v2、`go test -race -count=1`、`ggo check --mode=audit`、三条依赖边界、`core/` 零 `unsafe`、修订案 A-5 SLOC 预算与 `scripts/check_vuln.sh`）：
 
 ```sh
 bash scripts/ci_local.sh

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/kit/client"
 	"google.golang.org/grpc/codes"
 )
@@ -32,7 +33,8 @@ func TestLiveNacosJavaInterop(t *testing.T) {
 	t.Logf("Go discovered Java %s, Go primary %s, grpc.port %d", java, goAddr, grpcPort)
 	ctx, span := d.tp.TracerProvider().Tracer("interop").Start(t.Context(), "go-java-go")
 	defer span.End()
-	ctx = client.ContextWithBaggage(ctx, map[string]string{client.BaggageKeySwimlane: liveLane, client.BaggageKeyTenant: liveTenant})
+	ctx = client.ContextWithBaggage(ctx, map[string]string{client.BaggageKeySwimlane: liveLane})
+	ctx = contract.ContextWithTenant(ctx, liveTenant)
 	d.checkLanes(t, ctx, goAddr, grpcPort)
 	wantTrace := span.SpanContext().TraceID().String()
 	waitLive(t, "Java discovers Go and relays the W3C trace", 30*time.Second, func() error {
@@ -116,7 +118,7 @@ func TestLiveNacosJavaInterop(t *testing.T) {
 
 func TestLiveRelayContract(t *testing.T) {
 	valid := liveRelay{JavaTrace: "0123456789abcdef0123456789abcdef", GoTrace: "0123456789abcdef0123456789abcdef", Endpoint: "http://127.0.0.1:8080", GrpcPort: 9090, MaxItems: 100}
-	valid.JavaBaggage, valid.GoLane, valid.GoTenant = liveBaggage, liveLane, liveTenant
+	valid.JavaBaggage, valid.GoLane, valid.GoTenant = liveBaggage, liveLane, ""
 	for _, tc := range []struct {
 		name   string
 		change func(*liveRelay)
@@ -125,7 +127,7 @@ func TestLiveRelayContract(t *testing.T) {
 		{"Go lost trace", func(r *liveRelay) { r.GoTrace = "" }},
 		{"Java lost baggage", func(r *liveRelay) { r.JavaBaggage = "" }},
 		{"Go crossed swimlanes", func(r *liveRelay) { r.GoLane = "base" }},
-		{"Go lost tenant", func(r *liveRelay) { r.GoTenant = "" }},
+		{"Go accepted untrusted baggage tenant", func(r *liveRelay) { r.GoTenant = liveTenant }},
 		{"wrong endpoint", func(r *liveRelay) { r.Endpoint = "http://127.0.0.1:9090" }},
 		{"missing grpc.port", func(r *liveRelay) { r.GrpcPort = 0 }},
 		{"stale config", func(r *liveRelay) { r.MaxItems = -1 }},

@@ -530,6 +530,13 @@ def run_agent(system, work, prompt, cap_steps, cap_seconds, cap_tokens, task=Non
             gate_turns += 1
         messages.append({"role": "assistant", "content": blocks})
         messages.append({"role": "user", "content": results})
+    if not finished and error is None:
+        if tokens >= cap_tokens:
+            error = "cap"
+        elif time.time() - t0 >= cap_seconds:
+            error = "timeout"
+        elif turns >= cap_steps:
+            error = "steps"
     return {
         **metrics, "turns": turns, "gate_turns": gate_turns, "tokens": tokens,
         "gate_results": gate_results,
@@ -751,7 +758,7 @@ def main():
     except ValueError as exc:
         ap.error(str(exc))
 
-    env = load_env(ROOT / ".env")
+    env = {**load_env(ROOT / ".env"), **os.environ}
     if opts.channel == "glm":
         keys = collect_keys(env, "GLM_API_KEY")
         API = {
@@ -779,7 +786,7 @@ def main():
         API["thinking"] = False
     API["runner_id"] = "openai-loop-v1" if opts.channel == "glm" else "anthropic-loop-v1"
     if not API["base"] or not API["key"] or not API["model"]:
-        print("missing channel env for " + opts.channel + " in .env", file=sys.stderr)
+        print("missing channel env for " + opts.channel + " in environment or .env", file=sys.stderr)
         return 2
 
     tasks_path = Path(opts.tasks) if os.path.isabs(opts.tasks) else ROOT / opts.tasks

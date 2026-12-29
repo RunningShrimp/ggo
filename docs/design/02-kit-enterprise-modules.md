@@ -1,6 +1,8 @@
 # 详细设计 02：`kit/*` 企业级标准件设计
 
-- 状态：Detailed Design v1.0
+> **历史文档说明**：本文档反映 pre-v0.5 时期的设计，当前 24 模块 `kit/*` 与 `contrib/*` API 请以 [docs/architecture.md](../architecture.md) 与 [docs/core-api-spec.md](../core-api-spec.md) 为准。
+
+- 状态：Detailed Design v1.0 (pre-v0.5 历史参考)
 - 所属层级：Layer 1（各子包独立解耦，仅依赖 `core/` 与少量成熟稳定的底层标准库/协议 SDK）
 - 设计铁律：有界资源（Limit Everything）、安全默认（Secure by Default）、12-Factor 兼容、构造期 Fail-Fast
 

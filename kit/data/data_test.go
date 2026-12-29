@@ -177,7 +177,7 @@ func TestSQLTXDBTXPrepareContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareContext failed: %v", err)
 	}
-	_ = stmt.Close()
+	defer stmt.Close()
 }
 
 func TestSQLTXExecutorPoolIsolation(t *testing.T) {

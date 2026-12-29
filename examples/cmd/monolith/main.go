@@ -83,6 +83,12 @@ func run(ctx context.Context, logger *slog.Logger, demo bool) error {
 	if err != nil {
 		return err
 	}
+	ownedByHost := false
+	defer func() {
+		if !ownedByHost {
+			_ = db.OnStop(context.WithoutCancel(ctx))
+		}
+	}()
 	corp, err := corpdemo.New(corpdemo.WithToken(corpToken))
 	if err != nil {
 		return err
@@ -116,7 +122,7 @@ func run(ctx context.Context, logger *slog.Logger, demo bool) error {
 		httpx.WithLogger(logger),
 		httpx.WithAuthVerifier(verifier),
 		httpx.WithErrorMapper(order.ErrorMapper),
-		httpx.WithPostAuthMiddleware(pm.Middleware()),
+		httpx.WithMiddleware(pm.Middleware()),
 	)
 	if err != nil {
 		return err
@@ -182,6 +188,7 @@ func run(ctx context.Context, logger *slog.Logger, demo bool) error {
 	if err != nil {
 		return err
 	}
+	ownedByHost = true
 	hostRef.Store(h)
 	return h.Run(ctx)
 }

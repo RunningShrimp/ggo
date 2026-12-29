@@ -230,7 +230,7 @@ func (s *Server) recoverMw(next http.Handler) http.Handler {
 			if rec == nil {
 				return
 			}
-			if rec == http.ErrAbortHandler {
+			if err, ok := rec.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 				panic(rec)
 			}
 			s.logger.ErrorContext(r.Context(), "panic recovered",

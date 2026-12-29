@@ -106,8 +106,8 @@ def count_sloc(source: str) -> int:
 def main() -> int:
     root = Path(__file__).resolve().parents[1]
     constitution = (root / "docs/sdd/constitution.md").read_text(encoding="utf-8")
-    limits = {"core": 3800, "kit": 4500, "analyzer": 1950, "cmd/ggo": 4000, "testkit": 1150}
-    total_limit = 15400
+    limits = {"core": 4000, "kit": 5000, "analyzer": 3100, "cmd/ggo": 3700, "testkit": 2400}
+    total_limit = 18200
     failed = False
     total = 0
     for module, limit in limits.items():

@@ -14,6 +14,11 @@ linters:
     - unused       # 死代码
     - ineffassign  # 无效赋值
     - misspell     # 拼写
+    - bodyclose    # HTTP 响应体未关闭
+    - rowserrcheck # sql.Rows.Err 未检查
+    - sqlclosecheck # sql.Rows/Stmt 未关闭
+    - errorlint    # errors.Is/As 与 %w 规范
+    - nilerr       # 返回 nil 但 err 非空
   settings:
     errcheck:
       check-type-assertions: false

@@ -100,7 +100,7 @@ func isReservedSmokeHeader(name string) bool {
 	}
 }
 
-func localRequest(req *http.Request) (*http.Response, []byte, error) {
+func localRequest(req *http.Request) (int, string, []byte, error) {
 	client := http.Client{
 		Timeout: 30 * time.Second,
 		Transport: &http.Transport{
@@ -113,11 +113,11 @@ func localRequest(req *http.Request) (*http.Response, []byte, error) {
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return nil, nil, err
+		return 0, "", nil, err
 	}
 	defer func() { _ = res.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	return res, data, err
+	return res.StatusCode, res.Header.Get("Content-Type"), data, err
 }
 
 func (h *harness) toolSmoke(
@@ -157,12 +157,12 @@ func (h *harness) toolSmoke(
 	out.TraceID = fmt.Sprintf("%x", ids[:16])
 	req.Header.Set("traceparent", fmt.Sprintf("00-%s-%x-01", out.TraceID, ids[16:]))
 	start := time.Now()
-	res, body, err := localRequest(req)
+	status, contentType, body, err := localRequest(req)
 	if err != nil {
 		return nil, out, err
 	}
 	out.LatencyMs = float64(time.Since(start)) / float64(time.Millisecond)
-	out.Status, out.ContentType = res.StatusCode, res.Header.Get("Content-Type")
+	out.Status, out.ContentType = status, contentType
 	if doc != nil {
 		media, _, _ := mime.ParseMediaType(out.ContentType)
 		if err = doc.CheckResponse(in.Method, u.Path, out.Status, media, body); err != nil {
