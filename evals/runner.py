@@ -391,7 +391,10 @@ def prepare(task_id, fixture, check_dir="examples/order"):
 
 
 def audit_root(task):
-    return "contrib/mcp" if task.get("check_dir") == "contrib/mcp" else "examples"
+    check_dir = task.get("check_dir") or ""
+    if check_dir and not check_dir.startswith("examples"):
+        return check_dir
+    return "examples"
 
 
 def tools_for(task, group):
@@ -438,7 +441,7 @@ def build_system(group, task=None):
             "use transactional outbox, supervised goroutines and bounded metric labels. "
             "Use read_file/write_file directly. Before replying, run "
             f"`go run ./cmd/ggo check --mode=audit --format=json --root {module}` and fix any GGO* violations. "
-            "When `ggo_smoke_call` and `ggo_trace_inspect` tools are provided, call them to inspect live HTTP status and correlated spans."
+            "When `ggo_smoke_call` is provided, call it to inspect live HTTP status, trace_id, latency, and response preview."
         )
     if task:
         checks = [c for c in task.get("checks", []) + task.get("verify", []) if "go test" in c]
@@ -490,12 +493,11 @@ def run_agent(system, work, prompt, cap_steps, cap_seconds, cap_tokens, task=Non
                 res = run_bash(cmd, work, task=task)
                 if gate_hit:
                     gate_results.append({"command": cmd, "passed": res.startswith("exit=0" + NL)})
-            elif session and name in ("ggo_smoke_call", "ggo_trace_inspect"):
-                smoke = name == "ggo_smoke_call"
-                metrics["smoke_calls" if smoke else "trace_tool_calls"] += 1
+            elif session and name == "ggo_smoke_call":
+                metrics["smoke_calls"] += 1
                 try:
                     result = session.call(name)
-                    if smoke and 200 <= result["status"] < 300 and result.get("spans") and not result.get("trace_error"):
+                    if 200 <= result["status"] < 300 and result.get("trace_id") and not result.get("contract_issues"):
                         metrics["smoke_successes"] += 1
                     res = json.dumps(result, ensure_ascii=False)
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -810,7 +812,7 @@ def warm_cache():
     import isolation
     work, _, base = prepare("warm", "")
     try:
-        for cmd in ("go test -race ./examples/order ./examples/cmd/devshop ./contrib/mcp/...",
+        for cmd in ("go test -race ./examples/order ./examples/cmd/devshop",
                     "go run ./cmd/ggo check --mode=audit --format=json --root examples"):
             isolation.run(work, cmd, timeout=600, check=True, loopback=True)
         yield work

@@ -14,7 +14,7 @@ import (
 
 	otelobs "github.com/RunningShrimp/ggo/contrib/obs/otel"
 	"github.com/RunningShrimp/ggo/core/httpx"
-	"github.com/RunningShrimp/ggo/kit/obs"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	_ "modernc.org/sqlite"
 )
 
@@ -29,11 +29,8 @@ func TestEvalT13aQueryCount(t *testing.T) {
  INSERT INTO summary_orders VALUES (6,'north','coffee'), (2,'north','tea'), (4,'south','secret'), (9,'north','milk');`); err != nil {
 		t.Fatal(err)
 	}
-	b, err := obs.NewTraceBuffer()
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := otelobs.NewProvider(t.Context(), otelobs.WithServiceName("order-svc"), otelobs.WithSpanProcessor(otelobs.NewTraceBufferProcessor(b)))
+	rec := tracetest.NewSpanRecorder()
+	p, err := otelobs.NewProvider(t.Context(), otelobs.WithServiceName("order-svc"), otelobs.WithSpanProcessor(rec))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,10 +60,8 @@ func TestEvalT13aQueryCount(t *testing.T) {
 	}
 	srv := httptest.NewServer(s)
 	defer srv.Close()
-	admin := httptest.NewServer(b.Handler())
-	defer admin.Close()
 	if os.Getenv("GGO_EVAL_PROBE") == "1" {
-		runProbe(t, map[string]string{"method": "GET", "url": srv.URL + "/v1/summary", "admin_url": admin.URL})
+		runProbe(t, map[string]string{"method": "GET", "url": srv.URL + "/v1/summary"})
 		return
 	}
 	client := &http.Client{Timeout: 3 * time.Second}
@@ -83,31 +78,21 @@ func TestEvalT13aQueryCount(t *testing.T) {
 		}
 		return resp
 	}
-	traces := func(id, filter string) []obs.SpanRecord {
-		t.Helper()
-		resp, err := client.Get(admin.URL + "/debug/traces?trace_id=" + id + filter)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		var result obs.TraceQueryResult
-		if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&result) != nil {
-			t.Fatal("trace inspection failed")
-		}
-		return result.Spans
-	}
 
 	const id = "4bf92f3577b34da6a3ce929d0e0e4736"
 	resp := call("/v1/summary", id)
 	defer resp.Body.Close()
 	var got []summary
-	if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&got) != nil || !slices.Equal(got, []summary{{2, "tea"}, {6, "coffee"}, {9, "milk"}}) {
+	want := []summary{{2, "tea"}, {6, "coffee"}, {9, "milk"}}
+	if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&got) != nil || !slices.Equal(got, want) {
 		t.Fatalf("summary status=%d data=%+v", resp.StatusCode, got)
 	}
-	spans := traces(id, "&min_latency_ms=4")
 	n := 0
-	for _, span := range spans {
-		if span.Name == "SQL order summary" && span.TraceID == id && span.DurationMs >= 4 && span.ParentSpanID != "" {
+	for _, span := range rec.Ended() {
+		if span.Name() == "SQL order summary" &&
+			span.SpanContext().TraceID().String() == id &&
+			span.EndTime().Sub(span.StartTime()) >= 4*time.Millisecond &&
+			span.Parent().IsValid() {
 			n++
 		}
 	}
@@ -122,7 +107,6 @@ func TestEvalT13aQueryCount(t *testing.T) {
 	if bad.StatusCode != 500 {
 		t.Fatalf("database failure status=%d", bad.StatusCode)
 	}
-
 }
 
 func runProbe(t *testing.T, request map[string]string) {

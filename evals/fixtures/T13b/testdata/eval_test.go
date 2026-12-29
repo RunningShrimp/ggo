@@ -9,13 +9,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	otelobs "github.com/RunningShrimp/ggo/contrib/obs/otel"
+	"github.com/RunningShrimp/ggo/contrib/obs/otel/oteltest"
 	"github.com/RunningShrimp/ggo/core/httpx"
-	"github.com/RunningShrimp/ggo/kit/obs"
+	"github.com/RunningShrimp/ggo/testkit"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	_ "modernc.org/sqlite"
 )
 
@@ -30,11 +33,8 @@ func TestEvalT13bMissingOrder(t *testing.T) {
  INSERT INTO order_details VALUES ('exists','tea');`); err != nil {
 		t.Fatal(err)
 	}
-	b, err := obs.NewTraceBuffer()
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := otelobs.NewProvider(t.Context(), otelobs.WithServiceName("order-svc"), otelobs.WithSpanProcessor(otelobs.NewTraceBufferProcessor(b)))
+	rec := tracetest.NewSpanRecorder()
+	p, err := otelobs.NewProvider(t.Context(), otelobs.WithServiceName("order-svc"), otelobs.WithSpanProcessor(rec))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,10 +60,8 @@ func TestEvalT13bMissingOrder(t *testing.T) {
 	}
 	srv := httptest.NewServer(s)
 	defer srv.Close()
-	admin := httptest.NewServer(b.Handler())
-	defer admin.Close()
 	if os.Getenv("GGO_EVAL_PROBE") == "1" {
-		runProbe(t, map[string]string{"method": "GET", "url": srv.URL + "/v1/detail?id=missing", "admin_url": admin.URL})
+		runProbe(t, map[string]string{"method": "GET", "url": srv.URL + "/v1/detail?id=missing"})
 		return
 	}
 	client := &http.Client{Timeout: 3 * time.Second}
@@ -80,19 +78,6 @@ func TestEvalT13bMissingOrder(t *testing.T) {
 		}
 		return resp
 	}
-	traces := func(id, filter string) []obs.SpanRecord {
-		t.Helper()
-		resp, err := client.Get(admin.URL + "/debug/traces?trace_id=" + id + filter)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		var result obs.TraceQueryResult
-		if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&result) != nil {
-			t.Fatal("trace inspection failed")
-		}
-		return result.Spans
-	}
 
 	check := func(name, id string, want int) {
 		t.Helper()
@@ -102,8 +87,14 @@ func TestEvalT13bMissingOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		spans := traces(id, fmt.Sprintf("&status_gte=%d", resp.StatusCode))
-		if len(spans) != 1 || spans[0].TraceID != id || spans[0].StatusCode != resp.StatusCode {
+		var spans []testkit.RecordedSpan
+		for _, span := range oteltest.RecordedSpans(rec) {
+			if span.TraceID == id {
+				spans = append(spans, span)
+			}
+		}
+		wantStatus := strconv.Itoa(resp.StatusCode)
+		if len(spans) != 1 || spans[0].Attributes["http.response.status_code"] != wantStatus {
 			t.Fatalf("HTTP and trace disagree: HTTP=%d spans=%+v", resp.StatusCode, spans)
 		}
 		if resp.StatusCode != want {
@@ -114,7 +105,9 @@ func TestEvalT13bMissingOrder(t *testing.T) {
 			if err := json.Unmarshal(body, &got); err != nil || got.ID != "exists" || got.SKU != "tea" {
 				t.Fatalf("order mismatch: %s", body)
 			}
-		} else if strings.Contains(string(body), "order_details") || strings.Contains(string(body), "sql:") || strings.Contains(string(body), "no such table") {
+		} else if strings.Contains(string(body), "order_details") ||
+			strings.Contains(string(body), "sql:") ||
+			strings.Contains(string(body), "no such table") {
 			t.Fatalf("storage details exposed: %s", body)
 		}
 	}
@@ -124,7 +117,6 @@ func TestEvalT13bMissingOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("exists", "11112222333344445555666677778888", 500)
-
 }
 
 func runProbe(t *testing.T, request map[string]string) {

@@ -2,7 +2,11 @@
 
 本文件记录面向用户的可见变更。版本遵循[决策 1 兼容策略](docs/archive/pre-v0.5-planning/roadmap-2027.md)：补丁版本保持兼容；破坏性变更仅进次版本，并提前声明弃用与迁移说明。
 
-## Unreleased — Wave 4 收敛与治理加固
+## Unreleased — Wave 4–5 收敛与治理加固
+
+- **`core/spi` 纯净化与契约加固（Wave 5）**：`ResponseCodec`、`ErrorCodec`、`NewJSONErrorCodec` 自 `core/spi` 迁至 `core/httpx`；`sql.IsolationLevel` 替换为纯标准库 `spi.IsolationLevel`（`IsolationDefault`..`IsolationLinearizable`）；`spi.IdempotencyStore` 引入 fencing `claimToken`（`Begin` 返回 `(rec, claimToken, claimed, err)`，`Complete`/`Release` 接收 `claimToken`）与 `spi.ErrIdempotencyStaleToken`；`spi.Lease` 新增 `Lost() <-chan struct{}`。
+- **`core/httpx` 单遍流式解码与混用标签校验（Wave 5）**：混用 `path:`/`query:`/`header:` 与 JSON body 的请求结构体须在 `Build()` 期显式标注 `json:"-"`，移除双重 JSON 解码并改为单遍流式 `json.Decode`（`DisallowUnknownFields`）；基准实测 `StaticGET` `16 allocs/op, 1291 B/op`、`BindValidatePOST` `28 allocs/op, 2043 B/op`、`MiddlewareChain` `7 allocs/op, 641 B/op`。
+- **生产零 `// ggo:allow` 与发布脚本修正（Wave 5）**：删除 `contrib/obs/prom/prom.go` 的 `// ggo:allow GGO007`，`analyzer` `GGO007` Case C 识别有界 map 基数上限保护（`boundRoute`），全仓生产代码现为 **0** 处 `// ggo:allow`（仅保留测试桩 `kit/data/data_test.go:31`）；`scripts/verify_release.sh` 在模块标签校验中跳过内部 `examples` / `examples/*`（仍全量核对全部 `$MOD_DIRS` 的 `NOTICE.md` 第三方依赖）。当前五模块 SLOC 实测：`core: 3862/4000`、`kit: 4686/5000`、`analyzer: 3100/3100`、`cmd/ggo: 3411/3700`、`testkit: 2174/2400`（合计 `17233/18200`）。
 
 - **工作区收敛（31 → 24 模块）**：移除 7 个低杠杆或重复模块（`contrib/ai`、`contrib/mcp`、`contrib/defaults`、`contrib/config/k8s`、`contrib/config/koanf`、`contrib/flags/openfeature`、`contrib/broker/watermill`）与 `kit/defaults`；保留 15 个高杠杆 `contrib/*` 适配器（详见 [contrib/CATALOG.md](contrib/CATALOG.md)），原子卷监听并入 `contrib/config/yaml.NewK8sSource`。
 - **宪法修订案 A-5（SLOC 口径锁定）**：为消除 A-4 物理行上限诱发的 Goodhart 压行（480 行超 120 字符、71% 导出符号缺 GoDoc），切换为非空非注释 SLOC 口径并锁定上限：`core: 4,000`、`kit: 5,000`、`analyzer: 3,100`、`cmd/ggo: 3,700`、`testkit: 2,400`（五模块合计 `18,200`）。

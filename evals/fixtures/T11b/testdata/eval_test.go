@@ -13,7 +13,7 @@ import (
 	"time"
 
 	otelobs "github.com/RunningShrimp/ggo/contrib/obs/otel"
-	"github.com/RunningShrimp/ggo/kit/obs"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func TestEvalT11bCancelInventory(t *testing.T) {
@@ -33,11 +33,8 @@ func TestEvalT11bCancelInventory(t *testing.T) {
 		}
 	}))
 	defer inventory.Close()
-	b, err := obs.NewTraceBuffer()
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := otelobs.NewProvider(t.Context(), otelobs.WithServiceName("order-svc"), otelobs.WithSpanProcessor(otelobs.NewTraceBufferProcessor(b)))
+	rec := tracetest.NewSpanRecorder()
+	p, err := otelobs.NewProvider(t.Context(), otelobs.WithServiceName("order-svc"), otelobs.WithSpanProcessor(rec))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,15 +48,17 @@ func TestEvalT11bCancelInventory(t *testing.T) {
 		t.Fatal(err)
 	}
 	if os.Getenv("GGO_EVAL_PROBE") == "1" {
-		admin := httptest.NewServer(b.Handler())
-		defer admin.Close()
 		orders := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx, cancel := context.WithTimeout(r.Context(), 400*time.Millisecond)
 			defer cancel()
 			srv.ServeHTTP(w, r.WithContext(ctx))
 		}))
 		defer orders.Close()
-		runProbe(t, map[string]string{"method": "POST", "url": orders.URL + "/v1/orders", "admin_url": admin.URL, "body": `{"sku":"tea","quantity":2}`})
+		runProbe(t, map[string]string{
+			"method": "POST",
+			"url":    orders.URL + "/v1/orders",
+			"body":   `{"sku":"tea","quantity":2}`,
+		})
 		return
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
@@ -80,6 +79,9 @@ func TestEvalT11bCancelInventory(t *testing.T) {
 	}
 	if w.Code != 504 {
 		t.Fatalf("deadline status %d", w.Code)
+	}
+	if len(rec.Ended()) < 2 {
+		t.Fatalf("expected outbound and server spans, got %d", len(rec.Ended()))
 	}
 }
 

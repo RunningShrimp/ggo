@@ -282,7 +282,7 @@ class PairedTest(unittest.TestCase):
 
     def test_require_gates_rejects_partial_or_failed_protocol(self):
         ids = [f"T{i:02d}" for i in (1, 2, 3, 4, 5, 6, 8)]
-        ids.extend(f"T{i:02d}{suffix}" for i in (7, 9, 10, 11, 12, 13, 14) for suffix in "ab")
+        ids.extend(f"T{i:02d}{suffix}" for i in (7, 9, 10, 11, 12, 13) for suffix in "ab")
         rows = v3_pairs(ids)
         for bad in (rows[:-2], v3_pairs([*ids[:-1], "unknown"])):
             result = self.report(bad, "--require-gates")

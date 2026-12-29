@@ -9,7 +9,7 @@
 | 编号 | 铁律 | 可机械验证的验收口径 |
 |---|---|---|
 | **P1** | **`core/` 零第三方依赖** | 在仓库外新建独立临时 Go 模块执行 `go get github.com/RunningShrimp/ggo/core` 后，`go list -m all` 除自身与 `core` 模块外含 **0 个外部模块**。 |
-| **P2** | **禁用 `func init()` 与可变包级依赖** | `GGO003` 扫描全仓库生产与测试包（不再局限于 `internal/modules/*`），拦截 `init()` 以及 `*sql.DB`、`*pgxpool.Pool`、`*gorm.DB`、`*sqlx.DB`、`*http.Client`、`*grpc.ClientConn`、redis client、可变包级 `map` 等依赖；唯一允许的测试桩豁免须写成 `// ggo:allow GGO003 <reason>`。 |
+| **P2** | **禁用 `func init()` 与可变包级依赖** | `GGO003` 扫描全仓库生产与测试包（不再局限于 `internal/modules/*`），拦截 `init()` 以及 `*sql.DB`、`*pgxpool.Pool`、`*gorm.DB`、`*sqlx.DB`、`*http.Client`、`*grpc.ClientConn`、redis client、可变包级 `map` 等依赖；唯一允许的测试桩豁免须写成 `// ggo:allow GGO003 <reason>`（全仓生产代码现为 0 处 `// ggo:allow`，仅测试桩 `kit/data/data_test.go:31`）。 |
 | **P3** | **统一带校验函数选项构造器** | 全部带校验的构造器（无论是否 `New*` 前缀）均使用返回 `error` 的选项（`type Option func(*cfg) error`），构造期防御 `nil` option；**禁止保留无人接收的僵尸导出 `*Config` 结构体**。 |
 | **P4** | **显式鉴权与最小暴露面** | 全部业务端点（含 `Raw`）必须显式声明 `Public()`、`RequireAuth()` 或 `RequirePerm(...)`；鉴权通过后 `Principal` 必写入 `r.Context()` 供 `Raw` 与后置中间件读取；业务监听口**默认不挂载** `/docs`、`/docs/openapi.json` 及明细 `/readyz`。 |
 | **P5** | **错误单一处理原则** | 下层以 `%w` 包装返回，边界单次记日志并映射响应，**禁止既记日志又返回，也禁止静默吞错**；`GGO002` 不再豁免 `core/` 且完整识别 `fmt.Errorf("%w")`、`errors.Join` 与命名返回值。 |
@@ -71,14 +71,14 @@ A-4 的物理行硬上限诱发了典型的 Goodhart 压行（删空行、删 Go
 
 在完成可读性排版（`<=120` 字符行宽与完整 GoDoc）及工作区瘦身（**总模块数从 31 收敛至 24**，移除 7 个低杠杆 `contrib/*` 模块与冗余重复实现）后，正式锁定以下 A-5 SLOC 硬上限。P1–P9、零第三方依赖、零 `unsafe` 与跨包隔离拓扑保持不变。
 
-| 模块 | 非测试 Go SLOC 上限 | 主要用途 |
-|---|---:|---|
-| `core/` | **4,000** | 跨传输契约、生命周期和 HTTP 扩展（`contract`/`spi`/`host`/`httpx`） |
-| `kit/` | **5,000** | 客户端治理、配置、Outbox、幂等、鉴权、观测与限流熔断 |
-| `analyzer/` | **3,100** | `GGO001`–`GGO014` 分布式规则与工作区分析 |
-| `cmd/ggo/` | **3,700** | 适配器生成、多服务工具、CLI 与 6 工具 MCP 服务 |
-| `testkit/` | **2,400** | 共享契约测试 `spitest` TCK 与多传输测试助手 |
-| **五模块合计** | **18,200** | 各模块额度独立，不能挪用 |
+| 模块 | 非测试 Go SLOC 上限 | 当前实测 | 主要用途 |
+|---|---:|---:|---|
+| `core/` | **4,000** | 3,862 | 跨传输契约、生命周期和 HTTP 扩展（`contract`/`spi`/`host`/`httpx`） |
+| `kit/` | **5,000** | 4,686 | 客户端治理、配置、Outbox、幂等、鉴权、观测与限流熔断 |
+| `analyzer/` | **3,100** | 3,100 | `GGO001`–`GGO014` 分布式规则与工作区分析 |
+| `cmd/ggo/` | **3,700** | 3,411 | 适配器生成、多服务工具、CLI 与 6 工具 MCP 服务 |
+| `testkit/` | **2,400** | 2,174 | 共享契约测试 `spitest` TCK 与多传输测试助手 |
+| **五模块合计** | **18,200** | **17,233** | 各模块额度独立，不能挪用 |
 
 ### v0.6-rc 历史基线
 

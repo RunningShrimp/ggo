@@ -50,7 +50,6 @@ class SandboxTest(unittest.TestCase):
             test -z "$SECRET_EVAL_CANARY"
             test -z "$HTTP_PROXY"
             test "$GGO_EVAL_PROBE" = 1
-            test "$GGO_DEV_TRACE_PEERS" = loop
             test "$GOPROXY" = off
             printf ok > test
             printf ok > "$HOME/test"
@@ -62,7 +61,7 @@ class SandboxTest(unittest.TestCase):
         with patch.dict(os.environ, SECRET_EVAL_CANARY="not-public"):
             out = self.run_check(command, cwd=self.work / "subdir",
                                  env={**os.environ, "HTTP_PROXY": "http://example.invalid",
-                                      "GGO_EVAL_PROBE": "1", "GGO_DEV_TRACE_PEERS": "loop"})
+                                      "GGO_EVAL_PROBE": "1"})
         self.assertEqual(self.work / "subdir", Path(out.strip()))
         self.assertEqual("ok", (self.work / "subdir" / "test").read_text())
 

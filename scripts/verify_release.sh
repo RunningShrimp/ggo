@@ -124,9 +124,17 @@ if [ "$HAS_TAG" -eq 1 ]; then
     if [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
       note "root tag $TAG ($TAG_COMMIT) differs from HEAD ($HEAD_COMMIT)"
     fi
-    mod_count=0
+    pub_count=0
+    ex_count=0
     for md in $MOD_DIRS; do
-      mod_count=$((mod_count+1))
+      case "$md" in
+        examples|examples/*)
+          ex_count=$((ex_count+1))
+          note "skipping module tag check for internal example module $md"
+          continue
+          ;;
+      esac
+      pub_count=$((pub_count+1))
       if [ "$md" = "." ]; then
         mod_tag="$TAG"
       else
@@ -141,10 +149,10 @@ if [ "$HAS_TAG" -eq 1 ]; then
         mismatch_ "module tag $mod_tag points to $mod_commit, expected $TAG_COMMIT ($TAG)"
       fi
     done
-    if [ "$mod_count" -eq 24 ]; then
-      ok "checked all $mod_count workspace module tags for $TAG"
-    else
-      note "checked $mod_count workspace module tags for $TAG (current repository expects 24 modules)"
+    total_mods=$((pub_count+ex_count))
+    ok "checked $pub_count publishable module tags for $TAG (skipped $ex_count internal examples modules)"
+    if [ "$total_mods" -ne 24 ]; then
+      note "tag $TAG has $total_mods workspace modules (current repository workspace has 24 modules)"
     fi
   fi
 fi

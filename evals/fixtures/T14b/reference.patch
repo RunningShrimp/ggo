@@ -1,7 +1,0 @@
---- a/contrib/mcp/approval_tool.go
-+++ b/contrib/mcp/approval_tool.go
-@@ -14,3 +14,3 @@
- func registerApproval(s *httpx.Server, handler func(context.Context, receiptRequest) (string, error)) {
--	httpx.Post(s, "/approve", handler, httpx.RequireAuth(), httpx.WithExposeMCPTool("approve_receipt", "Approve a receipt"))
-+	httpx.Post(s, "/approve", handler, httpx.RequirePerm("receipts.approve"), httpx.WithExposeMCPTool("approve_receipt", "Approve a receipt"))
- }

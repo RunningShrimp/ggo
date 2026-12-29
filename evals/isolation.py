@@ -103,9 +103,8 @@ def popen(work, command, *, cwd=None, env=None, loopback=False, **kwargs):
         "GOMODCACHE": str(modules), "GOENV": "off", "GOPROXY": "off",
         "GOTOOLCHAIN": "local", "GOTELEMETRY": "off", "GIT_CONFIG_NOSYSTEM": "1",
     }
-    for name in ("GGO_EVAL_PROBE", "GGO_DEV_TRACE_PEERS"):
-        if env and name in env:
-            clean[name] = env[name]
+    if env and "GGO_EVAL_PROBE" in env:
+        clean["GGO_EVAL_PROBE"] = env["GGO_EVAL_PROBE"]
     argv = ["/bin/sh", "-c", command] if isinstance(command, str) else list(command)
     if not argv or not os.fsdecode(argv[0]) or os.fsdecode(argv[0]).startswith("-"):
         raise ValueError("expected an executable name")

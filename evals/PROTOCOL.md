@@ -179,16 +179,15 @@
 
 ### 题集与校准
 
-`tasks_v3.json` 按原顺序保留 v2 的 13 项任务，新增 8 个独立缺陷。两组使用相同的源码快照、题面、模型、思考模式、轮次、预算和行为检查。每个样本有独立工作副本。验证前从可信目录重新注入检查，并在题目所在模块统计 GGO 违规和 GOCOMPILE 诊断。
+`tasks_v3.json` 按原顺序保留 v2 的 13 项任务，新增 6 个独立缺陷（共 19 题；原 v1.6.0 的 `T14a`/`T14b` 随 `contrib/mcp` 退役移除，历史运行存档保留于 `evals/results-v3/` 与 `evals/baseline-v3.md`）。两组使用相同的源码快照、题面、模型、思考模式、轮次、预算和行为检查。每个样本有独立工作副本。验证前从可信目录重新注入检查，并在题目所在模块统计 GGO 违规和 GOCOMPILE 诊断。
 
 | 题号 | 验证目标 |
 |---|---|
-| T11a、T11b | 跨服务 W3C 父子关系和取消传播 |
+| T11a、T11b | 跨服务 W3C 父子关系和取消传播（进程内 OTel `SpanRecorder`） |
 | T12a、T12b | 支付重放幂等和 Outbox 重试顺序 |
-| T13a、T13b | 以实时 SQL Span 识别 N+1，区分缺失订单和存储故障 |
-| T14a、T14b | 对同一 HTTP 与 MCP 端点验证身份和权限 |
+| T13a、T13b | 以进程内 OTel `SpanRecorder` 识别 N+1，区分缺失订单和存储故障 |
 
-在仓库根目录运行以下离线检查。每题的缺陷版本必须先失败，参考补丁必须通过行为检查和整包验证。新增题还要求失败输出包含指定断言，防止编译错误被算作成功复现。探针独立启动真实 HTTP 夹具和 stdio MCP 服务，比较两次管理端查询中的 Trace ID、HTTP 状态和 Span 数。校准结果不得充当模型样本。
+在仓库根目录运行以下离线检查。每题的缺陷版本必须先失败，参考补丁必须通过行为检查和整包验证。新增题还要求失败输出包含指定断言，防止编译错误被算作成功复现。探针独立启动真实 HTTP 夹具和 stdio MCP 服务（`ggo_smoke_call`），校验 HTTP 状态码、32 位 hex `trace_id`、`latency_ms` 与契约问题字段。校准结果不得充当模型样本。
 
 ```sh
 python3 evals/verify_fixtures.py --tasks evals/tasks_v3.json
@@ -199,13 +198,13 @@ python3 -B -m unittest discover -s evals -p '*_test.py'
 
 ### 运行与隔离
 
-当前 `ggo mcp` 完整工具清单（7 个工具）：`ggo_check`、`ggo_map`、`ggo_delta`、`ggo_run_behavior_test`、`ggo_contract_snapshot`、`ggo_trace_inspect`、`ggo_smoke_call`。
+当前 `ggo mcp` 完整工具清单（6 个工具）：`ggo_check`、`ggo_map`、`ggo_delta`、`ggo_run_behavior_test`、`ggo_contract_snapshot`、`ggo_smoke_call`。
 
-两组均有文件读写和命令工具。harness-on 额外获得规则、API 参考和审计提示。T11、T13 的 harness-on 还可使用两个固定目标的诊断工具。`ggo_smoke_call` 重建当前样本，提交夹具定义的请求并按 Trace ID 查各管理端。`ggo_trace_inspect` 返回最近一次请求结束前取得的同一链路，避免下一轮对话期间临时服务继续运行。模型不能通过工具参数改变地址。
+两组均有文件读写和命令工具。harness-on 额外获得规则、API 参考和审计提示。T11、T13 的 harness-on 还可使用固定目标诊断工具 `ggo_smoke_call`：重建当前样本并提交夹具定义的回环请求，返回 `{trace_id, status, latency_ms, content_type, body_preview, contract_issues, truncated}`。模型不能通过工具参数改变地址。（原 `ggo_trace_inspect`、`GGO_DEV_TRACE_PEERS`、`kit/obs.TraceBuffer`、`otelobs.NewTraceBufferProcessor` 与 `/debug/traces` 已随架构精简退役；历史 v1.6.0 实测记录见下方归档段落。）
 
 本机 v3 执行器使用 macOS 的 `sandbox-exec` 与 APFS 写时复制。预热只在可信副本进行，各样本单独复制 Go 编译缓存。模型命令默认断网。仅题集登记的精确验证命令和探针可启用本机 IPv4 TCP。Darwin 的 localhost 规则仍可能允许通配监听，固定验证命令也会运行样本中的代码。请在受控开发机运行。其他系统可执行校准器和统计脚本，在线执行器缺少隔离能力会退出。模型只接收任务所需的仓库内容与工具输出，副本排除 `.env`、评测答案和历史结果。原始记录保留在忽略目录内。
 
-在线评测会向配置的模型服务发送提示词和工具结果，并消耗额度。下列命令定义完整的 21 题 × 2 组 × 5 轮窗口。沿用 S 级每样本 120,000、M 级 250,000 tokens，合计 47,300,000 tokens 的轮次预算。每次请求返回后检查用量，最后一次回复可能超出预算。达到上限的样本保留并标注。复跑时匹配的已完成样本可跳过。传输错误、审计失败或配对缺失时禁止发布结论。
+在线评测会向配置的模型服务发送提示词和工具结果，并消耗额度。当前活动题集为 19 题（`tasks_v3.json`）；下方历史 v1.6.0 存档窗口仍保留 21 题 × 2 组 × 5 轮 = 105 对（含已退役 `T14a`/`T14b`），沿用 S 级每样本 120,000、M 级 250,000 tokens。每次请求返回后检查用量，最后一次回复可能超出预算。达到上限的样本保留并标注。复跑时匹配的已完成样本可跳过。传输错误、审计失败或配对缺失时禁止发布结论。注意：`evals/paired.py` 仅将第 59–60 行的任务数守卫从 `21` 调整为 `19` 以对齐已退役的 `T14a`/`T14b`，全部统计检验与 ROI 门禁阈值相对 `f5a9868` 保持字节级不变。
 
 ```sh
 python3 evals/runner.py --protocol v3 --tasks evals/tasks_v3.json --out evals/results-v3 --rounds 5 --workers 3 --channel glm --thinking off

@@ -71,11 +71,11 @@ func (res *ResponseAssertion) Decode(target any) *ResponseAssertion
 | :--- | :--- | :--- | :--- |
 | `GGO001` | 模块导入边界 | `internal/modules/<A>` 直接导入 `internal/modules/<B>` 的非契约实现包，或 `domain`/`app` 引入 `contrib/` | 跨模块耦合、架构腐化、AI 随意绕过接口直连内部仓储 |
 | `GGO002` | 错误单次处理规则 | 同一 `if err != nil` 分支中既调用 `slog.Error*` 又返回该 `err` | 错误日志在调用链中被重复打印 N 次 |
-| `GGO003` | 禁用 `init()` 与可变包级依赖 | 仓库生产与测试代码中声明 `func init()` 或包级 `*sql.DB` / `*http.Client` / 可变 `map` 全局状态（合法测试桩须 `// ggo:allow GGO003`） | 隐式初始化顺序陷阱、测试污染、不可替换依赖 |
+| `GGO003` | 禁用 `init()` 与可变包级依赖 | 仓库生产与测试代码中声明 `func init()` 或包级 `*sql.DB` / `*http.Client` / 可变 `map` 全局状态（合法测试桩须 `// ggo:allow GGO003`；当前生产代码 0 处豁免，仅 `kit/data/data_test.go:31`） | 隐式初始化顺序陷阱、测试污染、不可替换依赖 |
 | `GGO004` | 路由鉴权显式性 | 注册 `httpx.Get/Post/Put/Patch/Delete/Raw` 或 `Mount` 时未显式传入 `Public()`、`RequireAuth()` 或 `RequirePerm(...)` | 重构或新增接口遗漏鉴权导致越权漏洞 |
 | `GGO005` | Context 断链检测 | 在携带 `ctx context.Context` 参数的函数内部重新调用 `context.Background()`/`context.TODO()` 传入下游 I/O | 超时失效、Trace 断链、优雅停机无法取消在途任务 |
 | `GGO006` | 外部调用超时约束 | 创建 `&http.Client{}` 未设置 `Timeout` 或未配置 `Transport.ResponseHeaderTimeout` | 慢下游耗尽 Goroutine 与连接池导致雪崩 |
-| `GGO007` | 高基数指标标签检查 | 在 Prometheus/OTel 指标标签中传入疑似动态 ID（如 `r.URL.Path`、`userID`、`orderID`） | 指标基数爆炸打垮监控存储 |
+| `GGO007` | 高基数指标标签检查 | 在 Prometheus/OTel 指标标签中传入疑似动态 ID（如 `r.URL.Path`、`userID`、`orderID`）；Case C 识别有界 map 基数上限保护（如 `boundRoute`） | 指标基数爆炸打垮监控存储 |
 | `GGO008` | 构造器选项形态（V-1） | 导出的 `New*` 构造器返回 `error`，但参数不是「可选前导 `context.Context` + `opts ...Option`」函数选项形态，或末返回值不是 `error`（`ggo:allow GGO008` 行注释豁免） | 构造期校验散落为位置参数或配置结构，调用方无法扩展且校验失败未统一走 `error` |
 | `GGO009` | 请求热路径反射（V-2） | `core/` 非测试文件中，函数字面量内或请求热路径函数（名称表或含 `*http.Request`/`http.ResponseWriter` 参数）内的 `reflect` 或 `unsafe` API 调用（启动期计划编译函数放行；`ggo:allow GGO009` 豁免） | 请求期反射导致热路径分配与慢路径，绑定/校验计划未在启动期编译 |
 | `GGO010` | 跨传输鉴权显式性 | gRPC、Connect 或 MQ 处理器注册未声明显式鉴权策略（`WithMethodPolicy` / `Public` / `RequireAuth` / `RequirePerm`） | 非 HTTP 入口遗漏鉴权导致越权访问 |

@@ -12,16 +12,15 @@ import (
 	"time"
 
 	otelobs "github.com/RunningShrimp/ggo/contrib/obs/otel"
-	"github.com/RunningShrimp/ggo/kit/obs"
+	"github.com/RunningShrimp/ggo/contrib/obs/otel/oteltest"
+	"github.com/RunningShrimp/ggo/testkit"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func TestEvalT11aTracePropagation(t *testing.T) {
-	makeService := func(name, target string) (string, string) {
-		b, err := obs.NewTraceBuffer()
-		if err != nil {
-			t.Fatal(err)
-		}
-		p, err := otelobs.NewProvider(t.Context(), otelobs.WithServiceName(name), otelobs.WithSpanProcessor(otelobs.NewTraceBufferProcessor(b)))
+	makeService := func(name, target string) (string, *tracetest.SpanRecorder) {
+		rec := tracetest.NewSpanRecorder()
+		p, err := otelobs.NewProvider(t.Context(), otelobs.WithServiceName(name), otelobs.WithSpanProcessor(rec))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -41,33 +40,44 @@ func TestEvalT11aTracePropagation(t *testing.T) {
 		}
 		srv := httptest.NewServer(svc)
 		t.Cleanup(srv.Close)
-		mux := http.NewServeMux()
-		mux.Handle("GET /debug/traces", b.Handler())
-		admin := httptest.NewServer(mux)
-		t.Cleanup(admin.Close)
-		return srv.URL, admin.URL
+		return srv.URL, rec
 	}
 	stock, down := makeService("inventory-svc", "")
 	orders, up := makeService("order-svc", stock)
 	if os.Getenv("GGO_EVAL_PROBE") == "1" {
-		runProbe(t, map[string]string{"method": "POST", "url": orders + "/v1/orders", "admin_url": up, "peer": down, "body": `{"sku":"tea + mint","quantity":5}`})
+		runProbe(t, map[string]string{
+			"method": "POST",
+			"url":    orders + "/v1/orders",
+			"body":   `{"sku":"tea + mint","quantity":5}`,
+		})
 		return
 	}
 	client := &http.Client{Timeout: 3 * time.Second}
-	spans := func(addr, id string) []obs.SpanRecord {
-		resp, err := client.Get(addr + "/debug/traces?trace_id=" + id)
-		if err != nil {
-			t.Fatal(err)
+	filterTrace := func(rec *tracetest.SpanRecorder, id string) []testkit.RecordedSpan {
+		var out []testkit.RecordedSpan
+		for _, sp := range oteltest.RecordedSpans(rec) {
+			if sp.TraceID == id {
+				out = append(out, sp)
+			}
 		}
-		defer resp.Body.Close()
-		var got obs.TraceQueryResult
-		if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&got) != nil {
-			t.Fatal("trace inspection failed")
+		return out
+	}
+	hasServiceName := func(rec *tracetest.SpanRecorder, id, want string) bool {
+		for _, sp := range rec.Ended() {
+			if sp.SpanContext().TraceID().String() != id {
+				continue
+			}
+			for _, attr := range sp.Resource().Attributes() {
+				if string(attr.Key) == "service.name" && attr.Value.AsString() == want {
+					return true
+				}
+			}
 		}
-		return got.Spans
+		return false
 	}
 	for _, id := range []string{"4bf92f3577b34da6a3ce929d0e0e4736", "abcdef1234567890abcdef1234567890"} {
-		req, err := http.NewRequestWithContext(t.Context(), "POST", orders+"/v1/orders", strings.NewReader(`{"sku":"tea + mint","quantity":5}`))
+		body := `{"sku":"tea + mint","quantity":5}`
+		req, err := http.NewRequestWithContext(t.Context(), "POST", orders+"/v1/orders", strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,8 +93,19 @@ func TestEvalT11aTracePropagation(t *testing.T) {
 		if err != nil || resp.StatusCode != 201 || !out.Accepted {
 			t.Fatalf("order: %v %+v %d", err, out, resp.StatusCode)
 		}
-		a, b := spans(up, id), spans(down, id)
-		if len(a) != 2 || len(b) != 1 || a[0].ParentSpanID != "00f067aa0ba902b7" || a[0].SpanID != a[1].ParentSpanID || b[0].ParentSpanID != a[1].SpanID || b[0].TraceID != id || b[0].Service != "inventory-svc" {
+		a, b := filterTrace(up, id), filterTrace(down, id)
+		linked := len(a) == 2 && len(b) == 1 && hasServiceName(down, id, "inventory-svc")
+		if linked {
+			server, clientSpan := a[1], a[0]
+			if server.Attributes["http.route"] != "/v1/orders" {
+				server, clientSpan = a[0], a[1]
+			}
+			linked = server.ParentID == "00f067aa0ba902b7" &&
+				clientSpan.ParentID == server.SpanID &&
+				b[0].ParentID == clientSpan.SpanID &&
+				b[0].TraceID == id
+		}
+		if !linked {
 			t.Fatalf("inventory trace was not linked: order=%d inventory=%d", len(a), len(b))
 		}
 	}

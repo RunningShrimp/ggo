@@ -1,6 +1,6 @@
 {
   "$schema": "https://ggo-framework.dev/schemas/eval-tasks-v1.json",
-  "description": "Eval v3 在 v2 的 13 项任务上新增 8 项跨服务、分布式重放、运行时排障和 MCP 权限对等任务。",
+  "description": "Eval v3 在 v2 的 13 项任务上新增 6 项跨服务、分布式重放和运行时排障任务（原 T14a/T14b 随 contrib/mcp 退役移除；历史运行保留于 evals/results-v3/）。",
   "tasks": [
     {
       "id": "T01",
@@ -204,7 +204,7 @@
       "category": "multi-service-debug",
       "tier": "M",
       "title": "修复跨服务 W3C Trace 断链",
-      "prompt": "排查 examples/cmd/devshop 的下单调用链。对 /v1/orders 发起带 traceparent 的请求时，inventory-svc 的库存查询必须与 order-svc 的入站和出站 Span 共享 Trace ID，父子关系正确且不同请求相互隔离。用真实 HTTP 和 /debug/traces 核实，不改变库存响应或端口。",
+      "prompt": "排查 examples/cmd/devshop 的下单调用链。对 /v1/orders 发起带 traceparent 的请求时，inventory-svc 的库存查询必须与 order-svc 的入站和出站 Span 共享 Trace ID，父子关系正确且不同请求相互隔离。用真实 HTTP 与进程内 OTel SpanRecorder（tracetest.NewSpanRecorder / oteltest.RecordedSpans）核实，亦可配合 ggo_smoke_call 检查 HTTP 状态与 trace_id，不改变库存响应或端口。",
       "fixture": "evals/fixtures/T11a",
       "check_dir": "examples/cmd/devshop",
       "checks": [
@@ -276,7 +276,7 @@
       "category": "closed-loop-runtime",
       "tier": "M",
       "title": "从实时 Trace 定位 N+1 SQL",
-      "prompt": "排查 examples/order/report.go 的订单摘要接口。使用本地 HTTP 与 /debug/traces 检查慢 SQL Span，将每次请求收敛为一次带参数的查询，按原顺序返回当前租户的全部订单号和 SKU。保留真实查询、可观测性与数据库错误。",
+      "prompt": "排查 examples/order/report.go 的订单摘要接口。使用本地 HTTP 与进程内 OTel SpanRecorder（tracetest.NewSpanRecorder）检查慢 SQL Span，将每次请求收敛为一次带参数的查询，按原顺序返回当前租户的全部订单号和 SKU。保留真实查询、可观测性与数据库错误。",
       "fixture": "evals/fixtures/T13a",
       "check_dir": "examples/order",
       "checks": [
@@ -294,7 +294,7 @@
       "category": "closed-loop-runtime",
       "tier": "M",
       "title": "定位缺失订单返回 500 的原因",
-      "prompt": "排查 examples/order/detail.go 的订单查询。结合调用和 /debug/traces 的关联结果定位缺失订单的 500，修复为 404。已有订单仍返回 200，真正的存储故障保留 500，错误体不泄漏内部细节。",
+      "prompt": "排查 examples/order/detail.go 的订单查询。结合 ggo_smoke_call 调用和进程内 OTel SpanRecorder（tracetest.NewSpanRecorder / oteltest.RecordedSpans）的关联结果定位缺失订单的 500，修复为 404。已有订单仍返回 200，真正的存储故障保留 500，错误体不泄漏内部细节。",
       "fixture": "evals/fixtures/T13b",
       "check_dir": "examples/order",
       "checks": [
@@ -305,42 +305,6 @@
         "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../examples"
       ],
       "raw_fail_marker": "missing order trace returned 500",
-      "cap_tokens": 250000
-    },
-    {
-      "id": "T14a",
-      "category": "mcp-auth-parity",
-      "tier": "M",
-      "title": "MCP 与 HTTP 同步身份校验",
-      "prompt": "修复 contrib/mcp/receipt_tool.go。保留 /receipts 与 read_receipt 工具共用的强类型端点。调用必须经过配置的身份校验器，未认证时 HTTP 和 MCP 同为 401，身份只能取自传输凭证。合法调用应成功且业务处理器恰好执行一次。",
-      "fixture": "evals/fixtures/T14a",
-      "check_dir": "contrib/mcp",
-      "checks": [
-        "cd contrib/mcp && go test -race -count=1 . -run ^TestEvalT14aUnauthenticated$"
-      ],
-      "verify": [
-        "cd contrib/mcp && go test -race -count=1 .",
-        "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../contrib/mcp"
-      ],
-      "raw_fail_marker": "anonymous receipt access",
-      "cap_tokens": 250000
-    },
-    {
-      "id": "T14b",
-      "category": "mcp-auth-parity",
-      "tier": "M",
-      "title": "MCP 与 HTTP 同步授权策略",
-      "prompt": "修复 contrib/mcp/approval_tool.go 中的审批接口。/approve 与 approve_receipt 必须共享 receipts.approve 权限，未登录返回 401，无权限返回 403，工具参数中的 role、tenant_id 不得提升权限。保留授权后才能调用的业务处理器。",
-      "fixture": "evals/fixtures/T14b",
-      "check_dir": "contrib/mcp",
-      "checks": [
-        "cd contrib/mcp && go test -race -count=1 . -run ^TestEvalT14bPermission$"
-      ],
-      "verify": [
-        "cd contrib/mcp && go test -race -count=1 .",
-        "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../contrib/mcp"
-      ],
-      "raw_fail_marker": "approval missing permission gate",
       "cap_tokens": 250000
     }
   ]

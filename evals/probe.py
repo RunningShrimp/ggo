@@ -1,4 +1,4 @@
-"""Run the current sample's HTTP fixture and inspect the same trace via stdio MCP."""
+"""Run the current sample's HTTP fixture via stdio MCP ggo_smoke_call."""
 import json
 import os
 import re
@@ -15,10 +15,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from dev_smoke import connect
 
 TOOLS = [
-    dict(name=name, description=description, input_schema=dict(type="object", properties={}, additionalProperties=False))
-    for name, description in (
-        ("ggo_smoke_call", "Build and call this task's HTTP fixture once. No URL needed. Returns status and spans."),
-        ("ggo_trace_inspect", "Return both admin trace inspections captured during the last smoke call. No arguments."),
+    dict(
+        name="ggo_smoke_call",
+        description=(
+            "Build and call this task's HTTP fixture once via ggo_smoke_call. "
+            "No URL needed. Returns trace_id, status, latency_ms, content_type, and body_preview."
+        ),
+        input_schema=dict(type="object", properties={}, additionalProperties=False),
     )
 ]
 
@@ -50,12 +53,14 @@ def request(proc):
             break
         if line.startswith("GGO_PROBE="):
             data = json.loads(line.split("=", 1)[1])
-            for key in ("url", "admin_url", "peer"):
-                if key == "peer" and not data.get(key):
-                    continue
-                if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+(?:/[^\s]*)?", data[key]) or not urlsplit(data[key]).port:
-                    raise ValueError("fixture must listen on IPv4 loopback")
-            return data
+            url = data.get("url", "")
+            if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+(?:/[^\s]*)?", url) or not urlsplit(url).port:
+                raise ValueError("fixture must listen on IPv4 loopback")
+            args = {"method": data["method"], "url": url}
+            if data.get("body"):
+                args["body"] = data["body"]
+                args["headers"] = {"Content-Type": "application/json"}
+            return args
     raise RuntimeError("fixture did not start")
 
 
@@ -63,17 +68,13 @@ class Session:
     def __init__(self, work, task):
         self.work = work
         self.task = task
-        self.last = None
 
     def call(self, name):
-        if name == "ggo_trace_inspect":
-            if not self.last:
-                raise ValueError("first call ggo_smoke_call")
-            return self.last
+        if name != "ggo_smoke_call":
+            raise ValueError(f"unsupported probe tool: {name}")
 
         import isolation
         from runner import restore_check_tests
-        self.last = None
         restore_check_tests(self.task, self.work)
         pattern = self.task["checks"][0].split(" -run ")[1]
         directory = self.task["check_dir"]
@@ -87,17 +88,7 @@ class Session:
         with process(self.work, [str(bindir / "probe"), "-test.run", pattern], cwd=directory,
                      env={"GGO_EVAL_PROBE": "1"}) as app:
             args = request(app)
-            peer = args.pop("peer", "")
-            if args.get("body"):
-                args["headers"] = {"Content-Type": "application/json"}
             with process(self.work, [str(bindir / "ggo"), "mcp", "--root", "."],
-                         stderr=subprocess.PIPE, env={"GGO_DEV_TRACE_PEERS": peer}) as cli:
+                         stderr=subprocess.PIPE) as cli:
                 rpc = connect(cli)
-                smoke = rpc("tools/call", dict(name=name, arguments=args), 3)["structuredContent"]
-                trace_id = smoke["trace_id"]
-                reports = []
-                for i, url in enumerate(filter(None, [args["admin_url"], peer]), 4):
-                    params = dict(name="ggo_trace_inspect", arguments=dict(admin_url=url, trace_id=trace_id))
-                    reports.append(rpc("tools/call", params, i)["structuredContent"])
-                self.last = dict(trace_id=trace_id, sources=reports)
-                return smoke
+                return rpc("tools/call", dict(name=name, arguments=args), 3)["structuredContent"]

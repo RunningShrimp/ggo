@@ -20,7 +20,7 @@
 **每一行代码都是负担。** 评审时说明新增代码保障的行为、可复用的现有实现和可以同时删除的旧路径。保留独立的契约样本、回归测试与必要的设计理由。
 
 - 带校验的构造器使用 functional options 并返回 `error`（GGO 规则与 docs/core-api-spec.md）。
-- 禁止 `func init()` 与包级可变依赖（模块内测试文件可用行注释 `ggo:allow GGO003` 豁免并留痕）。
+- 禁止 `func init()` 与包级可变依赖（全仓生产代码现为 0 处 `// ggo:allow`；仅测试桩可用行注释 `ggo:allow GGO003` 豁免并留痕，当前仅 `kit/data/data_test.go:31`）。
 - 每个 HTTP 端点必须显式声明鉴权策略（`Public`/`RequireAuth`/`RequirePerm`）。
 - 错误遵循单一处理：要么 `%w` 包装上抛，要么在边界日志一次，不得两者都做。
 - 提交信息用祈使句，一个主题一个提交；行为变更必须附回归测试。

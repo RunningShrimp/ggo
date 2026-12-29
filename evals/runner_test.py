@@ -12,23 +12,23 @@ class RunnerTest(unittest.TestCase):
     def test_prepare_and_restore_scoped_fixtures(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(runner, "ROOT", Path(tmp)):
             root = Path(tmp)
-            (root / "contrib/mcp").mkdir(parents=True)
+            (root / "contrib/transport/connect").mkdir(parents=True)
             (root / ".env.local").touch()
-            fx = root / "evals/fixtures/T14a/testdata"
+            fx = root / "evals/fixtures/T11a/testdata"
             fx.mkdir(parents=True)
-            (fx / "eval_T14a_test.go").write_text("package runtimemcp\n")
-            task = dict(id="T14a", fixture="evals/fixtures/T14a", check_dir="contrib/mcp")
+            (fx / "eval_T11a_test.go").write_text("package connectx\n")
+            task = dict(id="T11a", fixture="evals/fixtures/T11a", check_dir="contrib/transport/connect")
             w, ref, base = runner.prepare(task["id"], task["fixture"], task["check_dir"])
             self.addCleanup(shutil.rmtree, base)
-            target = w / "contrib/mcp/eval_T14a_test.go"
+            target = w / "contrib/transport/connect/eval_T11a_test.go"
             self.assertTrue(target.is_file())
             self.assertFalse((w / ".env.local").exists())
             self.assertFalse((w / "evals").exists())
-            self.assertFalse((w / "examples/order/eval_T14a_test.go").exists())
+            self.assertFalse((w / "examples/order/eval_T11a_test.go").exists())
             target.write_text("mutated")
             runner.restore_check_tests(task, w)
             self.assertEqual(runner.changed_lines(ref, w), 0)
-            self.assertEqual(target.read_text(), "package runtimemcp\n")
+            self.assertEqual(target.read_text(), "package connectx\n")
             outside = base / "outside"
             outside.write_text("safe")
             target.unlink()
@@ -40,7 +40,8 @@ class RunnerTest(unittest.TestCase):
                 runner.restore_check_tests(dict(task, check_dir="../outside"), w)
 
     def test_task_module_and_system_cache(self):
-        for directory, mod in [("contrib/mcp", "contrib/mcp"), ("examples/cmd/devshop", "examples")]:
+        for directory, mod in [("contrib/transport/connect", "contrib/transport/connect"),
+                                ("examples/cmd/devshop", "examples")]:
             task = dict(check_dir=directory)
             self.assertEqual(runner.audit_root(task), mod)
             self.assertIn("--root " + mod, runner.build_system("harness-on", task))
@@ -50,16 +51,16 @@ class RunnerTest(unittest.TestCase):
         def tool(name):
             return dict(type="tool_use", name=name, id=name, input={})
         responses = [
-            (dict(content=[tool("ggo_smoke_call"), tool("ggo_trace_inspect")], usage=dict(input_tokens=8)), None),
+            (dict(content=[tool("ggo_smoke_call")], usage=dict(input_tokens=8)), None),
             (dict(content=[tool("ggo_smoke_call")]), None),
             (dict(stop_reason="end_turn", content=[dict(type="text", text="ggo_smoke_call")]), None),
         ]
         with patch.object(runner, "api_call", side_effect=responses), patch("probe.Session.call") as call:
-            call.side_effect = [dict(status=201, spans=[{}]), dict(spans=[{}]), dict(status=500)]
+            call.side_effect = [dict(status=201, trace_id="0" * 32), dict(status=500, trace_id="1" * 32)]
             row = runner.run_agent("sys", Path("."), "p", 10, 10, 80, task=dict(id="T11a"), group="harness-on")
-            self.assertEqual((row["smoke_calls"], row["smoke_successes"], row["trace_tool_calls"]), (2, 1, 1))
-            self.assertEqual(call.call_count, 3)
-        self.assertEqual(len(runner.tools_for(dict(id="T11a"), "harness-on")), 5)
+            self.assertEqual((row["smoke_calls"], row["smoke_successes"], row["trace_tool_calls"]), (2, 1, 0))
+            self.assertEqual(call.call_count, 2)
+        self.assertEqual(len(runner.tools_for(dict(id="T11a"), "harness-on")), 4)
         self.assertEqual(len(runner.tools_for(dict(id="T11a"), "harness-off")), 3)
         self.assertEqual(len(runner.tools_for(None, "harness-on")), 3)
 

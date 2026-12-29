@@ -56,8 +56,8 @@ def align(rows, groups, rounds, require_gates):
     if require_gates:
         manifest = json.loads(Path(__file__).with_name("tasks_v3.json").read_text())
         expected = {item["id"] for item in manifest["tasks"]}
-        if tasks != expected or len(expected) != 21:
-            raise ValueError("require all 21 tasks from tasks_v3.json")
+        if tasks != expected or len(expected) != 19:
+            raise ValueError("require all 19 tasks from tasks_v3.json")
     return [(on[key], off[key]) for key in sorted(on)]
 
 

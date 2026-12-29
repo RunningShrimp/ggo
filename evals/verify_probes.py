@@ -1,5 +1,6 @@
 """Offline MCP regression over both revisions of each live HTTP task on Darwin."""
 import json
+import re
 import shutil
 import subprocess
 
@@ -8,12 +9,11 @@ import probe
 import runner
 
 
-# HTTP status followed by the number of matching spans per admin server.
 EXPECTED = {
-    "T11a": ((201, [1, 0]), (201, [2, 1])),
-    "T11b": ((500, [2]), (504, [2])),
-    "T13a": ((200, [5]), (200, [2])),
-    "T13b": ((500, [1]), (404, [1])),
+    "T11a": (201, 201),
+    "T11b": (500, 504),
+    "T13a": (200, 200),
+    "T13b": (500, 404),
 }
 
 
@@ -28,13 +28,15 @@ def verify(task, warmed):
                 patch = runner.ROOT / task["fixture"] / "reference.patch"
                 subprocess.run(["git", "apply", str(patch)], cwd=work, check=True)
             smoke = session.call("ggo_smoke_call")
-            trace = session.call("ggo_trace_inspect")
-            observed = [span for source in trace["sources"] for span in source["spans"]]
-            actual = (smoke["status"], [s["total"] for s in trace["sources"]])
-            if (actual != expected or observed != smoke.get("spans")
-                    or any(s["trace_id"] != smoke["trace_id"] for s in observed)):
-                raise RuntimeError(f"{tid} {phase} expected {expected}, observed {actual}")
-            print(tid, phase, *actual, smoke["trace_id"], flush=True)
+            trace_id = smoke.get("trace_id", "")
+            latency_ms = smoke.get("latency_ms")
+            actual = smoke["status"]
+            if (actual != expected
+                    or not re.fullmatch(r"[0-9a-f]{32}", trace_id)
+                    or not isinstance(latency_ms, (int, float)) or latency_ms < 0
+                    or smoke.get("contract_issues")):
+                raise RuntimeError(f"{tid} {phase} expected status={expected}, observed {smoke}")
+            print(tid, phase, actual, trace_id, flush=True)
     finally:
         shutil.rmtree(base)
 

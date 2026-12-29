@@ -1,11 +1,13 @@
 # gGo 量化评测基准（Eval v2 / v3）
 
-对照评测：同一组任务（v2：`tasks_v2.json` 13 题；v3：`tasks_v3.json` 21 题）分别在 **gGo Harness 开启** 与
+对照评测：同一组任务（v2：`tasks_v2.json` 13 题；当前 v3：`tasks_v3.json` 19 题）分别在 **gGo Harness 开启** 与
 **关闭（裸 Go + 通用 lint）** 两种条件下，由同一 agent 模型执行，每组 N=5 次。
 
 ## Eval v3（当前协议）
 
-v3 引入 Darwin `sandbox-exec` 隔离执行器（`evals/isolation.py`）、运行时探针桥（`evals/probe.py`）、严格配对统计检验（`evals/paired.py`）以及 `GGO001`–`GGO014` 规则验证。运行前请阅读 [PROTOCOL.md](PROTOCOL.md)。
+v3 引入 Darwin `sandbox-exec` 隔离执行器（`evals/isolation.py`）、基于 6 工具 `ggo mcp`（`ggo_smoke_call`）的运行时探针桥（`evals/probe.py`）、严格配对统计检验（`evals/paired.py`）以及 `GGO001`–`GGO014` 规则验证。运行前请阅读 [PROTOCOL.md](PROTOCOL.md)。
+
+> 注：`contrib/mcp`、`ggo_trace_inspect` 与 `kit/obs.TraceBuffer` / `/debug/traces` 已从当前主干退役，活动题集 `tasks_v3.json` 已移除 `T14a`/`T14b`（现 19 题，T11a/T11b/T13a/T13b 改用进程内 OTel `SpanRecorder`）。历史存档 `evals/results-v3/` 与 [baseline-v3.md](baseline-v3.md) 仍保留 v1.6.0 时期的 21 题（105 对，含 `T14a`/`T14b`）运行记录。
 
 ```bash
 python3 evals/runner.py --protocol v3 --tasks evals/tasks_v3.json --out evals/results-v3 --rounds 5 --workers 3 --channel glm --thinking off

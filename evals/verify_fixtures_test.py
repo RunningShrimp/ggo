@@ -24,8 +24,9 @@ class FixtureTest(unittest.TestCase):
             for cmd in task["verify"]:
                 if "go test" in cmd:
                     self.assertIn("-count=", cmd, task["id"])
-        self.assertEqual([t["id"] for t in tasks[13:]], [f"T{n}{suffix}" for n in range(11, 15) for suffix in "ab"])
-        categories = ("multi-service-debug", "distributed-bug-replay", "closed-loop-runtime", "mcp-auth-parity")
+        self.assertEqual(len(tasks), 19)
+        self.assertEqual([t["id"] for t in tasks[13:]], [f"T{n}{suffix}" for n in range(11, 14) for suffix in "ab"])
+        categories = ("multi-service-debug", "distributed-bug-replay", "closed-loop-runtime")
         for i, task in enumerate(tasks[13:]):
             self.assertEqual(task["category"], categories[i // 2])
             self.assertEqual(task["cap_tokens"], 250000)
