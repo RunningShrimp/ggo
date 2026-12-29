@@ -5,8 +5,8 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/RunningShrimp/ggo/contrib/data/pgx v1.6.0
-	github.com/RunningShrimp/ggo/core v1.6.0
+	github.com/RunningShrimp/ggo/contrib/data/pgx v1.7.0
+	github.com/RunningShrimp/ggo/core v1.7.0
 	github.com/jackc/pgx/v5 v5.14.0
 	github.com/restatedev/sdk-go v1.2.1
 	github.com/riverqueue/river v0.51.3

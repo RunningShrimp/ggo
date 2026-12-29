@@ -22,7 +22,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const version = "1.6.0"
+const version = "1.7.0"
 
 func main() { os.Exit(run(os.Args[1:])) }
 

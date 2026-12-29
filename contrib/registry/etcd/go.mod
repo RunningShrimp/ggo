@@ -5,8 +5,8 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/RunningShrimp/ggo/core v1.6.0
-	github.com/RunningShrimp/ggo/testkit v1.6.0
+	github.com/RunningShrimp/ggo/core v1.7.0
+	github.com/RunningShrimp/ggo/testkit v1.7.0
 	go.etcd.io/etcd/api/v3 v3.7.5
 	go.etcd.io/etcd/client/v3 v3.7.5
 )

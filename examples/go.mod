@@ -5,18 +5,18 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/RunningShrimp/ggo/contrib/auth/oidc v1.6.0
-	github.com/RunningShrimp/ggo/contrib/broker/nats v1.6.0
-	github.com/RunningShrimp/ggo/contrib/config/nacos v1.6.0
-	github.com/RunningShrimp/ggo/contrib/config/yaml v1.6.0
-	github.com/RunningShrimp/ggo/contrib/obs/otel v1.6.0
-	github.com/RunningShrimp/ggo/contrib/obs/prom v1.6.0
-	github.com/RunningShrimp/ggo/contrib/openapi v1.6.0
-	github.com/RunningShrimp/ggo/contrib/registry/nacos v1.6.0
-	github.com/RunningShrimp/ggo/contrib/transport/grpc v1.6.0
-	github.com/RunningShrimp/ggo/core v1.6.0
-	github.com/RunningShrimp/ggo/kit v1.6.0
-	github.com/RunningShrimp/ggo/testkit v1.6.0
+	github.com/RunningShrimp/ggo/contrib/auth/oidc v1.7.0
+	github.com/RunningShrimp/ggo/contrib/broker/nats v1.7.0
+	github.com/RunningShrimp/ggo/contrib/config/nacos v1.7.0
+	github.com/RunningShrimp/ggo/contrib/config/yaml v1.7.0
+	github.com/RunningShrimp/ggo/contrib/obs/otel v1.7.0
+	github.com/RunningShrimp/ggo/contrib/obs/prom v1.7.0
+	github.com/RunningShrimp/ggo/contrib/openapi v1.7.0
+	github.com/RunningShrimp/ggo/contrib/registry/nacos v1.7.0
+	github.com/RunningShrimp/ggo/contrib/transport/grpc v1.7.0
+	github.com/RunningShrimp/ggo/core v1.7.0
+	github.com/RunningShrimp/ggo/kit v1.7.0
+	github.com/RunningShrimp/ggo/testkit v1.7.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/nacos-group/nacos-sdk-go/v2 v2.3.6
 	golang.org/x/crypto v0.61.0

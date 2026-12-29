@@ -2,11 +2,13 @@
 
 本文件记录面向用户的可见变更。版本遵循[决策 1 兼容策略](docs/archive/pre-v0.5-planning/roadmap-2027.md)：补丁版本保持兼容；破坏性变更仅进次版本，并提前声明弃用与迁移说明。
 
-## Unreleased — Wave 4–5 收敛与治理加固
+## v1.7.0 (2026-12-29)
 
+- **实机集成演练全绿（Wave 7）**：9/9 rootless Podman 实机集成演练通过；`contrib/broker/nats` JetStream 投毒测试对齐 `maxDeliver=5`；`scripts/drill_b5_alerts.sh` 的 admin 监听地址绑定至 `127.0.0.1` 并支持端口环境变量覆盖。
+- **Eval 与发布校验对齐（Wave 6）**：`evals/` 对齐 19 道任务与 6 工具 `ggo mcp`（`evals/paired.py:59-60` 任务数校验更新为 `21 -> 19`）；`scripts/verify_release.sh` 在模块标签校验中跳过内部 `examples` / `examples/*`（仍全量核对全部 `$MOD_DIRS` 的 `NOTICE.md` 第三方依赖）。
 - **`core/spi` 纯净化与契约加固（Wave 5）**：`ResponseCodec`、`ErrorCodec`、`NewJSONErrorCodec` 自 `core/spi` 迁至 `core/httpx`；`sql.IsolationLevel` 替换为纯标准库 `spi.IsolationLevel`（`IsolationDefault`..`IsolationLinearizable`）；`spi.IdempotencyStore` 引入 fencing `claimToken`（`Begin` 返回 `(rec, claimToken, claimed, err)`，`Complete`/`Release` 接收 `claimToken`）与 `spi.ErrIdempotencyStaleToken`；`spi.Lease` 新增 `Lost() <-chan struct{}`。
 - **`core/httpx` 单遍流式解码与混用标签校验（Wave 5）**：混用 `path:`/`query:`/`header:` 与 JSON body 的请求结构体须在 `Build()` 期显式标注 `json:"-"`，移除双重 JSON 解码并改为单遍流式 `json.Decode`（`DisallowUnknownFields`）；基准实测 `StaticGET` `16 allocs/op, 1291 B/op`、`BindValidatePOST` `28 allocs/op, 2043 B/op`、`MiddlewareChain` `7 allocs/op, 641 B/op`。
-- **生产零 `// ggo:allow` 与发布脚本修正（Wave 5）**：删除 `contrib/obs/prom/prom.go` 的 `// ggo:allow GGO007`，`analyzer` `GGO007` Case C 识别有界 map 基数上限保护（`boundRoute`），全仓生产代码现为 **0** 处 `// ggo:allow`（仅保留测试桩 `kit/data/data_test.go:31`）；`scripts/verify_release.sh` 在模块标签校验中跳过内部 `examples` / `examples/*`（仍全量核对全部 `$MOD_DIRS` 的 `NOTICE.md` 第三方依赖）。当前五模块 SLOC 实测：`core: 3862/4000`、`kit: 4686/5000`、`analyzer: 3100/3100`、`cmd/ggo: 3411/3700`、`testkit: 2174/2400`（合计 `17233/18200`）。
+- **生产零 `// ggo:allow`（Wave 5）**：删除 `contrib/obs/prom/prom.go` 的 `// ggo:allow GGO007`，`analyzer` `GGO007` Case C 识别有界 map 基数上限保护（`boundRoute`），全仓生产代码现为 **0** 处 `// ggo:allow`（仅保留测试桩 `kit/data/data_test.go:31`）。当前五模块 SLOC 实测：`core: 3862/4000`、`kit: 4686/5000`、`analyzer: 3100/3100`、`cmd/ggo: 3411/3700`、`testkit: 2174/2400`（合计 `17233/18200`）。
 
 - **工作区收敛（31 → 24 模块）**：移除 7 个低杠杆或重复模块（`contrib/ai`、`contrib/mcp`、`contrib/defaults`、`contrib/config/k8s`、`contrib/config/koanf`、`contrib/flags/openfeature`、`contrib/broker/watermill`）与 `kit/defaults`；保留 15 个高杠杆 `contrib/*` 适配器（详见 [contrib/CATALOG.md](contrib/CATALOG.md)），原子卷监听并入 `contrib/config/yaml.NewK8sSource`。
 - **宪法修订案 A-5（SLOC 口径锁定）**：为消除 A-4 物理行上限诱发的 Goodhart 压行（480 行超 120 字符、71% 导出符号缺 GoDoc），切换为非空非注释 SLOC 口径并锁定上限：`core: 4,000`、`kit: 5,000`、`analyzer: 3,100`、`cmd/ggo: 3,700`、`testkit: 2,400`（五模块合计 `18,200`）。
@@ -14,9 +16,18 @@
 - **CI、脚本、Linter 与 Eval 加固**：`.github/workflows/bench.yml` 改为同机 `git archive` 基线对比且 fail-closed；`scripts/verify_release.sh` 启用 `set -euo pipefail`、检查全部工作区模块标签、强制 `GOWORK=off` 并在 Python 解析失败时 fail-closed；`scripts/ruoyi-dev.sh` 改用 `mktemp` 私有运行目录、检查 `:8080` 占用并对齐 `.cache/ruoyi-ui/ruoyi-ui`；`scripts/check_vuln.sh` 增扫 `monolith` 与 `order-svc`；`scripts/ci_local.sh` 打印未格式化文件并将 `unsafe` 检查扩展至测试导入；`scripts/loadgen/main.go` 改用 `wg.Go` + `recover()` 满足 `GGO013`；`.golangci.yml` 启用 `bodyclose`、`rowserrcheck`、`sqlclosecheck`、`errorlint`、`nilerr`；`evals/runner.py` 叠加 `os.environ` 覆盖 `.env` 并显式输出 `"cap"`/`"timeout"`/`"steps"`；`evals/probe.py` 保持 MCP `stderr=subprocess.PIPE`；`evals/tasks_v3.json` 为 `T01`–`T10b` 补齐 `-count=1`。
 - **Eval v3 诚实披露（[evals/baseline-v3.md](evals/baseline-v3.md)）**：`DeepSeek-Flash` 105 对样本中 `pass_at_1`（`1.0` vs `1.0`，McNemar `p=1`）与 `rework_rate`（`0.0` vs `0.0`，McNemar `p=1`）均已饱和，因此综合判定为 **`ROI: FAIL`**；`tokens_median` 降低（`18,559` vs `23,296`，PASS，Wilcoxon `p=2.275e-7`），`violations_per_task` 为 `0.0` vs `0.019`（95% CI `[-0.0571, 0.0000]`，PASS），`violation_density` 为 `0.0` vs `0.6223`（win，`p=0.2008`）。
 
+### 破坏性变更与迁移说明（`v1.6.0 → v1.7.0`）
+
+- **`core/spi` HTTP 编解码迁至 `core/httpx`**：`ResponseCodec`、`ErrorCodec`、`NewJSONErrorCodec` 改由 `github.com/RunningShrimp/ggo/core/httpx` 导入。
+- **隔离级别类型变更**：`sql.IsolationLevel` 替换为 `spi.IsolationLevel`（`IsolationDefault`..`IsolationLinearizable`），需同步更新事务选项引用。
+- **`spi.IdempotencyStore` fencing 令牌**：`Begin` 返回 `(rec, claimToken, claimed, err)`，`Complete` / `Release` 须传入 `claimToken`；陈旧令牌返回 `spi.ErrIdempotencyStaleToken`。
+- **`spi.Lease` 新增方法**：新增 `Lost() <-chan struct{}`，所有自定义 `spi.Lease` 实现须补齐该方法。
+- **`core/httpx` 混用结构体标签要求**：同时包含 `path:`/`query:`/`header:` 与 JSON body 的请求结构体须为非 body 字段显式标注 `json:"-"`，否则 `Build()` 报错。
+- **模块裁剪**：移除 `contrib/ai`、`contrib/mcp`、`contrib/defaults`、`contrib/config/k8s`、`contrib/config/koanf`、`contrib/flags/openfeature`、`contrib/broker/watermill` 与 `kit/defaults`；Kubernetes 原子卷监听改用 `contrib/config/yaml.NewK8sSource`。
+
 ## v1.6.0 (2026-12-28)
 
-基于 [v1.6.0 对抗性深度审查报告](docs/architecture-review-v1.6.0.md) 的多波次加固与 31 模块生态演进汇总（注：模块清单与 SLOC 口径已在上述 Unreleased 中更新为 24 模块与 A-5 SLOC）：
+基于 [v1.6.0 对抗性深度审查报告](docs/architecture-review-v1.6.0.md) 的多波次加固与 31 模块生态演进汇总（注：模块清单与 SLOC 口径已在上述 v1.7.0 中更新为 24 模块与 A-5 SLOC）：
 
 - **31 模块 `go.work` 工作区与适配器矩阵（历史状态）**：当时扩展至 31 个独立模块（含 22 个 `contrib/*` 适配器与 9 个 `kit/*` 标准件），覆盖 ConnectRPC、gRPC、Kafka、NATS JetStream、Watermill、etcd、Nacos、k8s、koanf、Redis `Limiter`/`Locker`、Sentinel、OpenFeature、pgx、OIDC、OTel、Prometheus、OpenAPI、运行时 MCP/A2A 与 `contrib/ai`。
 - **宪法修订案 A-4（历史状态）**：重校五个预算模块非测试 Go 物理行上限为 `core: 3,800`、`kit: 4,500`、`analyzer: 1,950`、`cmd/ggo: 4,000`、`testkit: 1,150`（合计 `15,400`），保持 P1–P9、零第三方运行时依赖与零 `unsafe` 边界不变。

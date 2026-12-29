@@ -1,6 +1,6 @@
 # gGo
 
-gGo 是一个基于 `net/http` 的模块化 Go Web 与微服务框架（当前版本：`v1.6.0`，多模块 `go.work` 工作区，共 **24** 个独立模块）。
+gGo 是一个基于 `net/http` 的模块化 Go Web 与微服务框架（当前版本：`v1.7.0`，多模块 `go.work` 工作区，共 **24** 个独立模块）。
 
 写一个接口时，你在路由上显式声明访问策略（`httpx.Public`、`httpx.RequireAuth` 或 `httpx.RequirePerm`），在 Go 结构体上通过标签声明绑定来源与校验规则。`core/` 仅依赖 Go 标准库（零第三方依赖、零 `unsafe`），启动期编译绑定与校验计划，热路径保持无反射执行。
 

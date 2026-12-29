@@ -75,7 +75,7 @@ func NewServer(opts ...Option) (*sdkmcp.Server, error) {
 		return nil, fmt.Errorf("root %q is not a directory", o.Root)
 	}
 	h := &harness{opts: o}
-	srv := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "ggo-harness", Version: "1.6.0"}, nil)
+	srv := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "ggo-harness", Version: "1.7.0"}, nil)
 	sdkmcp.AddTool(srv, &sdkmcp.Tool{
 		Name: "ggo_check", Description: "Run analyzer gate (diff|audit).",
 	}, h.toolCheck)
