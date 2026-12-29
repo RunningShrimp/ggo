@@ -49,7 +49,8 @@ func TestCmdAddDryRunAndAllowlist(t *testing.T) {
 			t.Fatalf("add %q rc=%d", name, rc)
 		}
 	}
-	valid := "transport/connect transport/grpc data/pgx obs/otel obs/prom config/yaml config/k8s auth/oidc openapi resilience/redis config/nacos registry/nacos registry/etcd resilience/sentinel broker/nats broker/kafka broker/watermill config/koanf defaults"
+	valid := "transport/connect transport/grpc data/pgx obs/otel obs/prom config/yaml auth/oidc openapi " +
+		"resilience/redis config/nacos registry/nacos registry/etcd resilience/sentinel broker/nats broker/kafka"
 	for _, name := range strings.Fields(valid) {
 		var rc int
 		out := captureStdout(t, func() { rc = run([]string{"add", name, root, "--dry-run"}) })
@@ -60,6 +61,12 @@ func TestCmdAddDryRunAndAllowlist(t *testing.T) {
 			if !strings.Contains(out, want) {
 				t.Fatalf("dry-run %s missing %s in %s", name, want, out)
 			}
+		}
+	}
+	removed := []string{"defaults", "broker/watermill", "config/koanf", "flags/openfeature", "ai", "mcp", "config/k8s"}
+	for _, name := range removed {
+		if rc := run([]string{"add", name, root, "--dry-run"}); rc != 2 {
+			t.Fatalf("removed module %s should be rejected (rc=%d)", name, rc)
 		}
 	}
 	if readAdapterFile(t, dir, "go.mod") != base || readAdapterFile(t, dir, "go.work") != workspace {
@@ -271,7 +278,7 @@ func TestCatalogMatchesEmbeddedAllowlist(t *testing.T) {
 		slices.Sort(names)
 		return names
 	}
-	if got, want := names(embedded), names(doc); len(want) != 22 || !slices.Equal(got, want) {
+	if got, want := names(embedded), names(doc); len(want) != 15 || !slices.Equal(got, want) {
 		t.Fatalf("embedded catalog %v differs from contrib/CATALOG.md %v", got, want)
 	}
 }
@@ -279,7 +286,8 @@ func TestCatalogMatchesEmbeddedAllowlist(t *testing.T) {
 func TestAddWiresConfigAndTransportPolicies(t *testing.T) {
 	root := t.TempDir()
 	writeAdapterFile(t, root, "go.mod", "module example.com/app\n\ngo 1.26.0\n")
-	for _, name := range []string{"config/nacos", "config/yaml", "config/k8s", "config/koanf", "transport/connect", "transport/grpc"} {
+	mods := []string{"config/nacos", "config/yaml", "auth/oidc", "openapi", "transport/connect", "transport/grpc"}
+	for _, name := range mods {
 		t.Run(name, func(t *testing.T) {
 			var rc int
 			out := captureStdout(t, func() { rc = run([]string{"add", name, "--root=" + root, "--dry-run"}) })
@@ -294,37 +302,24 @@ func TestAddWiresConfigAndTransportPolicies(t *testing.T) {
 			}
 			switch name {
 			case "transport/connect":
-				require("adapter.WithProcedurePolicy(procedure, policy)")
+				require(`adapter.WithProcedurePolicy("/pkg.Svc/Method", adapter.ProcedurePolicy{Policy: contract.PolicyRequireAuth})`)
 				require("dep.Mount(srv, pattern, handler)")
 			case "transport/grpc":
+				require(`adapter.WithAddr("127.0.0.1:9090")`)
 				require("adapter.WithVerifier(")
 				require("adapter.WithMethodPolicy(fullMethod, policy)")
+			case "auth/oidc":
+				require("httpx.WithAuthVerifier(dep)")
+			case "openapi":
+				require("/docs/openapi.json")
 			default:
 				require("host.WithConfigSource(dep)")
 				require("host.WithConfigHandler(applyConfig)")
-				if name != "config/yaml" {
+				if name == "config/yaml" {
+					require("NewK8sSource")
+				} else {
 					require("host.WithComponents(dep)")
 				}
-				if name == "config/koanf" {
-					require("adapter.WithWatch(true)")
-				}
-			}
-		})
-	}
-}
-
-func TestAddStage2And3Adapters(t *testing.T) {
-	root := t.TempDir()
-	writeAdapterFile(t, root, "go.mod", "module example.com/app\n\ngo 1.26.0\n")
-	for _, name := range []string{"flags/openfeature", "mcp", "ai"} {
-		t.Run(name, func(t *testing.T) {
-			var rc int
-			out := captureStdout(t, func() { rc = run([]string{"add", name, "--root=" + root, "--dry-run"}) })
-			if rc != 0 {
-				t.Fatalf("add %s: exit %d", name, rc)
-			}
-			if !strings.Contains(out, "contrib/"+name) {
-				t.Errorf("missing contrib/%s in %s", name, out)
 			}
 		})
 	}

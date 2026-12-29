@@ -37,7 +37,8 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	_ = reflect.TypeFor[http.Request]() // want `reflection API used on request hot path`
 }
 
-func badUnsafe(p *byte) unsafe.Pointer { // want `unsafe API is not allowed`
+func badUnsafe(p *byte, s string) unsafe.Pointer { // want `unsafe API is not allowed`
+	_ = unsafe.StringData(s) // want `unsafe API is not allowed`
 	return unsafe.Pointer(p) // want `unsafe API is not allowed`
 }
 

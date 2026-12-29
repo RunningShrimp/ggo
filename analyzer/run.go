@@ -20,10 +20,13 @@ import (
 )
 
 const (
+	// ModeAudit scans every package regardless of git status.
 	ModeAudit = "audit"
-	ModeDiff  = "diff"
+	// ModeDiff restricts non-compile diagnostics to changed files or impacted modules.
+	ModeDiff = "diff"
 )
 
+// Options configures a single Run invocation.
 type Options struct {
 	Workspace                        bool
 	Root, Mode, DiffBase, ConfigPath string
@@ -31,6 +34,7 @@ type Options struct {
 	Now                              time.Time
 }
 
+// Run executes the configured analyzer rules and returns the aggregated Report.
 func Run(opt Options) (Report, error) {
 	opt.Root, opt.Mode = cmp.Or(opt.Root, "."), cmp.Or(opt.Mode, ModeDiff)
 	if opt.Mode != ModeAudit && opt.Mode != ModeDiff {
@@ -61,9 +65,18 @@ func Run(opt Options) (Report, error) {
 		staleFPs = append(staleFPs, res.staleFingerprints...)
 	}
 	slices.SortStableFunc(vs, func(a, b Violation) int {
-		return cmp.Or(cmp.Compare(a.Module, b.Module), cmp.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Rule, b.Rule))
+		return cmp.Or(
+			cmp.Compare(a.Module, b.Module),
+			cmp.Compare(a.Path, b.Path),
+			cmp.Compare(a.Line, b.Line),
+			cmp.Compare(a.Rule, b.Rule),
+		)
 	})
-	rep := Report{Tool: toolName, Mode: opt.Mode, Total: len(vs), PruneHints: hints, StaleFingerprints: staleFPs, Passed: !slices.ContainsFunc(vs, func(v Violation) bool { return Severity(v.Severity).Failing() })}
+	failed := slices.ContainsFunc(vs, func(v Violation) bool { return Severity(v.Severity).Failing() })
+	rep := Report{
+		Tool: toolName, Mode: opt.Mode, Total: len(vs),
+		PruneHints: hints, StaleFingerprints: staleFPs, Passed: !failed,
+	}
 	if len(vs) > opt.MaxItems {
 		rep.Truncated, vs = true, vs[:opt.MaxItems]
 	}
@@ -92,7 +105,9 @@ func runModule(opt Options, rootAbs, work string) (baselineResult, error) {
 	}
 	res, err := applyBaseline(all, base, enclosing, opt.Now)
 	if err == nil && changed != nil {
-		res.violations = slices.DeleteFunc(res.violations, func(v Violation) bool { return v.Rule != "GOCOMPILE" && !changed[v.Path] })
+		res.violations = slices.DeleteFunc(res.violations, func(v Violation) bool {
+			return v.Rule != "GOCOMPILE" && !changed[v.Path]
+		})
 	}
 	return res, err
 }
@@ -104,7 +119,8 @@ func analyzePackages(root string, cfg Config, work string) ([]Violation, map[str
 	}
 	pkgs, err := packages.Load(&packages.Config{
 		Dir: root, Tests: true, Env: env,
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedDeps | packages.NeedImports | packages.NeedModule,
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes |
+			packages.NeedTypesInfo | packages.NeedDeps | packages.NeedImports | packages.NeedModule,
 	}, "./...")
 	if err != nil {
 		return nil, nil, err
@@ -120,7 +136,11 @@ func analyzePackages(root string, cfg Config, work string) ([]Violation, map[str
 				seenErrs[k] = true
 				pos, line, col := splitErrPos(e.Pos)
 				rel := relTo(root, pos)
-				out = append(out, Violation{Rule: "GOCOMPILE", Severity: string(SevError), Path: rel, Line: line, Column: col, Reason: e.Msg, Context: lineSnippet(filepath.Join(root, rel), line), SuggestedFix: "Fix compile error first."})
+				out = append(out, Violation{
+					Rule: "GOCOMPILE", Severity: string(SevError), Path: rel, Line: line, Column: col,
+					Reason: e.Msg, Context: lineSnippet(sourcePath(root, rel), line),
+					SuggestedFix: "Fix compile error first.",
+				})
 			}
 		}
 	}
@@ -139,21 +159,38 @@ func analyzePackages(root string, cfg Config, work string) ([]Violation, map[str
 				files = append(files, f)
 			}
 		}
+		var inspFiles, inspProd any
+		runInsp := func(fs []*ast.File) (any, error) {
+			return inspect.Analyzer.Run(&analysis.Pass{
+				Fset: p.Fset, Files: fs, Pkg: p.Types, TypesInfo: p.TypesInfo,
+			})
+		}
+		if len(files) > 0 {
+			inspFiles, err = runInsp(files)
+			if err != nil {
+				return nil, nil, fmt.Errorf("inspect %s: %w", p.PkgPath, err)
+			}
+		}
+		inspProd = inspFiles
+		if isTestVar && len(prodOnly) > 0 && len(prodOnly) != len(files) {
+			inspProd, err = runInsp(prodOnly)
+			if err != nil {
+				return nil, nil, fmt.Errorf("inspect %s: %w", p.PkgPath, err)
+			}
+		}
 		for _, a := range rules {
 			sev := cfg.Rules[a.Name]
-			target := files
+			target, inspRes := files, inspFiles
 			if isTestVar && a.Name != "GGO003" {
-				target = prodOnly
+				target, inspRes = prodOnly, inspProd
 			}
 			if sev == SevOff || sev == "" || len(target) == 0 {
 				continue
 			}
-			pass := &analysis.Pass{Analyzer: a, Fset: p.Fset, Files: target, Pkg: p.Types, TypesInfo: p.TypesInfo}
-			inspRes, err := inspect.Analyzer.Run(pass)
-			if err != nil {
-				return nil, nil, fmt.Errorf("inspect %s: %w", p.PkgPath, err)
+			pass := &analysis.Pass{
+				Analyzer: a, Fset: p.Fset, Files: target, Pkg: p.Types, TypesInfo: p.TypesInfo,
+				ResultOf: map[*analysis.Analyzer]any{inspect.Analyzer: inspRes},
 			}
-			pass.ResultOf = map[*analysis.Analyzer]any{inspect.Analyzer: inspRes}
 			if p.Module != nil {
 				pass.Module = &analysis.Module{Path: p.Module.Path}
 			}
@@ -165,7 +202,11 @@ func analyzePackages(root string, cfg Config, work string) ([]Violation, map[str
 			for _, d := range diags {
 				pos := p.Fset.Position(d.Pos)
 				rel := relTo(root, pos.Filename)
-				v := Violation{Rule: a.Name, Severity: string(sev), Path: rel, Line: pos.Line, Column: pos.Column, Reason: d.Message, Context: lineSnippet(filepath.Join(root, rel), pos.Line), SuggestedFix: ruleFixFor(a.Name)}
+				v := Violation{
+					Rule: a.Name, Severity: string(sev), Path: rel, Line: pos.Line, Column: pos.Column,
+					Reason: d.Message, Context: lineSnippet(sourcePath(root, rel), pos.Line),
+					SuggestedFix: ruleFixFor(a.Name),
+				}
 				out, enclosing[keyFor(v)] = append(out, v), enclosingFuncName(pass, d.Pos)
 			}
 		}
@@ -190,6 +231,13 @@ func splitErrPos(s string) (string, int, int) {
 	return s[:i], c, 0
 }
 
+func sourcePath(root, rel string) string {
+	if rel == "" || filepath.IsAbs(rel) {
+		return rel
+	}
+	return filepath.Join(root, rel)
+}
+
 func relTo(root, p string) string {
 	if r, err := filepath.Rel(root, p); p != "" && err == nil && !strings.HasPrefix(r, "..") {
 		return filepath.ToSlash(r)
@@ -197,6 +245,7 @@ func relTo(root, p string) string {
 	return p
 }
 
+// ChangedFiles returns slash-separated repository-relative paths modified since base or untracked.
 func ChangedFiles(root, base string) (map[string]bool, error) {
 	if base = cmp.Or(strings.TrimSpace(base), "HEAD"); strings.HasPrefix(base, "-") {
 		return nil, fmt.Errorf("invalid diff base %q: must not start with '-'", base)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -92,7 +93,66 @@ func TestDelta_AsyncAPIBreaking(t *testing.T) {
 	escPath := writeFixtureSnapshot(t, escOld)
 	runDelta(t, "asyncapi", escPath, escPath, 0)
 	badRef := schemaMap{"asyncapi": "3.0.0", "channels": schemaMap{"orders": schemaMap{"messages": schemaMap{"created": schemaMap{"$ref": "#/components/messages/missing"}}}}}
-	runDelta(t, "asyncapi", escPath, writeFixtureSnapshot(t, badRef), 1)
+	badOut := runDelta(t, "asyncapi", escPath, writeFixtureSnapshot(t, badRef), 1)
+	if !strings.Contains(badOut, "input_problem") || !strings.Contains(badOut, `"count": 1`) {
+		t.Fatalf("expected input_problem finding in AsyncAPI error JSON, got: %s", badOut)
+	}
+
+	// AsyncAPI channel $ref dereferencing (with JSON Pointer escaping).
+	chanOld := schemaMap{
+		"asyncapi": "3.0.0",
+		"channels": schemaMap{"orders": schemaMap{"$ref": "#/components/channels/Orders~1V1"}},
+		"components": schemaMap{
+			"channels": schemaMap{
+				"Orders/V1": schemaMap{
+					"messages": schemaMap{"created": schemaMap{"payload": schemaMap{"type": "object", "properties": schemaMap{"id": schemaMap{"type": "string"}}}}},
+				},
+			},
+		},
+	}
+	chanNew := schemaMap{
+		"asyncapi": "3.0.0",
+		"channels": schemaMap{"orders": schemaMap{"$ref": "#/components/channels/Orders~1V1"}},
+		"components": schemaMap{
+			"channels": schemaMap{
+				"Orders/V1": schemaMap{
+					"messages": schemaMap{"created": schemaMap{"payload": schemaMap{"type": "object"}}},
+				},
+			},
+		},
+	}
+	chanOldP := writeFixtureSnapshot(t, chanOld)
+	chanNewP := writeFixtureSnapshot(t, chanNew)
+	runDelta(t, "asyncapi", chanOldP, chanOldP, 0)
+	chanOut := runDelta(t, "asyncapi", chanOldP, chanNewP, 1)
+	if !strings.Contains(chanOut, "response_field_removed") || !strings.Contains(chanOut, "id") {
+		t.Fatalf("expected channel $ref field removal detected, got: %s", chanOut)
+	}
+
+	// Text mode must print error details on ErrInputProblem, never "no contract differences".
+	oldStderr := os.Stderr
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = pw
+	var stderrBuf bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		_, _ = stderrBuf.ReadFrom(pr)
+		close(done)
+	}()
+	var textRC int
+	textOut := captureStdout(t, func() {
+		textRC = run([]string{"delta", "--kind=asyncapi", "--old=" + escPath, "--new=" + writeFixtureSnapshot(t, badRef), "--format=text"})
+	})
+	_ = pw.Close()
+	os.Stderr = oldStderr
+	<-done
+	if textRC != 1 || strings.Contains(textOut, "no contract differences") ||
+		!strings.Contains(textOut, "input_problem") || !strings.Contains(stderrBuf.String(), "ggo delta:") {
+		t.Fatalf("bad text mode error output: rc=%d stdout=%q stderr=%q", textRC, textOut, stderrBuf.String())
+	}
 }
 func exportDocs(t *testing.T, doc schemaMap) string {
 	t.Helper()

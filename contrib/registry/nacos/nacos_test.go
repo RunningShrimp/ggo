@@ -55,8 +55,13 @@ func (f *fakeNamingClient) SelectInstances(param vo.SelectInstancesParam) ([]mod
 	if f.selectErr != nil {
 		return nil, f.selectErr
 	}
-	cp := make([]model.Instance, len(f.instances))
-	copy(cp, f.instances)
+	cp := make([]model.Instance, 0, len(f.instances))
+	for _, inst := range f.instances {
+		if inst.ServiceName == "" || param.ServiceName == "" || inst.ServiceName == param.ServiceName ||
+			strings.HasSuffix(inst.ServiceName, "@@"+param.ServiceName) {
+			cp = append(cp, inst)
+		}
+	}
 	return cp, nil
 }
 

@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -22,12 +24,14 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// Options configures the gGo MCP harness server.
 type Options struct {
 	Root        string
 	MaxChars    int
 	TestTimeout int
 }
 
+// Option mutates Options when constructing a server with NewServer.
 type Option func(*Options) error
 
 func checked(valid bool, msg string, set func(*Options)) Option {
@@ -40,18 +44,24 @@ func checked(valid bool, msg string, set func(*Options)) Option {
 	}
 }
 
+// WithRoot sets the confined workspace directory served by MCP tools.
 func WithRoot(dir string) Option {
 	return checked(strings.TrimSpace(dir) != "", "root must not be empty", func(o *Options) { o.Root = dir })
 }
+
+// WithMaxChars sets the serialized JSON output budget in bytes.
 func WithMaxChars(n int) Option {
 	return checked(n > 0, "max-chars must be positive", func(o *Options) { o.MaxChars = n })
 }
+
+// WithTestTimeout sets the per-invocation timeout in seconds for ggo_run_behavior_test.
 func WithTestTimeout(sec int) Option {
 	return checked(sec > 0, "test-timeout must be positive", func(o *Options) { o.TestTimeout = sec })
 }
 
 type harness struct{ opts Options }
 
+// NewServer constructs an MCP server exposing the 6 gGo harness tools.
 func NewServer(opts ...Option) (*sdkmcp.Server, error) {
 	o := Options{Root: ".", MaxChars: 12000, TestTimeout: 120}
 	for _, fn := range opts {
@@ -66,13 +76,25 @@ func NewServer(opts ...Option) (*sdkmcp.Server, error) {
 	}
 	h := &harness{opts: o}
 	srv := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "ggo-harness", Version: "1.6.0"}, nil)
-	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ggo_check", Description: "Run analyzer gate (diff|audit)."}, h.toolCheck)
-	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ggo_map", Description: "AST/types route, auth, error, and dep map."}, h.toolMap)
-	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ggo_delta", Description: "Bidirectional OpenAPI 3.1.0 diff under root."}, h.toolDelta)
-	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ggo_run_behavior_test", Description: "Run go test -race -count=1 <target>."}, h.toolTest)
-	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ggo_contract_snapshot", Description: "Read root-confined OpenAPI 3.1.0 snapshot."}, h.toolSnapshot)
-	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ggo_trace_inspect", Description: "Query redacted spans on a local development admin server."}, h.toolTrace)
-	sdkmcp.AddTool(srv, &sdkmcp.Tool{Name: "ggo_smoke_call", Description: "Call a loopback development service, check the response and retrieve correlated spans."}, h.toolSmoke)
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{
+		Name: "ggo_check", Description: "Run analyzer gate (diff|audit).",
+	}, h.toolCheck)
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{
+		Name: "ggo_map", Description: "AST/types route, auth, error, and dep map.",
+	}, h.toolMap)
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{
+		Name: "ggo_delta", Description: "Bidirectional OpenAPI 3.1.0 diff under root.",
+	}, h.toolDelta)
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{
+		Name: "ggo_run_behavior_test", Description: "Run go test -race -count=1 <target>.",
+	}, h.toolTest)
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{
+		Name: "ggo_contract_snapshot", Description: "Read root-confined OpenAPI 3.1.0 snapshot.",
+	}, h.toolSnapshot)
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{
+		Name:        "ggo_smoke_call",
+		Description: "Call a loopback development service and optionally check its response against a snapshot.",
+	}, h.toolSmoke)
 	return srv, nil
 }
 
@@ -80,17 +102,21 @@ type checkIn struct {
 	Mode string `json:"mode,omitempty"`
 	Base string `json:"base,omitempty"`
 }
+
 type mapIn struct {
 	Module   string `json:"module,omitempty"`
 	Snapshot string `json:"snapshot,omitempty"`
 }
+
 type deltaIn struct {
 	Old string `json:"old"`
 	New string `json:"new"`
 }
+
 type testIn struct {
 	Target string `json:"target"`
 }
+
 type snapshotIn struct {
 	Snapshot string `json:"snapshot"`
 }
@@ -101,6 +127,7 @@ type deltaOut struct {
 	Truncated bool                    `json:"truncated,omitempty"`
 	Findings  []contract.DeltaFinding `json:"findings"`
 }
+
 type testOut struct {
 	Target    string `json:"target"`
 	ExitCode  int    `json:"exit_code"`
@@ -109,6 +136,7 @@ type testOut struct {
 	Truncated bool   `json:"truncated,omitempty"`
 	Output    string `json:"output"`
 }
+
 type snapshotOut struct {
 	Source    string              `json:"source"`
 	OpenAPI   string              `json:"openapi"`
@@ -120,33 +148,65 @@ type snapshotOut struct {
 	Endpoints []contract.Endpoint `json:"endpoints"`
 }
 
-func (h *harness) toolCheck(_ context.Context, _ *sdkmcp.CallToolRequest, in checkIn) (*sdkmcp.CallToolResult, analyzer.Report, error) {
+func (h *harness) toolCheck(
+	_ context.Context,
+	_ *sdkmcp.CallToolRequest,
+	in checkIn,
+) (*sdkmcp.CallToolResult, analyzer.Report, error) {
 	in.Mode = cmp.Or(in.Mode, analyzer.ModeDiff)
 	if in.Mode != analyzer.ModeDiff && in.Mode != analyzer.ModeAudit {
 		return nil, analyzer.Report{}, errors.New("mode must be diff|audit")
 	}
-	rep, err := analyzer.Run(analyzer.Options{Root: h.opts.Root, Mode: in.Mode, DiffBase: cmp.Or(in.Base, "HEAD"), MaxItems: 50, Now: time.Now()})
-	if err == nil {
-		trimSlice(&rep.Violations, &rep.Truncated, &rep, h.opts.MaxChars)
+	rep, err := analyzer.Run(analyzer.Options{
+		Root: h.opts.Root, Mode: in.Mode, DiffBase: cmp.Or(in.Base, "HEAD"), MaxItems: 50, Now: time.Now(),
+	})
+	if err != nil {
+		return nil, analyzer.Report{}, err
 	}
-	return nil, rep, err
+	trimSlice(&rep.Violations, &rep.Truncated, &rep, h.opts.MaxChars)
+	trimSlice(&rep.PruneHints, &rep.Truncated, &rep, h.opts.MaxChars)
+	trimSlice(&rep.StaleFingerprints, &rep.Truncated, &rep, h.opts.MaxChars)
+	if err := ensureFits(&rep, h.opts.MaxChars, "check report"); err != nil {
+		return nil, analyzer.Report{}, err
+	}
+	return nil, rep, nil
 }
 
-func (h *harness) toolMap(_ context.Context, _ *sdkmcp.CallToolRequest, in mapIn) (*sdkmcp.CallToolResult, contract.MapReport, error) {
+func (h *harness) toolMap(
+	_ context.Context,
+	_ *sdkmcp.CallToolRequest,
+	in mapIn,
+) (*sdkmcp.CallToolResult, contract.MapReport, error) {
 	rep, err := contract.Map(h.opts.Root, in.Module, in.Snapshot, h.opts.Root, false)
-	if err == nil {
-		trimSlice(&rep.Endpoints, &rep.Truncated, &rep, h.opts.MaxChars)
+	if err != nil {
+		return nil, contract.MapReport{}, err
 	}
-	return nil, rep, err
+	trimMap(&rep.Dependencies, &rep.Truncated, &rep, h.opts.MaxChars)
+	if rep.Reconciliation != nil {
+		trimSlice(&rep.Reconciliation.MissingInSnapshot, &rep.Truncated, &rep, h.opts.MaxChars)
+		trimSlice(&rep.Reconciliation.MissingInCode, &rep.Truncated, &rep, h.opts.MaxChars)
+	}
+	trimSlice(&rep.Endpoints, &rep.Truncated, &rep, h.opts.MaxChars)
+	if err := ensureFits(&rep, h.opts.MaxChars, "map report"); err != nil {
+		return nil, contract.MapReport{}, err
+	}
+	return nil, rep, nil
 }
 
-func (h *harness) toolDelta(_ context.Context, _ *sdkmcp.CallToolRequest, in deltaIn) (*sdkmcp.CallToolResult, deltaOut, error) {
+func (h *harness) toolDelta(
+	_ context.Context,
+	_ *sdkmcp.CallToolRequest,
+	in deltaIn,
+) (*sdkmcp.CallToolResult, deltaOut, error) {
 	fs, err := contract.Diff(in.Old, in.New, h.opts.Root)
 	if err != nil && !errors.Is(err, contract.ErrInputProblem) {
 		return nil, deltaOut{}, err
 	}
 	out := deltaOut{Count: len(fs), Refused: errors.Is(err, contract.ErrInputProblem), Findings: fs}
 	trimSlice(&out.Findings, &out.Truncated, &out, h.opts.MaxChars)
+	if err := ensureFits(&out, h.opts.MaxChars, "delta report"); err != nil {
+		return nil, deltaOut{}, err
+	}
 	return nil, out, nil
 }
 
@@ -158,7 +218,8 @@ func isValidTestTarget(target string) bool {
 	}
 	parts := strings.Split(target, "/")
 	for i, p := range parts[1:] {
-		if p == "." || p == ".." || strings.HasPrefix(p, "-") || (strings.Contains(p, "...") && (p != "..." || i != len(parts)-2)) {
+		hasDots := strings.Contains(p, "...")
+		if p == "." || p == ".." || strings.HasPrefix(p, "-") || (hasDots && (p != "..." || i != len(parts)-2)) {
 			return false
 		}
 	}
@@ -167,7 +228,8 @@ func isValidTestTarget(target string) bool {
 
 func privateCache(info fs.FileInfo, uid int) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && int(stat.Uid) == uid && info.Mode().IsDir() && info.Mode()&fs.ModeSymlink == 0 && info.Mode().Perm() == 0700
+	return ok && int(stat.Uid) == uid && info.Mode().IsDir() &&
+		info.Mode()&fs.ModeSymlink == 0 && info.Mode().Perm() == 0700
 }
 
 func userGoCacheDir() (string, error) {
@@ -195,7 +257,11 @@ func userGoCacheDir() (string, error) {
 	return dir, nil
 }
 
-func (h *harness) toolTest(ctx context.Context, _ *sdkmcp.CallToolRequest, in testIn) (*sdkmcp.CallToolResult, testOut, error) {
+func (h *harness) toolTest(
+	ctx context.Context,
+	_ *sdkmcp.CallToolRequest,
+	in testIn,
+) (*sdkmcp.CallToolResult, testOut, error) {
 	if !isValidTestTarget(in.Target) {
 		return nil, testOut{}, errors.New("target must be a module-relative pattern")
 	}
@@ -228,24 +294,38 @@ func (h *harness) toolTest(ctx context.Context, _ *sdkmcp.CallToolRequest, in te
 		}
 		out.Output, out.Truncated = trimUTF8(out.Output, min(len(out.Output)/2, h.opts.MaxChars)), true
 	}
+	if err := ensureFits(&out, h.opts.MaxChars, "test report"); err != nil {
+		return nil, testOut{}, err
+	}
 	if !out.Passed {
 		b, _ := json.Marshal(out)
-		return &sdkmcp.CallToolResult{IsError: true, Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: string(b)}}}, out, nil
+		res := &sdkmcp.CallToolResult{
+			IsError: true,
+			Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: string(b)}},
+		}
+		return res, out, nil
 	}
 	return nil, out, nil
 }
 
-func (h *harness) toolSnapshot(_ context.Context, _ *sdkmcp.CallToolRequest, in snapshotIn) (*sdkmcp.CallToolResult, snapshotOut, error) {
+func (h *harness) toolSnapshot(
+	_ context.Context,
+	_ *sdkmcp.CallToolRequest,
+	in snapshotIn,
+) (*sdkmcp.CallToolResult, snapshotOut, error) {
 	doc, eps, fi, err := contract.Load(in.Snapshot, contract.LoadOptions{Root: h.opts.Root, AllowIncompleteAuth: true})
 	if err != nil {
 		return nil, snapshotOut{}, err
 	}
-	out := snapshotOut{Source: in.Snapshot, OpenAPI: doc.OpenAPI, Title: doc.Info.Title, Version: doc.Info.Version, Total: len(eps), Endpoints: eps}
+	out := snapshotOut{
+		Source: in.Snapshot, OpenAPI: doc.OpenAPI, Title: doc.Info.Title,
+		Version: doc.Info.Version, Total: len(eps), Endpoints: eps,
+	}
 	_ = filepath.WalkDir(h.opts.Root, func(path string, d fs.DirEntry, werr error) error {
 		if werr != nil {
 			return nil
 		}
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == "testdata" || d.Name() == ".gomodcache" || d.Name() == ".gocache" || d.Name() == "node_modules") {
+		if d.IsDir() && slices.Contains([]string{".git", "testdata", ".gomodcache", ".gocache", "node_modules"}, d.Name()) {
 			return filepath.SkipDir
 		}
 		if !d.IsDir() && strings.HasSuffix(path, ".go") {
@@ -257,6 +337,9 @@ func (h *harness) toolSnapshot(_ context.Context, _ *sdkmcp.CallToolRequest, in 
 		return nil
 	})
 	trimSlice(&out.Endpoints, &out.Truncated, &out, h.opts.MaxChars)
+	if err := ensureFits(&out, h.opts.MaxChars, "snapshot report"); err != nil {
+		return nil, snapshotOut{}, err
+	}
 	return nil, out, nil
 }
 
@@ -279,4 +362,29 @@ func trimSlice[T any](items *[]T, truncated *bool, doc any, maxChars int) {
 		*truncated = true
 		*items = (*items)[:len(*items)/2]
 	}
+}
+
+func trimMap[V any](m *map[string]V, truncated *bool, doc any, maxChars int) {
+	if maxChars <= 0 || len(*m) == 0 {
+		return
+	}
+	keys := slices.Sorted(maps.Keys(*m))
+	for i := len(keys) - 1; i >= 0; i-- {
+		if b, err := json.Marshal(doc); err == nil && len(b) <= maxChars {
+			return
+		}
+		*truncated = true
+		delete(*m, keys[i])
+	}
+}
+
+func ensureFits(doc any, maxChars int, label string) error {
+	b, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	if maxChars > 0 && len(b) > maxChars {
+		return fmt.Errorf("max-chars too small for %s", label)
+	}
+	return nil
 }

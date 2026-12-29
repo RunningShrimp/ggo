@@ -13,6 +13,7 @@ import (
 	"time"
 )
 
+// BaselineEntry records a time-bounded suppression entry in .ggo-baseline.json.
 type BaselineEntry struct {
 	Rule        string `json:"rule"`
 	File        string `json:"file"`
@@ -22,11 +23,13 @@ type BaselineEntry struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
+// Baseline holds the loaded suppression entries and their source path.
 type Baseline struct {
 	Path    string
 	Entries []BaselineEntry
 }
 
+// LoadBaseline reads and validates a baseline JSON file relative to baseDir.
 func LoadBaseline(baseDir, rel string) (Baseline, error) {
 	var b Baseline
 	if rel == "" {
@@ -66,7 +69,12 @@ type baselineResult struct {
 	staleFingerprints []string
 }
 
-func applyBaseline(violations []Violation, base Baseline, enclosing map[string]string, now time.Time) (baselineResult, error) {
+func applyBaseline(
+	violations []Violation,
+	base Baseline,
+	enclosing map[string]string,
+	now time.Time,
+) (baselineResult, error) {
 	res := baselineResult{violations: []Violation{}}
 	expired, matched := make([]bool, len(base.Entries)), make([]bool, len(base.Entries))
 	for i, e := range base.Entries {
@@ -79,7 +87,11 @@ func applyBaseline(violations []Violation, base Baseline, enclosing map[string]s
 	for _, v := range violations {
 		suppressed := false
 		for i, e := range base.Entries {
-			if v.Rule != "GOCOMPILE" && !expired[i] && e.Rule == v.Rule && e.File == v.Path && violationFingerprint(v.Rule, v.Path, enclosing[keyFor(v)], v.Context) == e.Fingerprint {
+			if v.Rule == "GOCOMPILE" || expired[i] || matched[i] || e.Rule != v.Rule || e.File != v.Path {
+				continue
+			}
+			fp := violationFingerprint(v.Rule, v.Path, enclosing[keyFor(v)], v.Context)
+			if fp == e.Fingerprint {
 				matched[i], suppressed = true, true
 				break
 			}
@@ -90,7 +102,8 @@ func applyBaseline(violations []Violation, base Baseline, enclosing map[string]s
 	}
 	for i, e := range base.Entries {
 		if !expired[i] && !matched[i] {
-			res.pruneHints = append(res.pruneHints, fmt.Sprintf("%s %s (owner %s): stale baseline — run `ggo baseline prune`", e.Rule, e.File, e.Owner))
+			hint := fmt.Sprintf("%s %s (owner %s): stale baseline — run `ggo baseline prune`", e.Rule, e.File, e.Owner)
+			res.pruneHints = append(res.pruneHints, hint)
 			res.staleFingerprints = append(res.staleFingerprints, e.Fingerprint)
 		}
 	}
@@ -100,6 +113,7 @@ func applyBaseline(violations []Violation, base Baseline, enclosing map[string]s
 
 func keyFor(v Violation) string { return fmt.Sprintf("%s:%d", v.Path, v.Line) }
 
+// BaselineJSON formats baseline entries as indented JSON with a trailing newline.
 func BaselineJSON(entries []BaselineEntry) []byte {
 	b, _ := json.MarshalIndent(entries, "", "  ")
 	return append(b, '\n')

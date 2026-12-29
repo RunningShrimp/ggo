@@ -746,11 +746,7 @@ func (r *Registry) ensureClient(ctx context.Context) (namingClient, error) {
 	}
 	flight := &initFlight{done: make(chan struct{})}
 	r.initCall = flight
-	// Reserve the init operation before Stop can begin waiting.
-	r.workers.Add(1)
 	factory := r.cfg.clientFactory
-	r.mu.Unlock()
-
 	if factory == nil {
 		factory = func() (namingClient, error) {
 			cc := constant.ClientConfig{
@@ -770,9 +766,21 @@ func (r *Registry) ensureClient(ctx context.Context) (namingClient, error) {
 			})
 		}
 	}
-
-	go func() {
-		defer r.workers.Done()
+	// Reserve the init operation via r.workers.Go before Stop can begin waiting.
+	r.workers.Go(func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				err := fmt.Errorf("nacosregistry: client init panic: %v", rec)
+				r.mu.Lock()
+				if r.initCall == flight {
+					r.initCall = nil
+					flight.err = err
+					close(flight.done)
+				}
+				r.mu.Unlock()
+				slog.Error("nacosregistry: client init panic", "panic", rec)
+			}
+		}()
 		initCtx, cancel := context.WithTimeout(r.life, r.cfg.initTimeout)
 		defer cancel()
 
@@ -841,7 +849,8 @@ func (r *Registry) ensureClient(ctx context.Context) (namingClient, error) {
 		if closeLate != nil {
 			closeLate.CloseClient()
 		}
-	}()
+	})
+	r.mu.Unlock()
 
 	select {
 	case <-flight.done:

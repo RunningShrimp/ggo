@@ -120,11 +120,11 @@ func TestWorkspaceRunReportsChangedAndDirectDependents(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "direct", "consumer.go")); err != nil {
 		t.Fatal(err)
 	}
-	checkDiff("example.org/direct/main.go", "example.org/lib/main.go")
+	checkDiff("example.org/direct/main.go", "example.org/lib/main.go", "example.org/transitive/main.go")
 	if err := os.Remove(filepath.Join(root, "lib", "api.go")); err != nil {
 		t.Fatal(err)
 	}
-	checkDiff("example.org/direct/main.go", "example.org/lib/main.go")
+	checkDiff("example.org/direct/main.go", "example.org/lib/main.go", "example.org/transitive/main.go")
 	opt.Mode = ModeAudit
 	opt.MaxItems = 2
 	rep, err = Run(opt)

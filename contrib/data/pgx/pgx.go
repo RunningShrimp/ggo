@@ -250,6 +250,9 @@ func (m *Manager) OnStart(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("pgxdata: nil context")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	p, err := m.ensurePool(ctx)
 	if err != nil {
 		return err

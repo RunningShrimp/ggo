@@ -334,6 +334,9 @@ func (v *Verifier) OnStart(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("oidc: OnStart requires non-nil context")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	v.lifeMu.Lock()
 	if v.stopped {
 		v.lifeMu.Unlock()
@@ -439,6 +442,9 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request) (contract.Princi
 func (v *Verifier) Authenticate(ctx context.Context, c contract.Credentials) (contract.Principal, error) {
 	if ctx == nil {
 		return contract.Principal{}, errInvalidToken
+	}
+	if err := ctx.Err(); err != nil {
+		return contract.Principal{}, err
 	}
 	rawTok, ok := c.Token, c.Scheme == "" || strings.EqualFold(c.Scheme, "bearer")
 	if h := c.Get("authorization"); h != "" && ok {

@@ -2,50 +2,150 @@ package {{.Name}}{{.Port}}
 
 import (
 	"context"
+	"maps"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/RunningShrimp/ggo/testkit/spitest"
 )
 
-// Single-instance registry fixture for the discovery contract.
+// In-memory registry fixture keyed by service name for the discovery contract.
 type directory struct {
-	rows    []spi.ServiceInstance
-	changes chan []spi.ServiceInstance
+	mu       sync.Mutex
+	rows     map[string][]spi.ServiceInstance
+	watchers map[string]map[*watcher]struct{}
+}
+
+func newDirectory() *directory {
+	return &directory{
+		rows:     make(map[string][]spi.ServiceInstance),
+		watchers: make(map[string]map[*watcher]struct{}),
+	}
+}
+
+func cloneInstance(s spi.ServiceInstance) spi.ServiceInstance {
+	s.Endpoints = slices.Clone(s.Endpoints)
+	s.Metadata = maps.Clone(s.Metadata)
+	return s
+}
+
+func cloneInstances(rows []spi.ServiceInstance) []spi.ServiceInstance {
+	if len(rows) == 0 {
+		return nil
+	}
+	out := make([]spi.ServiceInstance, len(rows))
+	for i, s := range rows {
+		out[i] = cloneInstance(s)
+	}
+	return out
+}
+
+func (d *directory) snapshotLocked(service string) ([]spi.ServiceInstance, []*watcher) {
+	snap := cloneInstances(d.rows[service])
+	ws := make([]*watcher, 0, len(d.watchers[service]))
+	for w := range d.watchers[service] {
+		ws = append(ws, w)
+	}
+	return snap, ws
+}
+
+func notify(ws []*watcher, snap []spi.ServiceInstance) {
+	for _, w := range ws {
+		select {
+		case w.changes <- cloneInstances(snap):
+		default:
+			select {
+			case <-w.changes:
+			default:
+			}
+			select {
+			case w.changes <- cloneInstances(snap):
+			default:
+			}
+		}
+	}
 }
 
 func (d *directory) Register(ctx context.Context, s spi.ServiceInstance) error {
-	d.rows = []spi.ServiceInstance{s}
-	select {
-	case d.changes <- d.rows:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	d.mu.Lock()
+	list := slices.DeleteFunc(d.rows[s.Name], func(cur spi.ServiceInstance) bool {
+		return cur.ID == s.ID
+	})
+	d.rows[s.Name] = append(list, cloneInstance(s))
+	snap, ws := d.snapshotLocked(s.Name)
+	d.mu.Unlock()
+	notify(ws, snap)
+	return nil
 }
-func (d *directory) Deregister(ctx context.Context, _ spi.ServiceInstance) error {
-	d.rows = nil
-	select {
-	case d.changes <- nil:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+
+func (d *directory) Deregister(ctx context.Context, s spi.ServiceInstance) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	d.mu.Lock()
+	list := slices.DeleteFunc(d.rows[s.Name], func(cur spi.ServiceInstance) bool {
+		return cur.ID == s.ID
+	})
+	if len(list) == 0 {
+		delete(d.rows, s.Name)
+	} else {
+		d.rows[s.Name] = list
+	}
+	snap, ws := d.snapshotLocked(s.Name)
+	d.mu.Unlock()
+	notify(ws, snap)
+	return nil
 }
-func (d *directory) Instances(ctx context.Context, _ string) ([]spi.ServiceInstance, error) {
-	return d.rows, ctx.Err()
+
+func (d *directory) Instances(ctx context.Context, service string) ([]spi.ServiceInstance, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return cloneInstances(d.rows[service]), nil
 }
 
 type watcher struct {
 	context.Context
-	stop    context.CancelFunc
-	changes <-chan []spi.ServiceInstance
+	stop     context.CancelFunc
+	stopOnce sync.Once
+	changes  chan []spi.ServiceInstance
+	onStop   func(*watcher)
 }
 
-func (d *directory) Watch(ctx context.Context, _ string) (spi.Watcher, error) {
+func (d *directory) Watch(ctx context.Context, service string) (spi.Watcher, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(ctx)
-	return &watcher{ctx, cancel, d.changes}, nil
+	w := &watcher{
+		Context: ctx,
+		stop:    cancel,
+		changes: make(chan []spi.ServiceInstance, 4),
+	}
+	w.onStop = func(target *watcher) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		delete(d.watchers[service], target)
+		if len(d.watchers[service]) == 0 {
+			delete(d.watchers, service)
+		}
+	}
+	d.mu.Lock()
+	if d.watchers[service] == nil {
+		d.watchers[service] = make(map[*watcher]struct{})
+	}
+	d.watchers[service][w] = struct{}{}
+	d.mu.Unlock()
+	return w, nil
 }
+
 func (w *watcher) Next() ([]spi.ServiceInstance, error) {
 	select {
 	case rows := <-w.changes:
@@ -54,11 +154,20 @@ func (w *watcher) Next() ([]spi.ServiceInstance, error) {
 		return nil, w.Err()
 	}
 }
-func (w *watcher) Stop() error { w.stop(); return nil }
+
+func (w *watcher) Stop() error {
+	w.stopOnce.Do(func() {
+		w.stop()
+		if w.onStop != nil {
+			w.onStop(w)
+		}
+	})
+	return nil
+}
 
 func TestRegistryDiscovery(t *testing.T) {
 	spitest.TestRegistryDiscovery(t, func(t *testing.T) (spi.Registry, spi.Discovery) {
-		a, err := New(WithClient(&directory{changes: make(chan []spi.ServiceInstance, 1)}))
+		a, err := New(WithClient(newDirectory()))
 		if err != nil {
 			t.Fatal(err)
 		}

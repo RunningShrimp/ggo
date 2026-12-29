@@ -1,0 +1,151 @@
+package spitest
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/RunningShrimp/ggo/core/contract"
+	"github.com/RunningShrimp/ggo/core/spi"
+)
+
+// TestLocker verifies mutual exclusion, contention return values, monotonic
+// fencing tokens, owner-only release, renewal, key isolation, and canceled ctx.
+func TestLocker(t *testing.T, factory func(t *testing.T) spi.Locker) {
+	t.Helper()
+	locker := factory(t)
+	if contract.IsNil(locker) {
+		t.Fatal("nil locker")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	defer cancel()
+
+	t.Run("canceled_ctx", func(t *testing.T) {
+		cctx, ccancel := context.WithCancel(ctx)
+		ccancel()
+		lease, ok, err := locker.Acquire(cctx, "spitest-lock-cancel", time.Second)
+		if lease != nil || ok || !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled Acquire = (%v, %t, %v), want (nil, false, context.Canceled)", lease, ok, err)
+		}
+	})
+
+	t.Run("contention_fencing_and_owner_release", func(t *testing.T) {
+		const (
+			key = "spitest-lock"
+			ttl = 2 * time.Second
+		)
+		l1, ok, err := locker.Acquire(ctx, key, ttl)
+		check(t, err)
+		if !ok || contract.IsNil(l1) || l1.Token() == 0 {
+			t.Fatalf("first Acquire = (%v, %t, %v), want acquired lease with positive token", l1, ok, err)
+		}
+		tok1 := l1.Token()
+
+		// Normal contention must report (nil, false, nil).
+		if dup, dupOK, dupErr := locker.Acquire(ctx, key, ttl); dup != nil || dupOK || dupErr != nil {
+			t.Fatalf("contended Acquire = (%v, %t, %v), want (nil, false, nil)", dup, dupOK, dupErr)
+		}
+
+		// Distinct keys must not block each other.
+		other, otherOK, otherErr := locker.Acquire(ctx, "spitest-lock-other", ttl)
+		check(t, otherErr)
+		if !otherOK || contract.IsNil(other) {
+			t.Fatalf("other key Acquire = (%v, %t, %v), want acquired", other, otherOK, otherErr)
+		}
+		check(t, other.Release(ctx))
+
+		check(t, l1.Renew(ctx))
+		check(t, l1.Release(ctx))
+
+		l2, ok, err := locker.Acquire(ctx, key, ttl)
+		check(t, err)
+		if !ok || contract.IsNil(l2) {
+			t.Fatalf("second Acquire = (%v, %t, %v), want acquired", l2, ok, err)
+		}
+		defer func() { _ = l2.Release(ctx) }()
+		tok2 := l2.Token()
+		if tok2 <= tok1 {
+			t.Fatalf("fencing token not monotonic: second=%d <= first=%d", tok2, tok1)
+		}
+
+		// Stale owner must not be able to release or renew l2's lock.
+		_ = l1.Release(ctx)
+		if err := l1.Renew(ctx); err == nil {
+			t.Fatal("stale lease Renew succeeded")
+		}
+		if dup, dupOK, dupErr := locker.Acquire(ctx, key, ttl); dup != nil || dupOK || dupErr != nil {
+			t.Fatalf("Acquire after stale release = (%v, %t, %v), want (nil, false, nil)", dup, dupOK, dupErr)
+		}
+		check(t, l2.Renew(ctx))
+		check(t, l2.Release(ctx))
+
+		l3, ok, err := locker.Acquire(ctx, key, ttl)
+		check(t, err)
+		if !ok || contract.IsNil(l3) {
+			t.Fatalf("third Acquire = (%v, %t, %v), want acquired", l3, ok, err)
+		}
+		if l3.Token() <= tok2 {
+			t.Fatalf("fencing token not monotonic: third=%d <= second=%d", l3.Token(), tok2)
+		}
+		check(t, l3.Release(ctx))
+	})
+
+	t.Run("concurrent_mutual_exclusion", func(t *testing.T) {
+		const (
+			workers = 8
+			key     = "spitest-lock-race"
+		)
+		start := make(chan struct{})
+		var (
+			winners atomic.Int32
+			wg      sync.WaitGroup
+			mu      sync.Mutex
+			winner  spi.Lease
+			errs    []error
+		)
+		recordErr := func(err error) {
+			if err != nil {
+				mu.Lock()
+				errs = append(errs, err)
+				mu.Unlock()
+			}
+		}
+		for range workers {
+			wg.Go(func() {
+				<-start
+				lease, ok, err := locker.Acquire(ctx, key, 2*time.Second)
+				if err != nil {
+					recordErr(err)
+					return
+				}
+				if !ok {
+					if lease != nil {
+						recordErr(errors.New("unacquired lock returned non-nil lease"))
+					}
+					return
+				}
+				if contract.IsNil(lease) || lease.Token() == 0 {
+					recordErr(errors.New("acquired lock returned nil lease or zero token"))
+					return
+				}
+				if winners.Add(1) == 1 {
+					mu.Lock()
+					winner = lease
+					mu.Unlock()
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+		for _, err := range errs {
+			t.Error(err)
+		}
+		if got := winners.Load(); got != 1 {
+			t.Fatalf("concurrent Acquire winners = %d, want 1", got)
+		}
+		check(t, winner.Release(ctx))
+	})
+}

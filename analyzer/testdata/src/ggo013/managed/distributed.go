@@ -9,7 +9,7 @@ func managed() {
 	var wg sync.WaitGroup
 	wg.Go(func() {})
 	wg.Add(1)
-	go func() { defer wg.Done(); println(1) }()
+	go func() { defer wg.Done(); defer func() { recover() }(); println(1) }()
 	wg.Wait()
 	var g errgroup.Group
 	g.Go(func() error { return nil })

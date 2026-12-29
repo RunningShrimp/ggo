@@ -158,7 +158,15 @@ func (r *Registry) Name() string { return r.cfg.name }
 func (r *Registry) Client() *clientv3.Client { return r.cfg.client }
 
 // OnStart verifies etcd connectivity via Health.
-func (r *Registry) OnStart(ctx context.Context) error { return r.Health(ctx) }
+func (r *Registry) OnStart(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("etcdregistry: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return r.Health(ctx)
+}
 
 // Health checks lease health and performs a bounded read probe.
 func (r *Registry) Health(ctx context.Context) error {
@@ -302,7 +310,7 @@ func (r *Registry) revoke(ctx context.Context, id clientv3.LeaseID) error {
 		return nil
 	}
 	if ctx == nil {
-		ctx = context.Background()
+		return errors.New("etcdregistry: nil context")
 	}
 	revoke, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.cfg.timeout)
 	defer cancel()
@@ -344,6 +352,9 @@ func (e *registration) wait(ctx context.Context) error {
 func (r *Registry) Deregister(ctx context.Context, inst spi.ServiceInstance) error {
 	if ctx == nil {
 		return errors.New("etcdregistry: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if !segment(inst.Name) || !segment(inst.ID) {
 		return errors.New("etcdregistry: service and ID required")
@@ -425,6 +436,9 @@ func (r *Registry) read(ctx context.Context, prefix string) ([]spi.ServiceInstan
 func (r *Registry) Instances(ctx context.Context, service string) ([]spi.ServiceInstance, error) {
 	if ctx == nil {
 		return nil, errors.New("etcdregistry: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if !segment(service) {
 		return nil, errors.New("etcdregistry: invalid service")

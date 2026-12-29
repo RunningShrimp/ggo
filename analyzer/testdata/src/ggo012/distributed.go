@@ -42,3 +42,10 @@ func readWithArg(ctx context.Context, db *sql.DB, p spi.Publisher) {
 	db.QueryRowContext(ctx, "SELECT id FROM orders WHERE action=?", "DELETE")
 	p.Publish(ctx, spi.Message{})
 }
+
+func separateClosures(ctx context.Context, db *sql.DB, p spi.Publisher) {
+	routeA := func() { db.Exec("INSERT INTO orders VALUES (1)") }
+	routeB := func() { p.Publish(ctx, spi.Message{}) }
+	routeA()
+	routeB()
+}

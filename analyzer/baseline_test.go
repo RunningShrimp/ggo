@@ -129,3 +129,23 @@ func TestLineSnippet(t *testing.T) {
 		t.Fatal("out-of-range and unreadable files must yield empty snippets")
 	}
 }
+
+func TestApplyBaselineDuplicateFingerprints(t *testing.T) {
+	now := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	v1 := Violation{Rule: "GGO004", Severity: "error", Path: "svc.go", Line: 10, Context: "dup()"}
+	v2 := Violation{Rule: "GGO004", Severity: "error", Path: "svc.go", Line: 12, Context: "dup()"}
+	fp := violationFingerprint("GGO004", "svc.go", "fn", "dup()")
+	exp := now.AddDate(0, 1, 0).Format(time.RFC3339)
+	base := Baseline{Entries: []BaselineEntry{
+		{Rule: "GGO004", File: "svc.go", Owner: "team", Reason: "one", ExpiresAt: exp, Fingerprint: fp},
+		{Rule: "GGO004", File: "svc.go", Owner: "team", Reason: "two", ExpiresAt: exp, Fingerprint: fp},
+	}}
+	enc := map[string]string{"svc.go:10": "fn", "svc.go:12": "fn"}
+	res, err := applyBaseline([]Violation{v1, v2}, base, enc, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.violations) != 0 || len(res.pruneHints) != 0 {
+		t.Fatalf("duplicate baseline entries must both match without false prune hints: %+v", res)
+	}
+}

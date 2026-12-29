@@ -308,9 +308,17 @@ func TestFrameworkErrorNoDrift(t *testing.T) {
 		"UNAUTHENTICATED",
 		"FORBIDDEN",
 		"VALIDATION_FAILED",
+		"INVALID_JSON",
+		"PAYLOAD_TOO_LARGE",
+		"UNSUPPORTED_MEDIA_TYPE",
 		"METHOD_NOT_ALLOWED",
 		"NOT_FOUND",
 		"RATE_LIMITED",
+		"INTERNAL_ERROR",
+		"SERVICE_UNAVAILABLE",
+		"SERVICE_MISCONFIGURED",
+		"GATEWAY_TIMEOUT",
+		"REQUEST_CANCELED",
 	} {
 		body, _ := json.Marshal(map[string]any{"error": map[string]any{"code": code}})
 		p := &fakeTB{}
@@ -458,8 +466,77 @@ func TestTestAppPatchAndHeaderAssertions(t *testing.T) {
 			return map[string]string{"ok": "yes"}, nil
 		}, httpx.Public())
 	})
-	resp := ta.Patch("/items/42").Do().AssertStatus(http.StatusOK).AssertHeader("Content-Type", "application/json; charset=utf-8")
+	resp := ta.Patch("/items/42").Do().AssertStatus(http.StatusOK).
+		AssertHeader("Content-Type", "application/json; charset=utf-8")
 	if resp.Header().Get("Content-Type") != "application/json; charset=utf-8" {
 		t.Fatalf("Header() Content-Type = %q", resp.Header().Get("Content-Type"))
 	}
+}
+
+func TestTestAppOptionInvocationCount(t *testing.T) {
+	t.Parallel()
+	var defaultCalls int
+	NewAppWithOptions(t, registerOrderRoutes, func(*httpx.Server) error {
+		defaultCalls++
+		return nil
+	})
+	if defaultCalls != 1 {
+		t.Fatalf("default auth invoked options %d times, want 1", defaultCalls)
+	}
+
+	var verifierCalls int
+	NewAppWithOptions(t, registerOrderRoutes,
+		func(*httpx.Server) error { verifierCalls++; return nil },
+		httpx.WithAuthVerifier(headerVerifier{"X-Auth", "ok", "user"}),
+	)
+	if verifierCalls != 1 {
+		t.Fatalf("WithAuthVerifier invoked options %d times, want 1", verifierCalls)
+	}
+
+	var schemeCalls int
+	bearer := contract.AuthScheme{Name: "bearer", Type: "http", Scheme: "bearer"}
+	NewAppWithOptions(t, func(s *httpx.Server) {
+		httpx.Get(s, "/s", func(_ context.Context, _ httpx.Empty) (orderResp, error) {
+			return orderResp{ID: "1"}, nil
+		}, httpx.RequireAuth(), httpx.UseAuthScheme("bearer"))
+	},
+		func(*httpx.Server) error { schemeCalls++; return nil },
+		httpx.WithAuthScheme(bearer, headerVerifier{"Authorization", "Bearer tok", "u"}),
+	)
+	if schemeCalls > 2 {
+		t.Fatalf("WithAuthScheme invoked options %d times, want <= 2", schemeCalls)
+	}
+}
+
+func TestTestAppRejectsWhitespaceSubject(t *testing.T) {
+	t.Parallel()
+	ta := NewApp(t, registerOrderRoutes)
+	for _, sub := range []string{"", " ", "\t  \n"} {
+		ta.Get("/auth/ping").Header(TestSubjectHeader, sub).
+			Do().AssertStatus(http.StatusUnauthorized).AssertErrorCode("UNAUTHENTICATED")
+	}
+}
+
+func TestTestAppHeadOptionsAndTestContext(t *testing.T) {
+	t.Parallel()
+	ta := NewApp(t, func(s *httpx.Server) {
+		s.Raw(http.MethodHead, "/probe", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Context().Done() == nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}), httpx.Public(), httpx.SuccessStatus(http.StatusNoContent))
+		s.Raw(http.MethodOptions, "/probe", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Context().Done() == nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Allow", "HEAD, OPTIONS")
+			w.WriteHeader(http.StatusNoContent)
+		}), httpx.Public(), httpx.SuccessStatus(http.StatusNoContent))
+	})
+
+	ta.Head("/probe").Do().AssertStatus(http.StatusNoContent)
+	ta.Options("/probe").Do().AssertStatus(http.StatusNoContent).AssertHeader("Allow", "HEAD, OPTIONS")
 }

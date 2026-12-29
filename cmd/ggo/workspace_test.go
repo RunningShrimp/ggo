@@ -5,7 +5,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -23,215 +22,142 @@ func workspaceFixture(t *testing.T, modules map[string]string) string {
 	return dir
 }
 
-func TestMapWorkspace_CrossServiceEdges(t *testing.T) {
-	mods := map[string]string{"order": "shop.test/order", "api": "shop.test/api", "edge": "shop.test/edge", "notify": "shop.test/notify", "framework": "github.com/RunningShrimp/ggo", "grpc": "google.golang.org/grpc"}
+func TestMapWorkspace_RoutesAndDeps(t *testing.T) {
+	mods := map[string]string{
+		"order":     "shop.test/order",
+		"framework": "github.com/RunningShrimp/ggo",
+	}
 	dir := workspaceFixture(t, mods)
 	for path, code := range map[string]string{
-		"framework/core/spi/spi.go": `package spi
-import "context"
-type Message struct{Topic string}
-type Publisher interface{ Publish(context.Context,Message) error }
-type Subscriber interface{ Subscribe(context.Context,string,func(context.Context,Message)error) error }
-`,
 		"framework/core/httpx/httpx.go": `package httpx
-func Get(server any,path string,handler any, opts ...any){}
-func Public() any {return nil}
-type Failure struct{Status int;Code string}
-func Errors(errs ...Failure) any {return nil}
+type Server struct{}
+type Group struct{}
+type EndpointOption any
+func (*Server) Group(prefix string, mws ...any) *Group { return &Group{} }
+func (*Group) Group(prefix string, mws ...any) *Group { return &Group{} }
+func (*Server) Mount(prefix string, h any, opts ...EndpointOption) {}
+func Get(r any, path string, handler any, opts ...EndpointOption) {}
+func Post(r any, path string, handler any, opts ...EndpointOption) {}
+func Public() EndpointOption { return nil }
+func RequireAuth() EndpointOption { return nil }
+type Failure struct{ Status int; Code string }
+func Errors(errs ...Failure) EndpointOption { return nil }
 `,
-		"framework/kit/client/client.go": `package client
-type Selector struct{}
-func (*Selector) Select(ctx any,key string){}
-func (*Selector) Snapshot(ctx any,key string){}
-type GRPCResolverTarget struct{ Service string }
-func WithResolverTarget(t GRPCResolverTarget){}
-`,
-		"framework/contrib/transport/grpc/grpc.go": `package grpc
-func WithMethodPolicy(procedure string,policy any){}
-`,
-		"framework/contrib/transport/connect/connect.go": `package connect
-func WithProcedurePolicy(procedure string,policy any){}
-`,
-		"api/orders.pb.go": `package api
-const GetMethod="/shop.Orders/Get"
-const PayProcedure="/shop.Orders/Pay"
-const Event="orders."+"paid"
-func RegisterOrdersServer(reg,impl any){}
-func NewOrdersClient(conn any) any {return nil}
-`,
-		"api/ordersconnect/client.go": `package ordersconnect
-func NewOrdersClient(c any,url string) any{return nil}
-func NewOrdersHandler(impl any) any{return nil}
-`,
-		"grpc/client.go": `package grpc
-type ClientConn struct{}
-func (*ClientConn) Invoke(ctx any,method string,args ...any){}
-func (*ClientConn) NewStream(ctx any,desc any,method string,args ...any){}
+		"order/spoof/spoof.go": `package spoof
+func Public() any { return nil }
 `,
 		"order/logic/place.go": `package logic
-import ("shop.test/api";"github.com/RunningShrimp/ggo/core/spi";"context")
-func Place(ctx context.Context,p spi.Publisher, topic string) {
- p.Publish(ctx,spi.Message{Topic:api.Event})
- p.Publish(ctx,spi.Message{Topic:topic})
-}
+func Place() {}
 `,
 		"order/server.go": `package order
 import (
- "shop.test/api"
- "shop.test/api/ordersconnect"
- _ "shop.test/order/logic"
- "github.com/RunningShrimp/ggo/core/httpx"
- g "github.com/RunningShrimp/ggo/contrib/transport/grpc"
- c "github.com/RunningShrimp/ggo/contrib/transport/connect"
+	_ "shop.test/order/logic"
+	"shop.test/order/spoof"
+	"github.com/RunningShrimp/ggo/core/httpx"
 )
-func serve(){
- httpx.Get(nil,"/orders",nil,httpx.Public(),httpx.Errors(httpx.Failure{Status:409,Code:"conflict"}))
- api.RegisterOrdersServer(nil,nil)
- ordersconnect.NewOrdersHandler(nil)
- g.WithMethodPolicy(api.GetMethod,nil)
- c.WithProcedurePolicy(api.PayProcedure,nil)
+func serve(s *httpx.Server) {
+	nested := s.Group("/api").Group("/v1")
+	baseOpts := []httpx.EndpointOption{httpx.Errors(httpx.Failure{Status: 409, Code: "conflict"})}
+	httpx.Get(nested, "/orders", nil, append(baseOpts, httpx.RequireAuth())...)
+	httpx.Post(s.Group("/api").Group("/v1"), "/items", nil, httpx.Public())
+	httpx.Get(s, "/spoofed", nil, spoof.Public())
+	s.Mount("/docs/", nil, httpx.RequireAuth())
 }
-`,
-		"edge/client.go": `package edge
-import (
- "shop.test/api"
- "shop.test/api/ordersconnect"
- "github.com/RunningShrimp/ggo/kit/client"
- "google.golang.org/grpc"
- "net/http"
-)
-func call(s *client.Selector, conn *grpc.ClientConn, name string) {
- const key="order"
- http.Get("https://order:8080/orders")
- http.Header{}.Get("X-Order")
- http.DefaultClient.Get("https://order/v1")
- s.Select(nil,key)
- s.Snapshot(nil,name)
- client.WithResolverTarget(client.GRPCResolverTarget{Service:key})
- api.NewOrdersClient(conn)
- conn.Invoke(nil,api.GetMethod)
- conn.NewStream(nil,nil,api.GetMethod)
- ordersconnect.NewOrdersClient(nil,"http://order")
-}
-`,
-		"notify/subscribe.go": `package notify
-import ("github.com/RunningShrimp/ggo/core/spi";"shop.test/api")
-func listen(s spi.Subscriber,topic string) {
- s.Subscribe(nil,api.Event,nil)
- s.Subscribe(nil,topic,nil)
-}
-type fake struct{}
-func (fake) Subscribe(x any, topic string, fn any) {}
-func irrelevant() {fake{}.Subscribe(nil,"noise",nil)}
 `,
 	} {
 		writeAdapterFile(t, dir, path, code)
 	}
-	var rep struct {
-		Services []struct {
-			Module string
-			HTTP   []struct {
-				Path   string
-				Errors []struct {
-					Status int
-					Code   string
-				}
-			}
-			GRPC, Connect, Subscribes, Publishes, Clients []string
-		}
-		Edges []struct {
-			From, To, Target, Kind, File, Incomplete string
-			Line                                     int
-		}
-		Impact map[string][]string
-	}
+	snap := writeFixtureSnapshot(t, map[string]any{
+		"openapi": "3.1.0",
+		"paths": map[string]any{
+			"/api/v1/orders": map[string]any{"get": map[string]any{"security": []any{map[string]any{"bearer": []any{}}}}},
+			"/api/v1/items":  map[string]any{"post": map[string]any{"security": []any{}}},
+			"/spoofed":       map[string]any{"get": map[string]any{"security": []any{}}},
+		},
+		"components": map[string]any{"securitySchemes": map[string]any{"bearer": map[string]any{"type": "http"}}},
+	})
 	var rc int
-	runMap := func() string {
-		return captureStdout(t, func() {
-			rc = run([]string{"map", "--workspace", "--root=" + filepath.Join(dir, "order", "logic"), "--compact"})
+	out := captureStdout(t, func() {
+		rc = run([]string{
+			"map", "--workspace", "--root=" + filepath.Join(dir, "order", "logic"),
+			"--snapshot=" + snap, "--compact",
 		})
+	})
+	var rep struct {
+		Count     int `json:"count"`
+		Endpoints []struct {
+			Method string `json:"method"`
+			Path   string `json:"path"`
+			Policy string `json:"policy"`
+			Errors []struct {
+				Status int    `json:"status"`
+				Code   string `json:"code"`
+			} `json:"errors"`
+		} `json:"endpoints"`
+		Dependencies   map[string][]string `json:"dependencies"`
+		Reconciliation *struct {
+			MissingInSnapshot []string `json:"missing_in_snapshot"`
+			MissingInCode     []string `json:"missing_in_code"`
+		} `json:"reconciliation"`
 	}
-	out := runMap()
-	if rc != 0 || json.Unmarshal([]byte(out), &rep) != nil || len(rep.Services) != len(mods) {
-		t.Fatalf("map rc=%d services=%d: %s", rc, len(rep.Services), out)
+	if rc != 0 || json.Unmarshal([]byte(out), &rep) != nil {
+		t.Fatalf("map rc=%d: %s", rc, out)
 	}
-	if again := runMap(); rc != 0 || again != out {
-		t.Fatalf("workspace map changed between runs:\n%s\n%s", out, again)
+	if rep.Count != 4 || len(rep.Endpoints) != 4 {
+		t.Fatalf("expected 4 endpoints, got %s", out)
 	}
-	for _, s := range rep.Services {
-		switch s.Module {
-		case mods["order"]:
-			if len(s.HTTP) != 1 || s.HTTP[0].Path != "/orders" || len(s.HTTP[0].Errors) != 1 || s.HTTP[0].Errors[0].Status != 409 || s.HTTP[0].Errors[0].Code != "conflict" || !slices.Contains(s.GRPC, "/shop.Orders/Get") || !slices.Contains(s.Connect, "/shop.Orders/Pay") || !slices.Equal(s.Publishes, []string{"orders.paid"}) {
-				t.Errorf("order node %#v", s)
-			}
-		case mods["notify"]:
-			if !slices.Equal(s.Subscribes, []string{"orders.paid"}) {
-				t.Errorf("notify %#v", s)
-			}
-		case mods["edge"]:
-			if !slices.Contains(s.Clients, "order") || !slices.Contains(s.Clients, "/shop.Orders/Get") {
-				t.Errorf("edge %#v", s)
-			}
+	if !slices.Contains(rep.Dependencies["shop.test/order"], "shop.test/order/logic") {
+		t.Fatalf("missing internal dep in %+v", rep.Dependencies)
+	}
+	if rep.Reconciliation == nil || len(rep.Reconciliation.MissingInSnapshot) != 0 ||
+		len(rep.Reconciliation.MissingInCode) != 0 {
+		t.Fatalf("MOUNT must be skipped during reconciliation: %+v", rep.Reconciliation)
+	}
+	seen := map[string]string{}
+	var orderErrCount int
+	for _, ep := range rep.Endpoints {
+		seen[ep.Method+" "+ep.Path] = ep.Policy
+		if ep.Path == "/api/v1/orders" {
+			orderErrCount = len(ep.Errors)
 		}
 	}
-	counts := map[string]int{}
-	for _, e := range rep.Edges {
-		if e.Line == 0 || !filepath.IsLocal(e.File) {
-			t.Errorf("unlocated edge %#v", e)
-		}
-		if e.Incomplete == "dynamic target" && e.Kind == "mq" && e.From == "" && e.To == mods["notify"] && e.Target == "" {
-			counts["dynamic subscription"]++
-		} else if e.Incomplete != "" {
-			if e.Incomplete != "dynamic target" || e.To != "" || e.Target != "" {
-				t.Errorf("guessed dynamic target %#v", e)
-			}
-			counts["dynamic "+e.Kind]++
-		} else if e.From == mods["edge"] && e.To == mods["order"] && strings.HasPrefix(e.File, "edge/") {
-			counts[e.Kind]++
-		} else if e.Kind == "mq" && e.From == mods["order"] && e.To == mods["notify"] && e.Target == "orders.paid" && e.File == "order/logic/place.go" {
-			counts["mq"]++
-		} else {
-			t.Errorf("unexpected edge %#v", e)
-		}
+	if seen["GET /api/v1/orders"] != "RequireAuth" || orderErrCount != 1 {
+		t.Fatalf("append/chain group failed: %s", out)
 	}
-	for kind, want := range map[string]int{"http": 3, "grpc": 4, "connect": 1, "mq": 1, "dynamic mq": 1, "dynamic subscription": 1, "dynamic http": 1} {
-		if counts[kind] != want {
-			t.Errorf("%s: got %d, want %d, edges=%#v", kind, counts[kind], want, rep.Edges)
-		}
+	if seen["POST /api/v1/items"] != "Public" {
+		t.Fatalf("inline chained group failed: %s", out)
 	}
-	for origin, want := range map[string][]string{
-		"/shop.Orders/Pay":      {"shop.test/edge"},
-		"GET /orders":           {"shop.test/edge"},
-		"shop.test/api":         {"shop.test/order", "shop.test/edge", "shop.test/notify"},
-		"shop.test/order/logic": {"shop.test/edge", "shop.test/notify", "orders.paid"},
-		"shop.test/order":       {"shop.test/edge", "shop.test/notify", "orders.paid"},
-		"orders.paid":           {"shop.test/notify"},
-		"/shop.Orders/Get":      {"shop.test/edge"},
-	} {
-		got := rep.Impact[origin]
-		if !slices.IsSorted(got) || slices.Contains(got, origin) {
-			t.Errorf("unexpected impact %q:%v", origin, got)
-		}
-		for _, name := range want {
-			if !slices.Contains(got, name) {
-				t.Errorf("%s should impact %s, got %v", origin, name, got)
-			}
-		}
+	if seen["GET /spoofed"] != "" {
+		t.Fatalf("non-httpx Public() spoofed auth policy: %s", out)
+	}
+	if seen["MOUNT /docs/"] != "RequireAuth" {
+		t.Fatalf("missing mount route: %s", out)
 	}
 }
 
 func TestCheckWorkspace_MultiModuleDiff(t *testing.T) {
-	mods := map[string]string{".": "fleet.test/root", "consumer": "fleet.test/consumer", "shared": "fleet.test/shared", "unrelated": "fleet.test/unrelated"}
+	mods := map[string]string{
+		".":         "fleet.test/root",
+		"consumer":  "fleet.test/consumer",
+		"shared":    "fleet.test/shared",
+		"unrelated": "fleet.test/unrelated",
+	}
 	dir := workspaceFixture(t, mods)
 	for sub := range mods {
 		code := "package app\n"
 		if sub == "consumer" {
-			writeAdapterFile(t, dir, "consumer/go.mod", "module fleet.test/consumer\n\ngo 1.26.0\n\nrequire fleet.test/shared v0.0.0\n")
+			mod := "module fleet.test/consumer\n\ngo 1.26.0\n\nrequire fleet.test/shared v0.0.0\n"
+			writeAdapterFile(t, dir, "consumer/go.mod", mod)
 			code += "import _ \"fleet.test/shared\"\n"
 		}
 		writeAdapterFile(t, dir, filepath.Join(sub, "app.go"), code+"func init(){}\n")
 	}
-	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=ggo", "-c", "user.email=ggo@example.test", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial"}} {
+	gitCmds := [][]string{
+		{"init", "-q"},
+		{"add", "."},
+		{"-c", "user.name=ggo", "-c", "user.email=ggo@example.test", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial"},
+	}
+	for _, args := range gitCmds {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -239,7 +165,11 @@ func TestCheckWorkspace_MultiModuleDiff(t *testing.T) {
 		}
 	}
 	writeAdapterFile(t, dir, "shared/app.go", "package app\nfunc init(){ println(1) }\n")
-	for mode, want := range map[string][]string{"diff": {"fleet.test/consumer", "fleet.test/shared"}, "audit": {"fleet.test/consumer", "fleet.test/root", "fleet.test/shared", "fleet.test/unrelated"}} {
+	cases := map[string][]string{
+		"diff":  {"fleet.test/consumer", "fleet.test/shared"},
+		"audit": {"fleet.test/consumer", "fleet.test/root", "fleet.test/shared", "fleet.test/unrelated"},
+	}
+	for mode, want := range cases {
 		var rc int
 		out := captureStdout(t, func() {
 			rc = run([]string{"check", "--mode=" + mode, "--workspace", "--format=json", "--root=" + filepath.Join(dir, "shared")})
@@ -261,24 +191,5 @@ func TestCheckWorkspace_MultiModuleDiff(t *testing.T) {
 		if !slices.Equal(found, want) {
 			t.Fatalf("%s: want %v, got %v (%s)", mode, want, found, out)
 		}
-	}
-}
-
-func TestMapWorkspace_AmbiguousServiceName(t *testing.T) {
-	dir := workspaceFixture(t, map[string]string{"one": "a.test/order", "two": "b.test/order", "caller": "c.test/caller"})
-	for _, name := range []string{"one", "two"} {
-		writeAdapterFile(t, dir, name+"/server.go", "package order\n")
-	}
-	writeAdapterFile(t, dir, "caller/http.go", `package caller
-import "net/http"
-func call() { http.Get("http://order/orders") }
-`)
-	var rc int
-	out := captureStdout(t, func() { rc = run([]string{"map", "--workspace", "--root=" + dir}) })
-	var rep struct {
-		Edges []struct{ From, To, Incomplete, Target string }
-	}
-	if rc != 0 || json.Unmarshal([]byte(out), &rep) != nil || len(rep.Edges) != 1 || rep.Edges[0].To != "" || rep.Edges[0].Incomplete == "" || rep.Edges[0].Target != "order" {
-		t.Fatalf("ambiguous service guessed rc=%d %s", rc, out)
 	}
 }

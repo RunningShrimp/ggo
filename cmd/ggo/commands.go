@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/json"
@@ -17,11 +16,11 @@ import (
 	"slices"
 	"strings"
 	"text/template"
-	"time"
+	"unicode"
 
 	"github.com/RunningShrimp/ggo/cmd/ggo/internal/contract"
-	"github.com/RunningShrimp/ggo/cmd/ggo/internal/weaver"
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 )
 
 //go:embed templates
@@ -41,20 +40,33 @@ func cmdNew(args []string) int {
 	target := args[0]
 	appName := filepath.Base(filepath.Clean(target))
 	fs := newFlags("ggo new")
-	mod, core := fs.String("module", "example.com/"+appName, "module path"), fs.String("core-replace", "", "local core replace")
+	mod := fs.String("module", "example.com/"+appName, "module path")
+	core := fs.String("core-replace", "", "local core replace")
 	if fs.Parse(args[1:]) != nil || fs.NArg() > 0 {
 		return 2
 	}
 	if !appNameRe.MatchString(appName) {
 		return failMsg("ggo new", fmt.Errorf("invalid app name %q", appName))
 	}
+	if err := module.CheckPath(*mod); err != nil {
+		return failMsg("ggo new", fmt.Errorf("invalid module path %q: %w", *mod, err))
+	}
+	if strings.ContainsFunc(*core, unicode.IsControl) {
+		return failMsg("ggo new", errors.New("invalid --core-replace: control characters not allowed"))
+	}
 	if ents, err := os.ReadDir(target); err == nil && len(ents) > 0 {
 		return failMsg("ggo new", fmt.Errorf("directory %q is not empty", target))
 	}
-	data := scaffoldData{AppName: appName, Module: *mod, CoreReplace: *core, Version: "v" + version, Name: "order", Pascal: "Order", Upper: "ORDER"}
+	data := scaffoldData{
+		AppName: appName, Module: *mod, CoreReplace: *core,
+		Version: "v" + version, Name: "order", Pascal: "Order", Upper: "ORDER",
+	}
 	if err := renderFiles(target, map[string]string{
-		"templates/AGENTS.md.tmpl": "AGENTS.md", "templates/ggo.json.tmpl": "ggo.json",
-		"templates/Makefile.tmpl": "Makefile", "templates/go.mod.tmpl": "go.mod", "templates/main.go.tmpl": "cmd/server/main.go",
+		"templates/AGENTS.md.tmpl": "AGENTS.md",
+		"templates/ggo.json.tmpl":  "ggo.json",
+		"templates/Makefile.tmpl":  "Makefile",
+		"templates/go.mod.tmpl":    "go.mod",
+		"templates/main.go.tmpl":   "cmd/server/main.go",
 	}, data); err != nil {
 		return failMsg("ggo new", err)
 	}
@@ -102,10 +114,14 @@ func renderModule(root, mod, name string) error {
 			parts[i] = strings.ToUpper(p[:1]) + p[1:]
 		}
 	}
-	return renderFiles(filepath.Join(root, "internal", "modules", name), map[string]string{
-		"templates/module/contract.go.tmpl": "contract/contract.go", "templates/module/domain.go.tmpl": "domain/" + name + ".go",
-		"templates/module/service.go.tmpl": "app/service.go", "templates/module/repo.go.tmpl": "adapter/sqlrepo/repo.go",
-		"templates/module/routes.go.tmpl": "adapter/httpx/routes.go", "templates/module/routes_test.go.tmpl": "adapter/httpx/routes_test.go",
+	prefix := filepath.Join("internal", "modules", name)
+	return renderFiles(root, map[string]string{
+		"templates/module/contract.go.tmpl":    filepath.Join(prefix, "contract/contract.go"),
+		"templates/module/domain.go.tmpl":      filepath.Join(prefix, "domain/"+name+".go"),
+		"templates/module/service.go.tmpl":     filepath.Join(prefix, "app/service.go"),
+		"templates/module/repo.go.tmpl":        filepath.Join(prefix, "adapter/sqlrepo/repo.go"),
+		"templates/module/routes.go.tmpl":      filepath.Join(prefix, "adapter/httpx/routes.go"),
+		"templates/module/routes_test.go.tmpl": filepath.Join(prefix, "adapter/httpx/routes_test.go"),
 	}, scaffoldData{Module: mod, Name: name, Pascal: strings.Join(parts, ""), Upper: strings.ToUpper(name)})
 }
 
@@ -123,17 +139,26 @@ func renderTemplate(src string, data any) ([]byte, error) {
 	return buf.Bytes(), err
 }
 
-func renderFiles(root string, mapping map[string]string, data scaffoldData) error {
+func renderFiles(dir string, mapping map[string]string, data scaffoldData) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
 	for src, dst := range mapping {
 		raw, err := renderTemplate(src, data)
 		if err != nil {
 			return err
 		}
-		out := filepath.Join(root, dst)
-		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
-			return err
+		if sub := filepath.Dir(dst); sub != "." {
+			if err := root.MkdirAll(sub, 0o755); err != nil {
+				return err
+			}
 		}
-		if err := os.WriteFile(out, raw, 0o644); err != nil {
+		if err := root.WriteFile(dst, raw, 0o644); err != nil {
 			return err
 		}
 	}
@@ -143,19 +168,27 @@ func renderFiles(root string, mapping map[string]string, data scaffoldData) erro
 func cmdMap(args []string) int {
 	fs := newFlags("ggo map")
 	workspace := fs.Bool("workspace", false, "map go.work service topology")
-	root, module, snap := fs.String("root", ".", "root"), fs.String("module", "", "module filter"), fs.String("snapshot", "", "snapshot")
+	root := fs.String("root", ".", "root")
+	module := fs.String("module", "", "module filter")
+	snap := fs.String("snapshot", "", "snapshot")
 	compact, format := fs.Bool("compact", false, "compact JSON"), fs.String("format", "json", "json|md|text")
 	if fs.Parse(args) != nil || fs.NArg() > 0 || !slices.Contains([]string{"json", "md", "text"}, *format) {
 		return 2
 	}
 	var rows []contract.Endpoint
 	var out any
-	if !*workspace && *snap != "" && !slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "--root") || strings.HasPrefix(a, "-root") }) {
+	hasRootFlag := slices.ContainsFunc(args, func(a string) bool {
+		return strings.HasPrefix(a, "--root") || strings.HasPrefix(a, "-root")
+	})
+	if !*workspace && *snap != "" && !hasRootFlag {
 		_, eps, _, err := contract.Load(*snap, contract.LoadOptions{RequireDeclaredSchemes: true})
 		if err != nil {
 			return refuseExport("ggo map", err)
 		}
-		rows, out = eps, map[string]any{"tool": "ggo-map", "openapi": contract.OpenAPIVersion, "count": len(eps), "endpoints": eps}
+		rows = eps
+		out = map[string]any{
+			"tool": "ggo-map", "openapi": contract.OpenAPIVersion, "count": len(eps), "endpoints": eps,
+		}
 	} else {
 		rep, err := contract.Map(*root, *module, *snap, "", *workspace)
 		if err != nil {
@@ -187,8 +220,6 @@ func cmdDocs(args []string) int {
 		args = args[1:]
 	}
 	fs := newFlags("ggo docs")
-	weaver := fs.Bool("otel-weaver", false, "export an OpenTelemetry Weaver registry")
-	check := fs.Bool("weaver-check", false, "validate the exported registry with weaver")
 	snap, out := fs.String("snapshot", "", "snapshot"), fs.String("out", "", "output dir")
 	if fs.Parse(args) != nil || fs.NArg() > 0 || *snap == "" || *out == "" {
 		return 2
@@ -197,28 +228,8 @@ func cmdDocs(args []string) int {
 	if err != nil {
 		return refuseExport("ggo docs", err)
 	}
-	var bin string
-	if *check {
-		if bin, err = exec.LookPath("weaver"); err != nil {
-			return missingTool("text", "ggo docs", "weaver")
-		}
-	}
-	if err = exportDocsTree(*out, doc, eps, *weaver || *check, filepath.Dir(*snap)); err != nil {
-		if *weaver || *check {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
+	if err = exportDocsTree(*out, doc, eps); err != nil {
 		return failMsg("ggo docs", err)
-	}
-	if *check {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, bin, "registry", "check", "-r", filepath.Join(*out, "telemetry"))
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-		if err = cmd.Run(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
 	}
 	fmt.Printf("wrote %s/openapi.json and %s/llms.txt\n", *out, *out)
 	return 0
@@ -236,34 +247,22 @@ func truncateRunes(s string, max int) string {
 	return s
 }
 
-func exportDocsTree(dir string, doc *contract.Snapshot, eps []contract.Endpoint, telemetry bool, snapDir string) error {
-	if err := os.MkdirAll(dir, 0755); err != nil {
+func exportDocsTree(dir string, doc *contract.Snapshot, eps []contract.Endpoint) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	var raw any
 	d := json.NewDecoder(bytes.NewReader(doc.Raw))
 	d.UseNumber()
 	if err = d.Decode(&raw); err != nil {
 		return err
 	}
-	if telemetry {
-		data, err := weaver.Registry(raw, eps, snapDir)
-		if err != nil {
-			return err
-		}
-		if err = root.MkdirAll("telemetry", 0755); err != nil {
-			return err
-		}
-		if err = errors.Join(replaceFile(root, "telemetry/manifest.yaml", []byte(weaver.Manifest)), replaceFile(root, "telemetry/registry.yaml", data)); err != nil {
-			return err
-		}
-	}
-	if err = root.MkdirAll("llms", 0755); err != nil {
+	if err = root.MkdirAll("llms", 0o755); err != nil {
 		return err
 	}
 	prefix := regexp.MustCompile(`(?i)^/(?:api/)?(?:v[0-9]+/)?`)
@@ -294,7 +293,9 @@ func exportDocsTree(dir string, doc *contract.Snapshot, eps []contract.Endpoint,
 		_ = lf.Close()
 	}
 	var full, index strings.Builder
-	fmt.Fprintf(&index, "# %s\n\nAPI version %s · OpenAPI %s\n\n", truncateRunes(sanitizeLine(doc.Info.Title), 128), truncateRunes(sanitizeLine(doc.Info.Version), 64), sanitizeLine(doc.OpenAPI))
+	title := truncateRunes(sanitizeLine(doc.Info.Title), 128)
+	ver := truncateRunes(sanitizeLine(doc.Info.Version), 64)
+	fmt.Fprintf(&index, "# %s\n\nAPI version %s · OpenAPI %s\n\n", title, ver, sanitizeLine(doc.OpenAPI))
 	full.WriteString(index.String())
 	manifest := []map[string]any{}
 	truncated := false
@@ -330,8 +331,12 @@ func exportDocsTree(dir string, doc *contract.Snapshot, eps []contract.Endpoint,
 			return err
 		}
 		fmt.Fprintf(&full, "## %s\n\n%s\n", name, data)
-		manifest = append(manifest, map[string]any{"module": name, "file": file, "count": len(rows), "sha256": fmt.Sprintf("%x", sha256.Sum256(data))})
-		line := fmt.Sprintf("- [%s](%s): %d endpoints (%d public, %d auth)\n", name, file, len(rows), public, len(rows)-public)
+		manifest = append(manifest, map[string]any{
+			"module": name, "file": file, "count": len(rows), "sha256": fmt.Sprintf("%x", sha256.Sum256(data)),
+		})
+		line := fmt.Sprintf(
+			"- [%s](%s): %d endpoints (%d public, %d auth)\n", name, file, len(rows), public, len(rows)-public,
+		)
 		if len(eps) <= 2 {
 			line += body.String()
 		}
@@ -353,13 +358,18 @@ func exportDocsTree(dir string, doc *contract.Snapshot, eps []contract.Endpoint,
 			return err
 		}
 	}
-	return errors.Join(replaceFile(root, "llms-full.txt", []byte(full.String())), replaceFile(root, "llms.txt", []byte(index.String())))
+	return errors.Join(
+		replaceFile(root, "llms-full.txt", []byte(full.String())),
+		replaceFile(root, "llms.txt", []byte(index.String())),
+	)
 }
 
 func cmdDelta(args []string) int {
 	fs := newFlags("ggo delta")
 	kind := fs.String("kind", "openapi", "openapi|proto|asyncapi")
-	oldP, newP, format := fs.String("old", "", "old"), fs.String("new", "", "new"), fs.String("format", "text", "text|json")
+	oldP := fs.String("old", "", "old")
+	newP := fs.String("new", "", "new")
+	format := fs.String("format", "text", "text|json")
 	if fs.Parse(args) != nil || fs.NArg() != 0 || *oldP == "" || *newP == "" || (*format != "text" && *format != "json") {
 		return 2
 	}
@@ -377,14 +387,25 @@ func cmdDelta(args []string) int {
 		return failMsg("ggo delta", err)
 	}
 	if *format == "json" {
-		if rc := writeJSON(map[string]any{"tool": "ggo-delta", "old": *oldP, "new": *newP, "count": len(findings), "findings": findings, "refused": errors.Is(err, contract.ErrInputProblem)}, false); rc != 0 {
+		payload := map[string]any{
+			"tool":     "ggo-delta",
+			"old":      *oldP,
+			"new":      *newP,
+			"count":    len(findings),
+			"findings": findings,
+			"refused":  errors.Is(err, contract.ErrInputProblem),
+		}
+		if rc := writeJSON(payload, false); rc != 0 {
 			return rc
 		}
-	} else if len(findings) == 0 {
-		fmt.Println("no contract differences")
 	} else {
 		for _, f := range findings {
 			fmt.Printf("%s %s %s: %s\n", f.Method, f.Path, f.Kind, f.Detail)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "ggo delta:", err)
+		} else if len(findings) == 0 {
+			fmt.Println("no contract differences")
 		}
 	}
 	if err != nil || len(findings) > 0 {

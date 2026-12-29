@@ -22,6 +22,9 @@ type fakeRedis struct {
 }
 
 func (f *fakeRedis) Ping(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if f.pingFn != nil {
 		return f.pingFn(ctx)
 	}

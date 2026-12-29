@@ -598,9 +598,28 @@ func (s *Source) ensureClient(ctx context.Context) (configClient, error) {
 		}
 		job = &clientInit{done: make(chan struct{}), waiters: 1}
 		s.initJob = job
-		s.workers.Add(1)
+		s.workers.Go(func() {
+			defer func() {
+				if recover() != nil {
+					slog.Error("nacosconfig: client init worker panicked")
+					s.mu.Lock()
+					if s.initJob == job {
+						s.initJob = nil
+					}
+					if job.err == nil && job.cl == nil {
+						job.err = errors.New("nacosconfig: client factory or cleanup panic")
+					}
+					select {
+					case <-job.done:
+					default:
+						close(job.done)
+					}
+					s.mu.Unlock()
+				}
+			}()
+			s.runClientInit(job, factory)
+		})
 		s.mu.Unlock()
-		go s.runClientInit(job, factory)
 	} else {
 		job.waiters++
 		s.mu.Unlock()
@@ -623,7 +642,6 @@ func (s *Source) ensureClient(ctx context.Context) (configClient, error) {
 }
 
 func (s *Source) runClientInit(job *clientInit, factory func() (configClient, error)) {
-	defer s.workers.Done()
 	var cl configClient
 	var err error
 	func() {

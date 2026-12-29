@@ -6,8 +6,10 @@ import (
 )
 
 type Option struct{}
+type Transport struct{}
 
-func New(...Option) {}
+func New(...Option) (*Transport, error) { return nil, nil }
+func (*Transport) Server() *grpc.Server { return nil }
 
 type MethodPolicy struct {
 	Policy contract.AuthPolicy

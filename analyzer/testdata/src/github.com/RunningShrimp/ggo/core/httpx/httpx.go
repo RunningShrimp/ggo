@@ -5,7 +5,6 @@ import (
 	"net/http"
 )
 
-type Context struct{}
 type Router interface{ raw() }
 type Server struct{}
 type Group struct{}

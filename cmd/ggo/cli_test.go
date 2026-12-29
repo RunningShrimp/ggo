@@ -26,9 +26,16 @@ func TestVersionAndUsage(t *testing.T) {
 			t.Fatalf("help rc=%d", rc)
 		}
 	})
-	for _, want := range []string{"ggo new", "ggo gen", "ggo check", "ggo map", "ggo docs", "ggo sdk", "ggo delta", "ggo baseline", "ggo mcp"} {
+	for _, want := range []string{
+		"ggo dev", "ggo new", "ggo gen", "ggo check", "ggo map", "ggo docs", "ggo delta", "ggo baseline", "ggo mcp",
+	} {
 		if !strings.Contains(help, want) {
 			t.Fatalf("usage missing %q:\n%s", want, help)
+		}
+	}
+	for _, gone := range []string{"ggo sdk", "otel-weaver", "weaver-check"} {
+		if strings.Contains(help, gone) {
+			t.Fatalf("usage must not mention removed %q:\n%s", gone, help)
 		}
 	}
 }
@@ -214,26 +221,6 @@ func TestDocsAllowsPasswordRouteAndNonEmptyDir(t *testing.T) {
 	}
 }
 
-func TestSDKGenMissingToolExit3(t *testing.T) {
-	spec := writeFixtureSnapshot(t, orderSnapshot(""))
-	outDir := filepath.Join(t.TempDir(), "sdk")
-	t.Setenv("PATH", t.TempDir())
-	for _, lang := range []string{"go", "java", "ts"} {
-		if rc := run([]string{"sdk", "gen", "--lang=" + lang, "--spec=" + spec, "--out=" + outDir}); rc != 3 {
-			t.Fatalf("sdk gen --lang=%s rc=%d, want 3 when tool missing", lang, rc)
-		}
-	}
-	if rc := run([]string{"sdk", "gen", "--lang=ruby", "--spec=" + spec, "--out=" + outDir}); rc != 2 {
-		t.Fatalf("sdk gen invalid lang rc=%d, want 2", rc)
-	}
-	if rc := run([]string{"sdk", "gen", "--lang=go", "--spec=" + spec, "--out=" + outDir, "--format=xml"}); rc != 2 {
-		t.Fatalf("sdk gen invalid format rc=%d, want 2", rc)
-	}
-	if rc := run([]string{"sdk", "gen", "--lang=go", "--spec=-bad", "--out=" + outDir}); rc != 2 {
-		t.Fatalf("sdk gen dash-prefixed spec rc=%d, want 2", rc)
-	}
-}
-
 func TestBaselinePruneRemovesStaleEntries(t *testing.T) {
 	dir := fixtureModule(t, "diag_clean")
 	t.Setenv("GOWORK", "off")
@@ -383,5 +370,32 @@ func TestNewAndGenInputGuards(t *testing.T) {
 	}
 	if rc := run([]string{"gen", "module", "orders", "--root=" + appDir, "extra"}); rc != 2 {
 		t.Fatalf("ggo gen module with extra arg rc=%d, want 2", rc)
+	}
+	for _, badMod := range []string{"../evil", "BAD/Mod", "example.com/has space", "example.com/a\nb"} {
+		if rc := run([]string{"new", filepath.Join(base, "badmod"), "--module=" + badMod}); rc != 2 {
+			t.Fatalf("ggo new accepted invalid module %q (rc=%d)", badMod, rc)
+		}
+	}
+	for _, badRep := range []string{"/tmp/core\nreplace foo => bar", "/tmp/core\r\n", "/tmp/core\x00"} {
+		if rc := run([]string{"new", filepath.Join(base, "badrep"), "--core-replace=" + badRep}); rc != 2 {
+			t.Fatalf("ggo new accepted control char in --core-replace %q (rc=%d)", badRep, rc)
+		}
+	}
+	outside := t.TempDir()
+	escapeRoot := filepath.Join(base, "esc")
+	if err := os.MkdirAll(escapeRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(escapeRoot, "internal")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(escapeRoot, "go.mod"), []byte("module example.com/esc\n\ngo 1.26.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rc := run([]string{"gen", "module", "billing", "--root=" + escapeRoot}); rc != 2 {
+		t.Fatalf("ggo gen module followed symlink escape (rc=%d)", rc)
+	}
+	if ents, err := os.ReadDir(outside); err != nil || len(ents) != 0 {
+		t.Fatalf("symlink escape wrote outside root: %v %v", ents, err)
 	}
 }

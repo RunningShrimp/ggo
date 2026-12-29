@@ -30,4 +30,14 @@ func register(s *httpx.Server, g *httpx.Group, h http.Handler) {
 	httpx.Get[createReq, createResp](s, "/v2/mixed-empty", httpxHandler, httpx.RequirePerm("ok", ""))  // want `empty RequirePerm`
 	s.Mount("/v2/mount-bad", h)                                                                        // want `endpoint MOUNT /v2/mount-bad has no explicit auth policy option`
 	s.Mount("/v2/mount-ok", h, httpx.Public())
+	mount := s.Mount
+	mount("/v2/mount-var-bad", h) // want `endpoint MOUNT /v2/mount-var-bad has no explicit auth policy option`
+	opts := []httpx.EndpointOption{httpx.Public()}
+	opts = append(opts, httpx.RequireAuth())
+	s.Mount("/v2/mount-slice-ok", h, opts...)
+	badOpts := []httpx.EndpointOption{httpx.Public()}
+	if h != nil {
+		badOpts = nil
+	}
+	s.Mount("/v2/mount-slice-overwrite", h, badOpts...) // want `endpoint MOUNT /v2/mount-slice-overwrite has no explicit auth policy option`
 }

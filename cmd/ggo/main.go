@@ -13,7 +13,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 	"time"
 
@@ -34,7 +33,7 @@ func run(args []string) int {
 	}
 	commands := map[string]func([]string) int{
 		"dev": cmdDev, "add": cmdAdd, "new": cmdNew, "gen": cmdGen,
-		"check": cmdCheck, "map": cmdMap, "docs": cmdDocs, "sdk": cmdSDK,
+		"check": cmdCheck, "map": cmdMap, "docs": cmdDocs,
 		"delta": cmdDelta, "baseline": cmdBaseline, "mcp": cmdMCP,
 	}
 	if fn := commands[args[0]]; fn != nil {
@@ -55,8 +54,8 @@ func run(args []string) int {
 }
 
 func cmdDev(args []string) int {
-	op := "run"
-	if len(args) > 0 && (args[0] == "down" || args[0] == "status") {
+	op := "up"
+	if len(args) > 0 && slices.Contains([]string{"compose", "up", "down", "status"}, args[0]) {
 		op, args = args[0], args[1:]
 	}
 	fs := newFlags("ggo dev")
@@ -65,9 +64,31 @@ func cmdDev(args []string) int {
 	if fs.Parse(args) != nil || fs.NArg() != 0 || (*format != "text" && *format != "json") {
 		return 2
 	}
+	if op == "compose" {
+		r, err := dev.Load(dev.WithConfigPath(*config))
+		if err != nil {
+			return failMsg("ggo dev", err)
+		}
+		data, err := r.WriteCompose()
+		if err != nil {
+			return failMsg("ggo dev", err)
+		}
+		if *format == "json" {
+			return writeJSON(map[string]any{
+				"project": r.Project(),
+				"file":    dev.ComposeFile,
+				"compose": string(data),
+			}, false)
+		}
+		_, err = os.Stdout.Write(data)
+		if err != nil {
+			return failMsg("ggo dev", err)
+		}
+		return 0
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	r, err := dev.NewRunner(ctx, dev.WithConfigPath(*config))
+	r, err := dev.New(ctx, dev.WithConfigPath(*config))
 	if errors.Is(err, exec.ErrNotFound) {
 		return missingTool(*format, "ggo-dev", "podman")
 	}
@@ -77,9 +98,9 @@ func cmdDev(args []string) int {
 		case "status":
 			status, err = r.Status(ctx)
 		case "down":
-			err = r.Down(ctx, true)
-		case "run":
-			err = r.Run(ctx)
+			err = r.Down(ctx)
+		case "up":
+			err = r.Up(ctx)
 		}
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {
@@ -90,9 +111,13 @@ func cmdDev(args []string) int {
 		if *format == "json" {
 			return writeJSON(status, false)
 		}
-		fmt.Printf("%s containers=%v services=%v\n", status.Project, status.Containers, status.Services)
+		fmt.Printf("%s containers=%v\n", status.Project, status.Containers)
 	} else if *format == "json" {
-		return writeJSON(map[string]bool{"stopped": true}, false)
+		key := "started"
+		if op == "down" {
+			key = "stopped"
+		}
+		return writeJSON(map[string]bool{key: true}, false)
 	}
 	return 0
 }
@@ -106,13 +131,20 @@ func cmdCheck(args []string) int {
 	format := fs.String("format", "text", "text | json")
 	maxItems := fs.Int("max-items", 50, "max violations printed")
 	config := fs.String("config", "", "path to ggo.json")
-	if fs.Parse(args) != nil || fs.NArg() > 0 || (*mode != analyzer.ModeDiff && *mode != analyzer.ModeAudit) || (*format != "text" && *format != "json") {
+	if fs.Parse(args) != nil || fs.NArg() > 0 ||
+		(*mode != analyzer.ModeDiff && *mode != analyzer.ModeAudit) ||
+		(*format != "text" && *format != "json") {
 		return 2
 	}
-	rep, err := analyzer.Run(analyzer.Options{Root: *root, Mode: *mode, DiffBase: *base, Workspace: *workspace, MaxItems: *maxItems, ConfigPath: *config})
+	rep, err := analyzer.Run(analyzer.Options{
+		Root: *root, Mode: *mode, DiffBase: *base,
+		Workspace: *workspace, MaxItems: *maxItems, ConfigPath: *config,
+	})
 	if err != nil {
 		if *format == "json" {
-			_ = writeJSON(map[string]any{"tool": "ggo-analyzer", "mode": *mode, "passed": false, "error": err.Error()}, false)
+			_ = writeJSON(map[string]any{
+				"tool": "ggo-analyzer", "mode": *mode, "passed": false, "error": err.Error(),
+			}, false)
 			return 2
 		}
 		return failMsg("ggo check", err)
@@ -145,55 +177,14 @@ func missingTool(format, command, tool string) int {
 	return 3
 }
 
-func cmdSDK(args []string) int {
-	if len(args) == 0 || args[0] != "gen" {
-		return failMsg("ggo sdk", fmt.Errorf("usage: ggo sdk gen --lang go|java|ts --spec FILE --out DIR"))
-	}
-	fs := newFlags("ggo sdk gen")
-	lang, spec, out, format := fs.String("lang", "", "go|java|ts"), fs.String("spec", "", "OpenAPI spec"), fs.String("out", "", "output dir"), fs.String("format", "text", "text|json")
-	if fs.Parse(args[1:]) != nil || fs.NArg() > 0 || *spec == "" || strings.HasPrefix(*spec, "-") || *out == "" || (*format != "text" && *format != "json") {
-		return 2
-	}
-	var tool string
-	var toolArgs []string
-	switch *lang {
-	case "go":
-		tool, toolArgs = "oapi-codegen", []string{"-package", "sdk", "-generate", "types,client", "-o", filepath.Join(*out, "client.go"), *spec}
-	case "java", "ts":
-		generator := map[string]string{"java": "java", "ts": "typescript-fetch"}[*lang]
-		tool, toolArgs = "openapi-generator", []string{"generate", "-g", generator, "-i", *spec, "-o", *out}
-	default:
-		return failMsg("ggo sdk gen", fmt.Errorf("--lang must be go|java|ts, got %q", *lang))
-	}
-	if _, err := os.Stat(*spec); err != nil {
-		return failMsg("ggo sdk gen", err)
-	}
-	bin, err := exec.LookPath(tool)
-	if err != nil {
-		return missingTool(*format, "ggo-sdk", tool)
-	}
-	if err := os.MkdirAll(*out, 0o755); err != nil {
-		return failMsg("ggo sdk gen", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	if output, err := exec.CommandContext(ctx, bin, toolArgs...).CombinedOutput(); err != nil {
-		fmt.Fprintf(os.Stderr, "ggo sdk gen: %s failed: %v\n%s\n", tool, err, output)
-		return 1
-	}
-	if *format == "json" {
-		return writeJSON(map[string]any{"tool": "ggo-sdk", "lang": *lang, "out": *out, "generator": tool}, false)
-	}
-	fmt.Printf("generated %s SDK in %s using %s\n", *lang, *out, tool)
-	return 0
-}
-
 func cmdBaseline(args []string) int {
 	if len(args) == 0 || args[0] != "prune" {
 		return failMsg("ggo baseline", fmt.Errorf("usage: ggo baseline prune [--root=DIR] [--config=FILE]"))
 	}
 	fs := newFlags("ggo baseline prune")
-	root, config, format := fs.String("root", ".", "project root"), fs.String("config", "", "ggo.json path"), fs.String("format", "text", "text|json")
+	root := fs.String("root", ".", "project root")
+	config := fs.String("config", "", "ggo.json path")
+	format := fs.String("format", "text", "text|json")
 	if fs.Parse(args[1:]) != nil || fs.NArg() > 0 || (*format != "text" && *format != "json") {
 		return 2
 	}
@@ -223,7 +214,9 @@ func cmdBaseline(args []string) int {
 	if err != nil {
 		return failMsg("ggo baseline prune", err)
 	}
-	rep, err := analyzer.Run(analyzer.Options{Root: rootAbs, Mode: analyzer.ModeAudit, ConfigPath: cfgPath, MaxItems: 100000})
+	rep, err := analyzer.Run(analyzer.Options{
+		Root: rootAbs, Mode: analyzer.ModeAudit, ConfigPath: cfgPath, MaxItems: 100000,
+	})
 	if err != nil {
 		return failMsg("ggo baseline prune", err)
 	}
@@ -263,7 +256,9 @@ func cmdBaseline(args []string) int {
 
 func cmdMCP(args []string) int {
 	fs := newFlags("ggo mcp")
-	root, maxChars, timeout := fs.String("root", ".", "project root"), fs.Int("max-chars", 12000, "max chars"), fs.Int("test-timeout", 120, "test timeout seconds")
+	root := fs.String("root", ".", "project root")
+	maxChars := fs.Int("max-chars", 12000, "max chars")
+	timeout := fs.Int("test-timeout", 120, "test timeout seconds")
 	if fs.Parse(args) != nil || fs.NArg() > 0 {
 		return 2
 	}
@@ -302,19 +297,18 @@ func failMsg(cmd string, err error) int {
 func usage() {
 	fmt.Print(`ggo — gGo framework harness CLI
 Usage:
-  ggo dev [status|down]       manage local services (--config=ggo.dev.yaml)
-  ggo new <app> [flags]       scaffold Clean Arch starter project
-  ggo add <contrib> [flags]   add a catalog adapter (--root=DIR, --dry-run)
-  ggo gen adapter <port> <name>  scaffold an independent adapter (--root=DIR)
-  ggo gen module <name>       generate vertical-slice module
-  ggo check [flags]           run analyzer gate (--workspace, --config=ggo.json)
-  ggo map [flags]             AST route/auth/dep map (--workspace, --snapshot)
-  ggo docs [flags]            emit OpenAPI, llms indexes and optional telemetry (--otel-weaver, --weaver-check)
-  ggo sdk gen [flags]         wrap oapi-codegen / openapi-generator
-  ggo delta [flags]           contract diff (--kind=openapi|proto|asyncapi)
-  ggo baseline prune [flags]  remove stale baseline entries
-  ggo mcp [flags]             run official MCP SDK stdio server
-  ggo version | help          print version or help
+  ggo dev [compose|up|down|status]  generate compose.yaml and manage local deps (--config=ggo.dev.yaml)
+  ggo new <app> [flags]             scaffold Clean Arch starter project
+  ggo add <contrib> [flags]         add a catalog adapter (--root=DIR, --dry-run)
+  ggo gen adapter <port> <name>     scaffold an independent adapter (--root=DIR)
+  ggo gen module <name>             generate vertical-slice module
+  ggo check [flags]                 run analyzer gate (--workspace, --config=ggo.json)
+  ggo map [flags]                   AST route/auth/dep map (--workspace, --snapshot)
+  ggo docs [flags]                  emit OpenAPI and llms indexes
+  ggo delta [flags]                 contract diff (--kind=openapi|proto|asyncapi)
+  ggo baseline prune [flags]        remove stale baseline entries
+  ggo mcp [flags]                   run official MCP SDK stdio server
+  ggo version | help                print version or help
 Exit codes: 0 pass, 1 fail/diff, 2 usage/config, 3 missing dependency.
 `)
 }

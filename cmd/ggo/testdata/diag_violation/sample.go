@@ -9,7 +9,7 @@ import (
 
 func F(err error) error {
 	if err != nil {
-		slog.Error("err")
+		slog.Error("err", "err", err)
 		return err
 	}
 	return nil

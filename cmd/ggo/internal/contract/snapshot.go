@@ -32,19 +32,31 @@ type LoadOptions struct {
 	AllowIncompleteAuth, RequireDeclaredSchemes bool
 }
 
+// RequestBody describes an OpenAPI 3.1 requestBody entry or local $ref.
+type RequestBody struct {
+	Ref      string `json:"$ref,omitempty"`
+	Required bool   `json:"required,omitempty"`
+	Content  map[string]struct {
+		Schema json.RawMessage `json:"schema"`
+	} `json:"content,omitempty"`
+}
+
+// Parameter describes an OpenAPI 3.1 parameter entry or local $ref.
+type Parameter struct {
+	Ref      string          `json:"$ref,omitempty"`
+	Name     string          `json:"name,omitempty"`
+	In       string          `json:"in,omitempty"`
+	Required bool            `json:"required,omitempty"`
+	Schema   json.RawMessage `json:"schema,omitempty"`
+}
+
+// Operation holds the subset of an OpenAPI 3.1 operation inspected by ggo.
 type Operation struct {
 	Tags        []string                   `json:"tags"`
 	Security    []map[string][]string      `json:"security"`
 	Responses   map[string]json.RawMessage `json:"responses"`
-	RequestBody *struct {
-		Required bool
-		Content  map[string]struct{ Schema json.RawMessage }
-	} `json:"requestBody"`
-	Parameters []struct {
-		Name, In string
-		Required bool
-		Schema   json.RawMessage
-	} `json:"parameters"`
+	RequestBody *RequestBody               `json:"requestBody"`
+	Parameters  []Parameter                `json:"parameters"`
 }
 
 type Snapshot struct {
@@ -158,7 +170,8 @@ func Load(path string, opt LoadOptions) (*Snapshot, []Endpoint, fs.FileInfo, err
 	for p, item := range doc.Paths {
 		ops := map[string]Operation{}
 		for key, opRaw := range item {
-			if slices.Contains([]string{"$ref", "summary", "description", "servers", "parameters"}, key) || strings.HasPrefix(key, "x-") {
+			skipKeys := []string{"$ref", "summary", "description", "servers", "parameters"}
+			if slices.Contains(skipKeys, key) || strings.HasPrefix(key, "x-") {
 				continue
 			}
 			m := strings.ToUpper(key)
@@ -196,7 +209,9 @@ func Load(path string, opt LoadOptions) (*Snapshot, []Endpoint, fs.FileInfo, err
 			doc.Ops[p] = ops
 		}
 	}
-	slices.SortFunc(eps, func(a, b Endpoint) int { return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Method, b.Method)) })
+	slices.SortFunc(eps, func(a, b Endpoint) int {
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Method, b.Method))
+	})
 	if time.Since(start) > Deadline {
 		return nil, nil, nil, refuse("exceeded %s deadline", Deadline)
 	}

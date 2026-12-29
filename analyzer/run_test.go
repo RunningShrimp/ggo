@@ -292,3 +292,35 @@ func TestDiffModeNeverDropsCompileErrors(t *testing.T) {
 		t.Fatalf("unchanged baseline entry must not produce prune hints in diff mode: %+v", rep.PruneHints)
 	}
 }
+
+func TestRunGGO001AllowedSharedBeforeContrib(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	root := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.org/shop\n\ngo 1.24\n")
+	write("ggo.json", `{"modules":{"allowed_shared":["example.org/shop/contrib/safe"]}}`)
+	write("contrib/safe/safe.go", "package safe\n")
+	write("contrib/bad/bad.go", "package bad\n")
+	write("internal/modules/order/domain/d.go", `package domain
+import (
+	_ "example.org/shop/contrib/safe"
+	_ "example.org/shop/contrib/bad"
+)
+`)
+	rep, err := Run(Options{Root: root, Mode: ModeAudit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Passed || len(rep.Violations) != 1 || rep.Violations[0].Line != 4 || rep.Violations[0].Rule != "GGO001" {
+		t.Fatalf("expected only contrib/bad violation on line 4, got %+v", rep)
+	}
+}

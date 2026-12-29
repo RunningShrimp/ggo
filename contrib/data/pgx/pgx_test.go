@@ -31,6 +31,7 @@ func (t *fakeTx) Commit(context.Context) error   { t.committed = true; return ni
 func (t *fakeTx) Rollback(context.Context) error { t.rolled = true; return nil }
 
 type fakePool struct {
+	mu      sync.Mutex
 	pingErr error
 	closed  atomic.Bool
 	txs     []*fakeTx
@@ -40,7 +41,9 @@ func (p *fakePool) Ping(context.Context) error { return p.pingErr }
 func (p *fakePool) Close()                     { p.closed.Store(true) }
 func (p *fakePool) BeginTx(context.Context, pgx.TxOptions) (pgxTx, error) {
 	tx := &fakeTx{}
+	p.mu.Lock()
 	p.txs = append(p.txs, tx)
+	p.mu.Unlock()
 	return tx, nil
 }
 

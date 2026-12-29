@@ -12,6 +12,7 @@ import (
 	"strings"
 )
 
+// Config holds analyzer boundary settings, rule severities, and baseline location.
 type Config struct {
 	Version         int
 	ModulesRoot     string
@@ -21,6 +22,7 @@ type Config struct {
 	BaselinePath    string
 }
 
+// DefaultConfig returns the default configuration for GGO001 through GGO014.
 func DefaultConfig() Config {
 	return Config{
 		Version: 1, ModulesRoot: "internal/modules",
@@ -59,6 +61,7 @@ func findUp(root, name string) string {
 	}
 }
 
+// LoadConfig reads and strictly validates a ggo.json configuration file.
 func LoadConfig(path string) (Config, error) {
 	cfg, p := DefaultConfig(), cmp.Or(path, "ggo.json")
 	raw, err := os.ReadFile(p)

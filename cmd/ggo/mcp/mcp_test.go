@@ -60,10 +60,19 @@ func TestListToolsAndUnknownTool(t *testing.T) {
 	for _, tl := range res.Tools {
 		names[tl.Name] = true
 	}
-	for _, want := range []string{"ggo_check", "ggo_map", "ggo_delta", "ggo_run_behavior_test", "ggo_contract_snapshot"} {
-		if !names[want] {
-			t.Fatalf("missing tool %q in %v", want, names)
+	want := []string{
+		"ggo_check", "ggo_map", "ggo_delta", "ggo_run_behavior_test", "ggo_contract_snapshot", "ggo_smoke_call",
+	}
+	if len(names) != len(want) {
+		t.Fatalf("got %d tools %v, want %d %v", len(names), names, len(want), want)
+	}
+	for _, name := range want {
+		if !names[name] {
+			t.Fatalf("missing tool %q in %v", name, names)
 		}
+	}
+	if names["ggo_trace_inspect"] {
+		t.Fatal("ggo_trace_inspect must be removed")
 	}
 }
 
@@ -289,5 +298,72 @@ func TestContractSnapshotSecurityAndTruncation(t *testing.T) {
 	}
 	if !out.Truncated || !out.Stale || out.Total != 60 || len(out.Endpoints) >= 60 {
 		t.Fatalf("unexpected truncation/stale metadata: %+v", out)
+	}
+}
+
+func TestMaxCharsEnforcedAcrossTools(t *testing.T) {
+	modRoot := t.TempDir()
+	t.Setenv("GOWORK", "off")
+	if err := os.WriteFile(filepath.Join(modRoot, "go.mod"), []byte("module example.org/budget\n\ngo 1.26.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var imports strings.Builder
+	for i := range 20 {
+		pkg := "pkg" + strconv.Itoa(i)
+		dir := filepath.Join(modRoot, pkg)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, pkg+".go"), []byte("package "+pkg+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		imports.WriteString("\t_ \"example.org/budget/" + pkg + "\"\n")
+	}
+	mainSrc := "package budget\nimport (\n" + imports.String() + ")\n"
+	if err := os.WriteFile(filepath.Join(modRoot, "main.go"), []byte(mainSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sess := connect(t, WithRoot(modRoot), WithMaxChars(160))
+	text, isErr := callText(t, sess, "ggo_map", map[string]any{})
+	if isErr || len(text) > 160 || !json.Valid([]byte(text)) {
+		t.Fatalf("ggo_map exceeded MaxChars (%d): %s", len(text), text)
+	}
+	var mapRep struct {
+		Truncated bool `json:"truncated"`
+	}
+	if err := json.Unmarshal([]byte(text), &mapRep); err != nil || !mapRep.Truncated {
+		t.Fatalf("expected truncated=true when Dependencies trimmed: %s", text)
+	}
+
+	tiny := connect(t, WithRoot(modRoot), WithMaxChars(10))
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"ggo_check", map[string]any{"mode": "audit"}},
+		{"ggo_map", map[string]any{}},
+	} {
+		if _, isErr := callText(t, tiny, tc.name, tc.args); !isErr {
+			t.Fatalf("%s must fail when MaxChars is too small for envelope", tc.name)
+		}
+	}
+
+	root := t.TempDir()
+	oldP := filepath.Join(root, "old.json")
+	newP := filepath.Join(root, "new.json")
+	_ = os.WriteFile(oldP, []byte(`{"openapi":"3.1.0","paths":{"/a":{"get":{"security":[]}}}}`), 0o644)
+	_ = os.WriteFile(newP, []byte(`{"openapi":"3.1.0","paths":{}}`), 0o644)
+	dsess := connect(t, WithRoot(root), WithMaxChars(120))
+	dtext, disErr := callText(t, dsess, "ggo_delta", map[string]any{"old": "old.json", "new": "new.json"})
+	if disErr || len(dtext) > 120 || !json.Valid([]byte(dtext)) {
+		t.Fatalf("ggo_delta exceeded MaxChars (%d): %s", len(dtext), dtext)
+	}
+	tinyD := connect(t, WithRoot(root), WithMaxChars(10))
+	if _, isErr := callText(t, tinyD, "ggo_delta", map[string]any{"old": "old.json", "new": "new.json"}); !isErr {
+		t.Fatal("ggo_delta must fail when MaxChars is too small for envelope")
+	}
+	if _, isErr := callText(t, tinyD, "ggo_contract_snapshot", map[string]any{"snapshot": "old.json"}); !isErr {
+		t.Fatal("ggo_contract_snapshot must fail when MaxChars is too small for envelope")
 	}
 }

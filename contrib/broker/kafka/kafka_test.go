@@ -46,9 +46,16 @@ func newBroker(t *testing.T, opts ...Option) *Broker {
 }
 func TestBroker(t *testing.T) {
 	c := cluster(t, 1, "ggo.spitest", "ggo.spitest.delivery")
-	b := newBroker(t, WithBrokers(c.ListenAddrs()...), WithConsumerGroup("orders"), WithClientOptions(kgo.FetchMaxWait(50*time.Millisecond)))
+	opts := []Option{
+		WithBrokers(c.ListenAddrs()...),
+		WithConsumerGroup("orders"),
+		WithClientOptions(kgo.FetchMaxWait(50 * time.Millisecond)),
+	}
+	b := newBroker(t, opts...)
 	spitest.TestBroker(t, func(*testing.T) (spi.Publisher, spi.Subscriber) { return b, b })
-	spitest.TestComponentLifecycle(t, func(*testing.T) host.Component { return b.AsWorkerTransport() })
+	spitest.TestComponentLifecycle(t, func(t *testing.T) host.Component {
+		return newBroker(t, opts...).AsWorkerTransport()
+	})
 }
 
 func TestKafkaOrderedAckCommit(t *testing.T) {

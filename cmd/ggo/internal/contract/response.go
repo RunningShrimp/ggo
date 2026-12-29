@@ -21,22 +21,15 @@ func (s *Snapshot) CheckResponse(method, path string, status int, mediaType stri
 	var op Operation
 	for pattern, methods := range s.Ops {
 		candidate, ok := methods[method]
-		parts := strings.Split(pattern, "/")
-		if !ok || len(parts) != len(segments) {
+		if !ok {
 			continue
 		}
-		literals := 0
-		if !slices.EqualFunc(parts, segments, func(p, v string) bool {
-			if strings.HasPrefix(p, "{") && strings.HasSuffix(p, "}") {
-				return v != ""
-			}
-			literals++
-			return p == v
-		}) {
+		score, matched := matchRoutePattern(pattern, segments)
+		if !matched {
 			continue
 		}
-		if literals >= best {
-			op, ambiguous, best = candidate, literals == best, literals
+		if score >= best {
+			op, ambiguous, best = candidate, score == best, score
 		}
 	}
 	if best < 0 || ambiguous {
@@ -53,6 +46,39 @@ func (s *Snapshot) CheckResponse(method, path string, status int, mediaType stri
 		}
 	}
 	return fmt.Errorf("undeclared response status %d", status)
+}
+
+func matchRoutePattern(pattern string, segments []string) (int, bool) {
+	parts := strings.Split(pattern, "/")
+	catchAll := len(parts) > 0 &&
+		strings.HasPrefix(parts[len(parts)-1], "{") &&
+		strings.HasSuffix(parts[len(parts)-1], "...}")
+	if catchAll {
+		if len(segments) < len(parts) {
+			return 0, false
+		}
+		parts = parts[:len(parts)-1]
+	} else if len(parts) != len(segments) {
+		return 0, false
+	}
+	literals := 0
+	for i, p := range parts {
+		if strings.HasPrefix(p, "{") && strings.HasSuffix(p, "}") {
+			if segments[i] == "" {
+				return 0, false
+			}
+			continue
+		}
+		if p != segments[i] {
+			return 0, false
+		}
+		literals++
+	}
+	exactBonus := 1
+	if catchAll {
+		exactBonus = 0
+	}
+	return literals*2 + exactBonus, true
 }
 
 func (s *Snapshot) checkBody(method, mediaType string, body []byte, res response) error {
@@ -81,13 +107,17 @@ func (s *Snapshot) checkBody(method, mediaType string, body []byte, res response
 	if !matchesType(schema, result) {
 		return errors.New("unexpected top-level JSON type")
 	}
+	m := obj(result)
+	if m == nil {
+		return nil
+	}
 	for _, field := range elements(schema["required"]) {
-		if _, ok := obj(result)[fmt.Sprint(field)]; !ok {
+		if _, ok := m[fmt.Sprint(field)]; !ok {
 			return fmt.Errorf("missing required field %v", field)
 		}
 	}
 	properties := obj(schema["properties"])
-	for k, v := range obj(result) {
+	for k, v := range m {
 		if field, ok := properties[k]; ok {
 			node, _, err := resolver.flatten(obj(field), 1)
 			if err != nil || !matchesType(node, v) {

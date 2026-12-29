@@ -3,6 +3,7 @@ package endpoint
 import (
 	"context"
 	"ggo010/rpc"
+	natsbroker "github.com/RunningShrimp/ggo/contrib/broker/nats"
 	adapter "github.com/RunningShrimp/ggo/contrib/transport/connect"
 	transport "github.com/RunningShrimp/ggo/contrib/transport/grpc"
 	"github.com/RunningShrimp/ggo/core/contract"
@@ -21,7 +22,7 @@ func regViaHelper(g *grpc.Server, s rpc.OrdersServer) {
 func registerHelper(g *grpc.Server, s rpc.OrdersServer) { rpc.RegisterOrdersServer(g, s) }
 
 func register(g *grpc.Server) { var impl rpc.OrdersServer; rpc.RegisterOrdersServer(g, impl) }
-func grpcPolicy(s rpc.OrdersServer, h health.HealthServer) {
+func grpcPolicy(s rpc.OrdersServer, h health.HealthServer, desc *grpc.ServiceDesc, extra transport.Option) {
 	transport.New( // want "auth policy.*Cancel"
 		transport.WithMethodPolicy(rpc.Orders_Create_FullMethodName, transport.MethodPolicy{Policy: contract.PolicyPublic}),
 		transport.WithMethodPolicy(rpc.Orders_Cancel_FullMethodName, transport.MethodPolicy{Policy: contract.PolicyRequirePerm, Perm: " "}),
@@ -31,7 +32,7 @@ func grpcPolicy(s rpc.OrdersServer, h health.HealthServer) {
 		transport.WithMethodPolicy(rpc.Orders_Create_FullMethodName, transport.MethodPolicy{Policy: contract.PolicyUnset}),
 		transport.WithMethodPolicy(rpc.Orders_Cancel_FullMethodName, transport.MethodPolicy{Policy: contract.PolicyRequireAuth}),
 		transport.WithRegister(register))
-	transport.New(transport.WithRegister(register),
+	tr, _ := transport.New(transport.WithRegister(register),
 		transport.WithMethodPolicy(rpc.Orders_Create_FullMethodName, transport.MethodPolicy{Policy: contract.PolicyRequirePerm, Perm: "create"}),
 		transport.WithMethodPolicy(rpc.Orders_Cancel_FullMethodName, transport.MethodPolicy{Policy: contract.PolicyRequireAuth}))
 	transport.New(transport.WithRegister(func(g *grpc.Server) { health.RegisterHealthServer(g, h) }))
@@ -40,16 +41,23 @@ func grpcPolicy(s rpc.OrdersServer, h health.HealthServer) {
 		transport.WithMethodPolicy(rpc.Orders_Create_FullMethodName, transport.MethodPolicy{Policy: contract.PolicyRequireAuth}))
 	transport.New(transport.WithRegister(func(g *grpc.Server) { regViaHelper(g, s) }), // want "auth policy.*Create"
 		transport.WithMethodPolicy(rpc.Orders_Cancel_FullMethodName, transport.MethodPolicy{Policy: contract.PolicyRequireAuth}))
+	transport.New(extra)                     // want "non-inline option"
+	rpc.RegisterOrdersServer(tr.Server(), s) // want "outside grpctransport.WithRegister"
+	tr.Server().RegisterService(desc, s)     // want "outside grpctransport.WithRegister"
+	regVar := func(g *grpc.Server) { rpc.RegisterOrdersServer(g, s) }
+	transport.New(transport.WithRegister(regVar)) // want "auth policy.*Create" "auth policy.*Cancel"
 }
 func connectPolicy(a *adapter.Adapter, impl rpc.OrdersHandler) {
 	a.Mount(nil, "/shop.Orders/", nil)                        // want "auth policy"
 	a.Mount(nil, "/shop.Orders/", nil, httpx.RequirePerm("")) // want "auth policy"
-	a.Mount(nil, "/shop.Orders/", nil, httpx.Public())
-	a.Mount(nil, "/shop.Orders/", nil, httpx.RequireAuth())
+	a.Mount(nil, "/shop.Orders/", nil, httpx.Public())        // want "auth policy"
+	a.Mount(nil, "/shop.Orders/", nil, httpx.RequireAuth())   // want "auth policy"
 	checked, _ := adapter.New(adapter.WithProcedurePolicy("/shop.Orders/Create", adapter.ProcedurePolicy{Policy: contract.PolicyRequireAuth}))
 	checked.Mount(nil, "/shop.Orders/", nil) // want "auth policy"
 	p, h := rpc.NewOrdersHandler(impl)
 	checked.Mount(nil, p, h) // want "auth policy"
+	mount := checked.Mount
+	mount(nil, p, h) // want "auth policy"
 	full, _ := adapter.New(
 		adapter.WithProcedurePolicy("/shop.Orders/Create", adapter.ProcedurePolicy{Policy: contract.PolicyRequireAuth}),
 		adapter.WithProcedurePolicy("/shop.Orders/Cancel", adapter.ProcedurePolicy{Policy: contract.PolicyRequireAuth}),
@@ -60,15 +68,25 @@ func connectPolicy(a *adapter.Adapter, impl rpc.OrdersHandler) {
 func WithMessageAuth(h func(context.Context, spi.Message) error) func(context.Context, spi.Message) error {
 	return h
 }
-func queues(ctx context.Context, sub spi.Subscriber, fn func(context.Context, spi.Message) error) {
+func queues(ctx context.Context, sub spi.Subscriber, ds spi.DeliverySubscriber, fn func(context.Context, spi.Message) error) {
 	sub.Subscribe(ctx, "unsafe", fn)                                                                        // want "auth policy"
 	sub.Subscribe(ctx, "fake", WithMessageAuth(fn))                                                         // want "auth policy"
 	sub.Subscribe(ctx, "body", func(context.Context, spi.Message) error { _ = httpx.Public(); return nil }) // want "auth policy"
+	sub.Subscribe(ctx, "cleared", func(c context.Context, _ spi.Message) error {
+		_ = contract.ClearPrincipal(c)
+		return nil
+	})
+	ds.SubscribeDelivery(ctx, "unsafe-deliv", func(context.Context, spi.Delivery) error { return nil }) // want "auth policy"
+	b, _ := natsbroker.New(natsbroker.WithInvokerMiddleware(struct{}{}))
+	b.Subscribe(ctx, "mw-ok", fn)
+	b.SubscribeDelivery(ctx, "mw-deliv-ok", func(context.Context, spi.Delivery) error { return nil })
+	b, _ = natsbroker.New()
+	b.Subscribe(ctx, "mw-lost", fn) // want "auth policy"
 	// ggo:allow GGO010 fixture local trusted queue
 	sub.Subscribe(ctx, "local", fn)
 }
 func dynamic(reg func(*grpc.Server)) {
-	transport.New(transport.WithRegister(reg)) // want "auth policy"
+	transport.New(transport.WithRegister(reg)) // want "dynamic registration"
 }
 func reassigned() {
 	a, _ := adapter.New(adapter.WithProcedurePolicy("/shop.Orders/Create", adapter.ProcedurePolicy{Policy: contract.PolicyPublic}))

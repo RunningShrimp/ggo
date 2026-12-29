@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"sync"
 	"testing"
 
 	"github.com/RunningShrimp/ggo/core/spi"
@@ -11,40 +12,81 @@ import (
 )
 
 type txKey struct{}
-type rows map[string]bool
 
-// Copy-on-write transaction fixture. A panic or error discards pending writes.
-func (db rows) WithinTx(ctx context.Context, fn func(context.Context) error, opts ...spi.TxOption) error {
+type rows struct {
+	mu   sync.Mutex
+	data map[string]bool
+}
+
+// Copy-on-write transaction fixture. A panic, error, or canceled ctx discards pending writes.
+func (db *rows) WithinTx(ctx context.Context, fn func(context.Context) error, opts ...spi.TxOption) error {
+	if ctx == nil {
+		return errors.New("missing context")
+	}
+	if fn == nil {
+		return errors.New("missing callback")
+	}
 	var cfg spi.TxOptions
 	for _, opt := range opts {
+		if opt == nil {
+			return errors.New("nil tx option")
+		}
 		if err := opt(&cfg); err != nil {
 			return err
 		}
 	}
-	parent, ok := ctx.Value(txKey{}).(rows)
-	if !ok {
-		parent = db
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	pending := maps.Clone(parent)
+	parent, nested := ctx.Value(txKey{}).(map[string]bool)
+	var pending map[string]bool
+	if nested {
+		pending = maps.Clone(parent)
+	} else {
+		db.mu.Lock()
+		pending = maps.Clone(db.data)
+		db.mu.Unlock()
+	}
 	if err := fn(context.WithValue(ctx, txKey{}, pending)); err != nil {
 		return err
 	}
-	maps.Copy(parent, pending)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if cfg.ReadOnly {
+		return nil
+	}
+	if nested {
+		maps.Copy(parent, pending)
+		return nil
+	}
+	db.mu.Lock()
+	maps.Copy(db.data, pending)
+	db.mu.Unlock()
 	return nil
 }
-func (db rows) Insert(ctx context.Context, key string) error {
-	pending, ok := ctx.Value(txKey{}).(rows)
+
+func (db *rows) Insert(ctx context.Context, key string) error {
+	pending, ok := ctx.Value(txKey{}).(map[string]bool)
 	if !ok {
 		return errors.New("missing transaction")
 	}
 	pending[key] = true
 	return nil
 }
-func (db rows) Exists(ctx context.Context, key string) (bool, error) { return db[key], ctx.Err() }
+
+func (db *rows) Exists(ctx context.Context, key string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	return db.data[key], nil
+}
 
 func TestTxManager(t *testing.T) {
 	spitest.TestTxManager(t, func(t *testing.T) (spi.TxManager, spitest.TxProbe) {
-		db := rows{}
+		db := &rows{data: make(map[string]bool)}
 		a, err := New(WithClient(db))
 		if err != nil {
 			t.Fatal(err)

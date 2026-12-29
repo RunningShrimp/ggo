@@ -1,6 +1,7 @@
 package nacosregistry
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/RunningShrimp/ggo/core/host"
@@ -10,22 +11,44 @@ import (
 	"github.com/nacos-group/nacos-sdk-go/v2/vo"
 )
 
-// Feed the exact SDK registration back through the Nacos discovery callback.
+// Feed exact SDK registrations back through the Nacos discovery callback.
 type loopbackNaming struct{ *fakeNamingClient }
 
 func (n loopbackNaming) RegisterInstance(p vo.RegisterInstanceParam) (bool, error) {
-	n.pushInstances([]model.Instance{{ServiceName: p.ServiceName, Ip: p.Ip, Port: p.Port, Metadata: p.Metadata, Healthy: p.Healthy, Enable: p.Enable, Weight: p.Weight}})
+	inst := model.Instance{
+		ServiceName: p.ServiceName, Ip: p.Ip, Port: p.Port,
+		Metadata: p.Metadata, Healthy: p.Healthy, Enable: p.Enable, Weight: p.Weight,
+	}
+	n.mu.Lock()
+	n.instances = append(n.instances, inst)
+	next := slices.Clone(n.instances)
+	cb := n.subCB
+	n.mu.Unlock()
+	if cb != nil {
+		cb(next, nil)
+	}
 	return true, nil
 }
+
 func (n loopbackNaming) DeregisterInstance(p vo.DeregisterInstanceParam) (bool, error) {
 	n.mu.Lock()
-	matches := len(n.instances) == 1 && n.instances[0].ServiceName == p.ServiceName && n.instances[0].Ip == p.Ip && n.instances[0].Port == p.Port
-	n.mu.Unlock()
-	if matches {
-		n.pushInstances(nil)
+	idx := slices.IndexFunc(n.instances, func(inst model.Instance) bool {
+		return inst.ServiceName == p.ServiceName && inst.Ip == p.Ip && inst.Port == p.Port
+	})
+	if idx < 0 {
+		n.mu.Unlock()
+		return false, nil
 	}
-	return matches, nil
+	n.instances = slices.Delete(n.instances, idx, idx+1)
+	next := slices.Clone(n.instances)
+	cb := n.subCB
+	n.mu.Unlock()
+	if cb != nil {
+		cb(next, nil)
+	}
+	return true, nil
 }
+
 func TestRegistrySPI(t *testing.T) {
 	newRegistry := func(t *testing.T) *Registry {
 		r, err := New(withClient(loopbackNaming{&fakeNamingClient{}}))

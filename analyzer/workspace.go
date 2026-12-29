@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"golang.org/x/mod/modfile"
 )
 
+// WorkspaceModule identifies a single module declared by a go.work file.
 type WorkspaceModule struct {
 	Dir  string // absolute directory
 	Path string // go.mod module path
@@ -79,14 +81,34 @@ func workspace(opt Options) (string, []WorkspaceModule, error) {
 		touched := map[string]bool{}
 		for path := range changed {
 			for d := filepath.Dir(path); ; d = filepath.Dir(d) {
-				if owner := owners[d]; owner != "" || d == "." {
+				if owner := owners[d]; owner != "" {
 					touched[owner] = true
+					break
+				}
+				if d == "." {
 					break
 				}
 			}
 		}
+		rev := map[string][]string{}
+		for mod, reqs := range deps {
+			for _, req := range reqs {
+				rev[req] = append(rev[req], mod)
+			}
+		}
+		queue := slices.Collect(maps.Keys(touched))
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			for _, dep := range rev[cur] {
+				if !touched[dep] {
+					touched[dep] = true
+					queue = append(queue, dep)
+				}
+			}
+		}
 		modules = slices.DeleteFunc(modules, func(m WorkspaceModule) bool {
-			return !changed["go.work"] && !touched[m.Path] && !slices.ContainsFunc(deps[m.Path], func(path string) bool { return touched[path] })
+			return !changed["go.work"] && !touched[m.Path]
 		})
 	}
 	return file, modules, nil

@@ -31,7 +31,7 @@ func TestRules(t *testing.T) {
 		"GGO010": {"ggo010"},
 		"GGO011": {"ggo011"},
 		"GGO012": {"ggo012", "ggo012/outboxcase"},
-		"GGO013": {"ggo013", "ggo013/managed"},
+		"GGO013": {"ggo013", "ggo013/managed", "ggo013/mainpkg"},
 		"GGO014": {"ggo014"},
 	}
 	cfg := DefaultConfig()

@@ -66,6 +66,46 @@ func (r *schemaResolver) lookupAny(ref string) object {
 	return n
 }
 
+func (r *schemaResolver) resolveComponentMap(ref, prefix string) (object, error) {
+	seen := map[string]bool{}
+	cur := ref
+	for depth := 0; depth <= r.maxDepth; depth++ {
+		if !strings.HasPrefix(cur, prefix) {
+			return nil, fmt.Errorf("invalid or unsupported reference %q", cur)
+		}
+		if seen[cur] {
+			return nil, fmt.Errorf("cyclic reference %q", cur)
+		}
+		seen[cur] = true
+		target := r.lookupAny(cur)
+		if target == nil {
+			return nil, fmt.Errorf("unresolved reference %q", cur)
+		}
+		next, hasRef := target["$ref"].(string)
+		if !hasRef {
+			return target, nil
+		}
+		cur = next
+	}
+	return nil, fmt.Errorf("reference depth exceeds %d for %q", r.maxDepth, ref)
+}
+
+func (r *schemaResolver) resolveRawRef(raw json.RawMessage, prefix string) (json.RawMessage, error) {
+	var node object
+	if err := decodeObject(raw, &node); err != nil {
+		return nil, err
+	}
+	ref, ok := node["$ref"].(string)
+	if !ok {
+		return raw, nil
+	}
+	target, err := r.resolveComponentMap(ref, prefix)
+	if err != nil {
+		return nil, err
+	}
+	return encoded(target), nil
+}
+
 // Validate even newly introduced or removed branches which have no comparison peer.
 func (r *schemaResolver) validate(v any) error {
 	if m := obj(v); m != nil {
@@ -206,7 +246,14 @@ func values(v any, enum bool) []string {
 	return slices.Compact(out)
 }
 
-func diffSchemaDeep(prefix string, oldRes, newRes *schemaResolver, oRaw, nRaw json.RawMessage, reqOnly bool, depth int, seen map[visitPair]bool) ([]DeltaFinding, error) {
+func diffSchemaDeep(
+	prefix string,
+	oldRes, newRes *schemaResolver,
+	oRaw, nRaw json.RawMessage,
+	reqOnly bool,
+	depth int,
+	seen map[visitPair]bool,
+) ([]DeltaFinding, error) {
 	if depth > oldRes.maxDepth {
 		return nil, fmt.Errorf("schema depth exceeds %d", oldRes.maxDepth)
 	}
@@ -227,7 +274,9 @@ func diffSchemaDeep(prefix string, oldRes, newRes *schemaResolver, oRaw, nRaw js
 		from, to = n, o
 	}
 	a, b := values(from["type"], false), values(to["type"], false)
-	if (from["nullable"] == true || slices.Contains(a, "null")) && !(to["nullable"] == true || slices.Contains(b, "null")) {
+	fromNull := from["nullable"] == true || slices.Contains(a, "null")
+	toNull := to["nullable"] == true || slices.Contains(b, "null")
+	if fromNull && !toNull {
 		add(DeltaSchemaNullabilityChanged, " nullability changed")
 	}
 	pair := visitPair{or, nr}
@@ -241,10 +290,14 @@ func diffSchemaDeep(prefix string, oldRes, newRes *schemaResolver, oRaw, nRaw js
 	if !slices.Equal(missing(a, []string{"null"}), missing(b, []string{"null"})) {
 		add(DeltaSchemaTypeChanged, " type changed")
 	}
-	if to["enum"] != nil && (from["enum"] == nil || len(missing(values(from["enum"], true), values(to["enum"], true))) > 0) {
+	if to["enum"] != nil &&
+		(from["enum"] == nil || len(missing(values(from["enum"], true), values(to["enum"], true))) > 0) {
 		add(DeltaSchemaEnumChanged, " enum changed")
 	}
-	for _, k := range []string{"minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems", "pattern", "additionalProperties"} {
+	constraints := []string{
+		"minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems", "pattern", "additionalProperties",
+	}
+	for _, k := range constraints {
 		if stricter(k, from[k], to[k]) {
 			add(DeltaSchemaConstraintTightened, " "+k)
 		}

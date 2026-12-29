@@ -31,7 +31,9 @@ func cmdAdd(args []string) int {
 	}
 	for line := range strings.Lines(string(catalog)) {
 		fields := strings.Split(line, "|")
-		if len(fields) == 6 && strings.HasPrefix(strings.TrimSpace(fields[2]), "adapter.") && strings.TrimSpace(fields[1]) == args[0] {
+		if len(fields) == 6 &&
+			strings.HasPrefix(strings.TrimSpace(fields[2]), "adapter.") &&
+			strings.TrimSpace(fields[1]) == args[0] {
 			root, err := os.OpenRoot(*dir)
 			if err != nil {
 				return failMsg("ggo add", err)
@@ -40,8 +42,16 @@ func cmdAdd(args []string) int {
 			if err = addAdapter(root, args[0], *dry); err != nil {
 				return failMsg("ggo add", err)
 			}
-			fmt.Printf("// main.go — supply your application settings and handlers\nimport adapter %q\nimport %q\n\ndep, err := %s\nif err != nil { return err }\n%s\nh, err := host.New(host.WithSuite(%s))\nif err != nil { return err }\nreturn h.Run(ctx)\n",
-				framework+"contrib/"+args[0], framework+"core/host", strings.TrimSpace(fields[2]), strings.TrimSpace(fields[4]), strings.TrimSpace(fields[3]))
+			fmt.Printf(
+				"// main.go — supply your application settings and handlers\n"+
+					"import adapter %q\nimport %q\n\ndep, err := %s\nif err != nil { return err }\n"+
+					"%s\nh, err := host.New(host.WithSuite(%s))\nif err != nil { return err }\nreturn h.Run(ctx)\n",
+				framework+"contrib/"+args[0],
+				framework+"core/host",
+				strings.TrimSpace(fields[2]),
+				strings.TrimSpace(fields[4]),
+				strings.TrimSpace(fields[3]),
+			)
 			return 0
 		}
 	}
@@ -143,7 +153,11 @@ func cmdAdapter(args []string) int {
 		return failMsg("ggo gen adapter", errors.New("usage: ggo gen adapter <port> <name> [--root=DIR]"))
 	}
 	port, name := args[0], args[1]
-	category := map[string]string{"config": "config", "registry": "registry", "tx": "data", "limiter": "resilience", "broker": "broker", "transport": "transport"}[port]
+	categories := map[string]string{
+		"config": "config", "registry": "registry", "tx": "data",
+		"limiter": "resilience", "broker": "broker", "transport": "transport",
+	}
+	category := categories[port]
 	if category == "" || !moduleNameRe.MatchString(name) || strings.HasSuffix(name, "_test") {
 		return failMsg("ggo gen adapter", errors.New("invalid port or adapter name"))
 	}
@@ -177,7 +191,11 @@ func generateAdapter(root *os.Root, path, port, name string) (err error) {
 		}
 	}()
 	data := struct{ Module, Port, Name, Version string }{framework + path, port, name, version}
-	for src, dst := range map[string]string{"go.mod": "go.mod", "adapter.go": name + ".go", port + "_test.go": "spitest_test.go", "integration_test.go": "integration_test.go"} {
+	files := map[string]string{
+		"go.mod": "go.mod", "adapter.go": name + ".go",
+		port + "_test.go": "spitest_test.go", "integration_test.go": "integration_test.go",
+	}
+	for src, dst := range files {
 		raw, err := renderTemplate("templates/adapter/"+src+".tmpl", data)
 		if err != nil {
 			return err

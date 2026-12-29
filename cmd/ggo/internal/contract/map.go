@@ -17,11 +17,15 @@ import (
 	"golang.org/x/tools/go/types/typeutil"
 )
 
+const httpxPkg = "github.com/RunningShrimp/ggo/core/httpx"
+
+// ErrorRef records a status/code pair extracted from httpx.Errors(...).
 type ErrorRef struct {
 	Status int    `json:"status,omitempty"`
 	Code   string `json:"code,omitempty"`
 }
 
+// Route describes an HTTP route extracted via AST/type inspection.
 type Route struct {
 	Method     string     `json:"method"`
 	Path       string     `json:"path"`
@@ -35,15 +39,14 @@ type Route struct {
 	Incomplete string     `json:"incomplete,omitempty"`
 }
 
+// Reconciliation reports drift between code routes and an OpenAPI snapshot.
 type Reconciliation struct {
 	MissingInSnapshot []string `json:"missing_in_snapshot,omitempty"`
 	MissingInCode     []string `json:"missing_in_code,omitempty"`
 }
 
+// MapReport is the structured output of ggo map.
 type MapReport struct {
-	Services       []ServiceNode       `json:"services,omitempty"`
-	Edges          []TopologyEdge      `json:"edges,omitempty"`
-	Impact         map[string][]string `json:"impact,omitempty"`
 	Tool           string              `json:"tool"`
 	Count          int                 `json:"count"`
 	Endpoints      []Route             `json:"endpoints"`
@@ -52,15 +55,17 @@ type MapReport struct {
 	Truncated      bool                `json:"truncated,omitempty"`
 }
 
+// Map inspects Go packages under root (or all go.work modules when workspace is true).
 func Map(root, filter, snap, snapRoot string, workspace bool) (MapReport, error) {
 	rootAbs, err := filepath.Abs(cmp.Or(root, "."))
 	if err != nil {
 		return MapReport{}, err
 	}
-	cfg := &packages.Config{Dir: rootAbs, Env: os.Environ(), Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedModule}
+	mode := packages.NeedName | packages.NeedFiles | packages.NeedSyntax |
+		packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedModule
+	cfg := &packages.Config{Dir: rootAbs, Env: os.Environ(), Mode: mode}
 	patterns := []string{"./..."}
-	rep := MapReport{Tool: "ggo-map", Impact: map[string][]string{}}
-	nodes := map[string]*ServiceNode{}
+	rep := MapReport{Tool: "ggo-map"}
 	if workspace {
 		work, mods, err := analyzer.DiscoverWorkspace(rootAbs)
 		if err != nil {
@@ -69,7 +74,6 @@ func Map(root, filter, snap, snapRoot string, workspace bool) (MapReport, error)
 		cfg.Dir, cfg.Env, patterns = filepath.Dir(work), append(cfg.Env, "GOWORK="+work), nil
 		for _, m := range mods {
 			patterns = append(patterns, filepath.Join(m.Dir, "..."))
-			nodes[m.Path] = &ServiceNode{Module: m.Path}
 		}
 	}
 	pkgs, err := packages.Load(cfg, patterns...)
@@ -84,20 +88,12 @@ func Map(root, filter, snap, snapRoot string, workspace bool) (MapReport, error)
 		if p.TypesInfo == nil || strings.HasSuffix(p.PkgPath, ".test") {
 			continue
 		}
-		if filter != "" && !strings.Contains(p.PkgPath, filter) && !slices.ContainsFunc(p.GoFiles, func(f string) bool { return strings.Contains(relPath(cfg.Dir, f), filter) }) {
+		matchFile := func(f string) bool { return strings.Contains(relPath(cfg.Dir, f), filter) }
+		if filter != "" && !strings.Contains(p.PkgPath, filter) && !slices.ContainsFunc(p.GoFiles, matchFile) {
 			continue
 		}
-		var node *ServiceNode
 		if p.Module != nil {
-			node = nodes[p.Module.Path]
-			if node != nil {
-				rep.Impact[p.PkgPath] = append(rep.Impact[p.PkgPath], node.Module)
-			}
-			for imp, dep := range p.Imports {
-				if node != nil && dep.Module != nil && nodes[dep.Module.Path] != nil {
-					rep.Impact[imp] = append(rep.Impact[imp], node.Module)
-					rep.Impact[dep.Module.Path] = append(rep.Impact[dep.Module.Path], node.Module)
-				}
+			for imp := range p.Imports {
 				if strings.HasPrefix(imp, p.Module.Path) {
 					deps[p.PkgPath] = append(deps[p.PkgPath], imp)
 				}
@@ -105,33 +101,32 @@ func Map(root, filter, snap, snapRoot string, workspace bool) (MapReport, error)
 			slices.Sort(deps[p.PkgPath])
 		}
 		groups, dyn := collectGroups(p.Syntax, p.TypesInfo)
+		optVars := collectOptVars(p.Syntax, p.TypesInfo)
 		for _, f := range p.Syntax {
 			fn := p.Fset.Position(f.Pos()).Filename
 			rel := relPath(cfg.Dir, fn)
-			if strings.HasSuffix(fn, "_test.go") || (filter != "" && !strings.Contains(p.PkgPath, filter) && !strings.Contains(rel, filter)) {
+			if strings.HasSuffix(fn, "_test.go") ||
+				(filter != "" && !strings.Contains(p.PkgPath, filter) && !strings.Contains(rel, filter)) {
 				continue
 			}
 			for n := range ast.Preorder(f) {
 				if c, ok := n.(*ast.CallExpr); ok {
-					if r, ok := extractRoute(p, c, groups, dyn, rel); ok {
+					if r, ok := extractRoute(p, c, groups, dyn, optVars, rel); ok {
 						routes = append(routes, r)
-						if node != nil {
-							node.HTTP = append(node.HTTP, r)
-						}
-					} else if node != nil {
-						rep.scan(node, p, c, rel)
 					}
 				}
 			}
 		}
 	}
 	slices.SortFunc(routes, func(a, b Route) int {
-		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Method, b.Method), cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line))
+		return cmp.Or(
+			cmp.Compare(a.Path, b.Path),
+			cmp.Compare(a.Method, b.Method),
+			cmp.Compare(a.File, b.File),
+			cmp.Compare(a.Line, b.Line),
+		)
 	})
 	rep.Count, rep.Endpoints, rep.Dependencies = len(routes), routes, deps
-	if workspace {
-		rep.link(nodes)
-	}
 	if snap != "" {
 		_, eps, _, err := Load(snap, LoadOptions{Root: snapRoot, RequireDeclaredSchemes: true})
 		if err != nil {
@@ -139,14 +134,56 @@ func Map(root, filter, snap, snapRoot string, workspace bool) (MapReport, error)
 		}
 		var codeK, snapK []string
 		for _, r := range routes {
+			// Mounted handlers define their own method contracts outside OpenAPI.
+			if r.Method == "MOUNT" {
+				continue
+			}
 			codeK = append(codeK, r.Method+" "+r.Path)
 		}
 		for _, e := range eps {
 			snapK = append(snapK, e.Method+" "+e.Path)
 		}
-		rep.Reconciliation = &Reconciliation{MissingInSnapshot: missing(codeK, snapK), MissingInCode: missing(snapK, codeK)}
+		rep.Reconciliation = &Reconciliation{
+			MissingInSnapshot: missing(codeK, snapK),
+			MissingInCode:     missing(snapK, codeK),
+		}
 	}
 	return rep, nil
+}
+
+func isGroupCall(info *types.Info, c *ast.CallExpr) (*ast.SelectorExpr, bool) {
+	if c == nil || len(c.Args) == 0 {
+		return nil, false
+	}
+	sel, _ := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+	if sel == nil || sel.Sel.Name != "Group" {
+		return nil, false
+	}
+	fn, _ := typeutil.Callee(info, c).(*types.Func)
+	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != httpxPkg {
+		return nil, false
+	}
+	return sel, true
+}
+
+func groupPrefix(info *types.Info, e ast.Expr, groups map[*types.Var]string, dyn map[*types.Var]bool) (string, bool) {
+	e = ast.Unparen(e)
+	if c, ok := e.(*ast.CallExpr); ok {
+		sel, ok := isGroupCall(info, c)
+		if !ok {
+			return "", false
+		}
+		base, baseDyn := groupPrefix(info, sel.X, groups, dyn)
+		pfx, ok := strConst(info, c.Args[0])
+		if baseDyn || !ok {
+			return "", true
+		}
+		return joinRoute(base, pfx), false
+	}
+	if rv := varObj(info, e); rv != nil {
+		return groups[rv], dyn[rv]
+	}
+	return "", false
 }
 
 func collectGroups(files []*ast.File, info *types.Info) (map[*types.Var]string, map[*types.Var]bool) {
@@ -160,19 +197,16 @@ func collectGroups(files []*ast.File, info *types.Info) (map[*types.Var]string, 
 				}
 				c, _ := as.Rhs[0].(*ast.CallExpr)
 				lhs := varObj(info, as.Lhs[0])
-				if c == nil || lhs == nil || len(c.Args) == 0 {
-					continue
-				}
-				sel, _ := ast.Unparen(c.Fun).(*ast.SelectorExpr)
-				if sel == nil || sel.Sel.Name != "Group" {
+				sel, ok := isGroupCall(info, c)
+				if lhs == nil || !ok {
 					continue
 				}
 				pfx, ok := strConst(info, c.Args[0])
-				rv := varObj(info, sel.X)
-				if !ok || dyn[rv] {
+				base, baseDyn := groupPrefix(info, sel.X, groups, dyn)
+				if !ok || baseDyn {
 					dyn[lhs] = true
 				} else {
-					groups[lhs] = joinRoute(groups[rv], pfx)
+					groups[lhs] = joinRoute(base, pfx)
 				}
 			}
 		}
@@ -180,9 +214,80 @@ func collectGroups(files []*ast.File, info *types.Info) (map[*types.Var]string, 
 	return groups, dyn
 }
 
-func extractRoute(p *packages.Package, c *ast.CallExpr, groups map[*types.Var]string, dyn map[*types.Var]bool, rel string) (Route, bool) {
+func collectOptVars(files []*ast.File, info *types.Info) map[*types.Var][]ast.Expr {
+	vars := map[*types.Var][]ast.Expr{}
+	for _, f := range files {
+		for n := range ast.Preorder(f) {
+			as, ok := n.(*ast.AssignStmt)
+			if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
+				continue
+			}
+			lhs := varObj(info, as.Lhs[0])
+			if lhs == nil {
+				continue
+			}
+			switch rhs := ast.Unparen(as.Rhs[0]).(type) {
+			case *ast.CompositeLit:
+				vars[lhs] = rhs.Elts
+			case *ast.CallExpr:
+				if isAppendCall(info, rhs) {
+					vars[lhs] = rhs.Args
+				}
+			}
+		}
+	}
+	return vars
+}
+
+func isAppendCall(info *types.Info, c *ast.CallExpr) bool {
+	id, ok := c.Fun.(*ast.Ident)
+	if !ok || id.Name != "append" {
+		return false
+	}
+	_, isBuiltin := info.ObjectOf(id).(*types.Builtin)
+	return isBuiltin
+}
+
+func expandOpts(
+	info *types.Info,
+	args []ast.Expr,
+	optVars map[*types.Var][]ast.Expr,
+	seen map[*types.Var]bool,
+) []*ast.CallExpr {
+	var out []*ast.CallExpr
+	for _, arg := range args {
+		switch expr := ast.Unparen(arg).(type) {
+		case *ast.Ident:
+			if v := varObj(info, expr); v != nil && !seen[v] {
+				if bound, ok := optVars[v]; ok {
+					seen[v] = true
+					out = append(out, expandOpts(info, bound, optVars, seen)...)
+					delete(seen, v)
+				}
+			}
+		case *ast.CallExpr:
+			if isAppendCall(info, expr) {
+				out = append(out, expandOpts(info, expr.Args, optVars, seen)...)
+				continue
+			}
+			out = append(out, expr)
+		case *ast.CompositeLit:
+			out = append(out, expandOpts(info, expr.Elts, optVars, seen)...)
+		}
+	}
+	return out
+}
+
+func extractRoute(
+	p *packages.Package,
+	c *ast.CallExpr,
+	groups map[*types.Var]string,
+	dyn map[*types.Var]bool,
+	optVars map[*types.Var][]ast.Expr,
+	rel string,
+) (Route, bool) {
 	fn, _ := typeutil.Callee(p.TypesInfo, c).(*types.Func)
-	if len(c.Args) < 2 || fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "github.com/RunningShrimp/ggo/core/httpx" {
+	if len(c.Args) < 2 || fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != httpxPkg {
 		return Route{}, false
 	}
 	method, rExpr, optStart := strings.ToUpper(fn.Name()), c.Args[0], 3
@@ -213,18 +318,14 @@ func extractRoute(p *packages.Package, c *ast.CallExpr, groups map[*types.Var]st
 		return Route{}, false
 	}
 	r := Route{Method: method, Path: pat, Module: p.PkgPath, File: rel, Line: p.Fset.Position(c.Pos()).Line}
-	if rv := varObj(p.TypesInfo, rExpr); dyn[rv] {
+	if pfx, isDyn := groupPrefix(p.TypesInfo, rExpr, groups, dyn); isDyn {
 		r.Incomplete = "dynamic group prefix"
-	} else if rv != nil && r.Path != "" {
-		r.Path = joinRoute(groups[rv], r.Path)
+	} else if pfx != "" && r.Path != "" {
+		r.Path = joinRoute(pfx, r.Path)
 	}
-	for _, arg := range c.Args[optStart:] {
-		oc, _ := arg.(*ast.CallExpr)
-		if oc == nil {
-			continue
-		}
+	for _, oc := range expandOpts(p.TypesInfo, c.Args[optStart:], optVars, map[*types.Var]bool{}) {
 		osel := typeutil.Callee(p.TypesInfo, oc)
-		if osel == nil {
+		if osel == nil || osel.Pkg() == nil || osel.Pkg().Path() != httpxPkg {
 			continue
 		}
 		switch osel.Name() {
@@ -246,8 +347,9 @@ func extractRoute(p *packages.Package, c *ast.CallExpr, groups map[*types.Var]st
 				if lit, ok := ea.(*ast.CompositeLit); ok {
 					var ref ErrorRef
 					ref.Code, _ = strConst(p.TypesInfo, literalField(lit, "Code"))
-					if status := p.TypesInfo.Types[literalField(lit, "Status")].Value; status != nil && status.Kind() == constant.Int {
-						n, _ := constant.Int64Val(status)
+					tv := p.TypesInfo.Types[literalField(lit, "Status")]
+					if tv.Value != nil && tv.Value.Kind() == constant.Int {
+						n, _ := constant.Int64Val(tv.Value)
 						ref.Status = int(n)
 					}
 					r.Errors = append(r.Errors, ref)

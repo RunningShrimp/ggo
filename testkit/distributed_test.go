@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,19 +15,11 @@ import (
 	"github.com/RunningShrimp/ggo/testkit/spitest"
 )
 
-func TestDistributedTestkit_RPC(t *testing.T) {
-	c := testkit.NewRPCClient(t, func(ctx context.Context, m *spi.CallMeta, req any) (any, error) {
-		if ctx != t.Context() || m.Operation != "charge" || req != "order" {
-			t.Fatal("lost request")
-		}
-		return req, fmt.Errorf("wrapped: %w", contract.NewError(contract.KindConflict, "", "exists"))
-	})
-	v, err := c.Call(t.Context(), &spi.CallMeta{Operation: "charge"}, "order")
-	if v != "order" {
-		t.Fatal(v)
-	}
+func TestDistributedTestkit_ContractErrorKind(t *testing.T) {
+	err := fmt.Errorf("wrapped: %w", contract.NewError(contract.KindConflict, "", "exists"))
 	testkit.AssertContractErrorKind(t, err, contract.KindConflict)
 }
+
 func TestDistributedTestkit_MemoryBroker(t *testing.T) {
 	spitest.TestBroker(t, func(t *testing.T) (spi.Publisher, spi.Subscriber) {
 		b, err := testkit.NewMemoryBroker()
@@ -36,8 +29,213 @@ func TestDistributedTestkit_MemoryBroker(t *testing.T) {
 		return b, b
 	})
 }
+
+func TestDistributedTestkit_ConsumerGroups(t *testing.T) {
+	b, err := testkit.NewMemoryBroker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const total = 8
+	for i := range total {
+		if err := b.Publish(t.Context(), spi.Message{Topic: "orders", ID: fmt.Sprintf("m-%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	subCtx, stop := context.WithCancel(ctx)
+	defer stop()
+
+	var (
+		mu       sync.Mutex
+		groupA   = map[string]int{}
+		groupB   = map[string]int{}
+		aCount   atomic.Int32
+		bCount   atomic.Int32
+		bothDone = make(chan struct{}, 1)
+		wg       sync.WaitGroup
+	)
+	checkDone := func() {
+		if aCount.Load() == total && bCount.Load() == total {
+			select {
+			case bothDone <- struct{}{}:
+			default:
+			}
+		}
+	}
+	startMember := func(group string, seen map[string]int, counter *atomic.Int32) {
+		wg.Go(func() {
+			err := b.SubscribeDelivery(subCtx, "orders", func(ctx context.Context, d spi.Delivery) error {
+				mu.Lock()
+				seen[d.Message().ID]++
+				mu.Unlock()
+				counter.Add(1)
+				checkDone()
+				return d.Ack(ctx)
+			}, spi.WithConsumerGroup(group))
+			if err != nil {
+				t.Errorf("group %s: %v", group, err)
+			}
+		})
+	}
+	startMember("alpha", groupA, &aCount)
+	startMember("alpha", groupA, &aCount)
+	startMember("beta", groupB, &bCount)
+
+	select {
+	case <-bothDone:
+		// Wait briefly to detect duplicate deliveries across competing group members.
+		time.Sleep(25 * time.Millisecond)
+		stop()
+	case <-ctx.Done():
+		stop()
+		wg.Wait()
+		t.Fatalf("incomplete delivery: alpha=%d beta=%d", aCount.Load(), bCount.Load())
+	}
+	wg.Wait()
+
+	if len(groupA) != total || len(groupB) != total {
+		t.Fatalf("fan-out mismatch: len(alpha)=%d len(beta)=%d, want %d", len(groupA), len(groupB), total)
+	}
+	for id, n := range groupA {
+		if n != 1 {
+			t.Fatalf("competing group alpha delivered %s %d times, want 1", id, n)
+		}
+	}
+	for id, n := range groupB {
+		if n != 1 {
+			t.Fatalf("group beta delivered %s %d times, want 1", id, n)
+		}
+	}
+}
+
+func TestDistributedTestkit_ConcurrencyPool(t *testing.T) {
+	b, err := testkit.NewMemoryBroker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		workers = 4
+		total   = 8
+	)
+	for i := range total {
+		if err := b.Publish(t.Context(), spi.Message{Topic: "jobs", ID: fmt.Sprintf("j-%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	subCtx, stop := context.WithCancel(ctx)
+	defer stop()
+
+	var (
+		active  atomic.Int32
+		maxSeen atomic.Int32
+		handled atomic.Int32
+		allFour = make(chan struct{})
+		once    sync.Once
+		allDone = make(chan struct{}, 1)
+	)
+	done := make(chan error, 1)
+	go func() {
+		done <- b.SubscribeDelivery(subCtx, "jobs", func(ctx context.Context, d spi.Delivery) error {
+			cur := active.Add(1)
+			for {
+				prev := maxSeen.Load()
+				if cur <= prev || maxSeen.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			if cur == workers {
+				once.Do(func() { close(allFour) })
+			}
+			select {
+			case <-allFour:
+			case <-ctx.Done():
+			}
+			active.Add(-1)
+			if handled.Add(1) == total {
+				select {
+				case allDone <- struct{}{}:
+				default:
+				}
+			}
+			return d.Ack(ctx)
+		}, spi.WithConsumerGroup("pool"), spi.WithConcurrency(workers))
+	}()
+
+	select {
+	case <-allDone:
+		stop()
+	case <-ctx.Done():
+		stop()
+		<-done
+		t.Fatalf("concurrency pool did not finish: handled=%d maxSeen=%d", handled.Load(), maxSeen.Load())
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := maxSeen.Load(); got != workers {
+		t.Fatalf("max concurrent handlers = %d, want %d", got, workers)
+	}
+}
+
+func TestDistributedTestkit_RedeliveryBackoffAndDeadLetter(t *testing.T) {
+	b, err := testkit.NewMemoryBroker(
+		testkit.WithMaxRedelivery(2),
+		testkit.WithRedeliveryBackoff(5*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Publish(t.Context(), spi.Message{Topic: "dlq", ID: "poison"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	subCtx, stop := context.WithCancel(ctx)
+	defer stop()
+
+	var attempts atomic.Int32
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() {
+		done <- b.SubscribeDelivery(subCtx, "dlq", func(ctx context.Context, d spi.Delivery) error {
+			attempts.Add(1)
+			return d.Nack(ctx, true)
+		}, spi.WithConsumerGroup("retry-g"))
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for len(b.DeadLetters("dlq")) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	elapsed := time.Since(start)
+	stop()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := attempts.Load(); got != 3 {
+		t.Fatalf("delivery attempts = %d, want 3 (1 initial + 2 redeliveries)", got)
+	}
+	if elapsed < 12*time.Millisecond {
+		t.Fatalf("redelivery backoff did not wait: elapsed=%s", elapsed)
+	}
+	dl := b.DeadLetters("dlq")
+	if len(dl) != 1 || dl[0].ID != "poison" {
+		t.Fatalf("dead letters = %+v, want [poison]", dl)
+	}
+}
+
 func TestDistributedTestkit_BoundedHistory(t *testing.T) {
-	for _, o := range []testkit.MemoryBrokerOption{nil, testkit.WithMaxHistory(0), testkit.WithFailTopicOnce("", nil)} {
+	for _, o := range []testkit.MemoryBrokerOption{
+		nil,
+		testkit.WithMaxHistory(0),
+		testkit.WithMaxRedelivery(0),
+		testkit.WithRedeliveryBackoff(0),
+		testkit.WithFailTopicOnce("", nil),
+	} {
 		if b, err := testkit.NewMemoryBroker(o); err == nil || b != nil {
 			t.Fatal("invalid option accepted")
 		}
@@ -89,6 +287,7 @@ func TestDistributedTestkit_BoundedHistory(t *testing.T) {
 	wg.Wait()
 	b.AssertPublishedCount(t, "a", 2)
 }
+
 func TestDistributedTestkit_Settlement(t *testing.T) {
 	b, err := testkit.NewMemoryBroker()
 	if err != nil {
@@ -122,6 +321,7 @@ func TestDistributedTestkit_Settlement(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
 func TestDistributedTestkit_UnsettledNotAutoAcked(t *testing.T) {
 	b, err := testkit.NewMemoryBroker()
 	if err != nil {
@@ -139,6 +339,7 @@ func TestDistributedTestkit_UnsettledNotAutoAcked(t *testing.T) {
 		t.Fatal("unsettled delivery was silently auto-acked")
 	}
 }
+
 func TestDistributedTestkit_ReplayAndAssertions(t *testing.T) {
 	zero := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	rc := testkit.NewReplayController(zero)
@@ -149,13 +350,22 @@ func TestDistributedTestkit_ReplayAndAssertions(t *testing.T) {
 		wg.Go(func() { rc.Advance(time.Second); _ = rc.Now() })
 	}
 	wg.Wait()
-	if !rc.Now().Equal(zero.Add(32*time.Second)) || rc.NextError("other") != nil || rc.NextError("send") != err || rc.NextError("send") != nil || rc.NextError("send") != err || rc.NextError("send") != nil {
+	if !rc.Now().Equal(zero.Add(32*time.Second)) ||
+		rc.NextError("other") != nil ||
+		rc.NextError("send") != err ||
+		rc.NextError("send") != nil ||
+		rc.NextError("send") != err ||
+		rc.NextError("send") != nil {
 		t.Fatal("replay drift")
 	}
 	testkit.AssertOutboxPendingCount(t, func(context.Context) (int, error) { return 3, nil }, 3)
 	testkit.AssertOutboxDeadLettered(t, []string{"a", "b"}, "a")
 	seen := map[string]bool{}
-	testkit.AssertInboxIdempotent(t, func(_ context.Context, key string) (bool, error) { dup := seen[key]; seen[key] = true; return dup, nil }, "once")
+	testkit.AssertInboxIdempotent(t, func(_ context.Context, key string) (bool, error) {
+		dup := seen[key]
+		seen[key] = true
+		return dup, nil
+	}, "once")
 }
 
 type observerTB struct {
@@ -164,10 +374,16 @@ type observerTB struct {
 }
 
 func (p *observerTB) Fatalf(string, ...any) { p.failed = true }
+
 func TestDistributedTestkit_TraceMustIdentifyChild(t *testing.T) {
 	p := &observerTB{TB: t}
 	parent := testkit.RecordedSpan{TraceID: "trace", SpanID: "parent"}
-	for _, child := range []testkit.RecordedSpan{{TraceID: "trace", ParentID: "parent"}, {TraceID: "trace", ParentID: "parent", SpanID: "parent"}, {TraceID: "other", ParentID: "parent", SpanID: "child"}, {TraceID: "trace", ParentID: "other", SpanID: "child"}} {
+	for _, child := range []testkit.RecordedSpan{
+		{TraceID: "trace", ParentID: "parent"},
+		{TraceID: "trace", ParentID: "parent", SpanID: "parent"},
+		{TraceID: "other", ParentID: "parent", SpanID: "child"},
+		{TraceID: "trace", ParentID: "other", SpanID: "child"},
+	} {
 		p.failed = false
 		testkit.AssertSpanTracePropagation(p, parent, child)
 		if !p.failed {

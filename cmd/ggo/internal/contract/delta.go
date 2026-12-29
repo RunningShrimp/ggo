@@ -84,7 +84,12 @@ func Diff(oldPath, newPath, root string) ([]DeltaFinding, error) {
 		add(DeltaInputProblem, "", "", fmt.Sprintf("x-source-digest unchanged (%q) with drift", oldDoc.SourceDigest))
 	}
 	slices.SortFunc(out, func(a, b DeltaFinding) int {
-		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Method, b.Method), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Detail, b.Detail))
+		return cmp.Or(
+			cmp.Compare(a.Path, b.Path),
+			cmp.Compare(a.Method, b.Method),
+			cmp.Compare(a.Kind, b.Kind),
+			cmp.Compare(a.Detail, b.Detail),
+		)
 	})
 	if problem {
 		return out, ErrInputProblem
@@ -95,6 +100,44 @@ func Diff(oldPath, newPath, root string) ([]DeltaFinding, error) {
 type response struct {
 	Codes   []string `json:"x-error-codes"`
 	Content map[string]struct{ Schema json.RawMessage }
+}
+
+func resolveRequestBody(res *schemaResolver, rb *RequestBody) (*RequestBody, error) {
+	if rb == nil || rb.Ref == "" {
+		return rb, nil
+	}
+	target, err := res.resolveComponentMap(rb.Ref, "#/components/requestBodies/")
+	if err != nil {
+		return nil, err
+	}
+	var out RequestBody
+	if err := decodeObject(encoded(target), &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func resolveParameters(res *schemaResolver, params []Parameter) ([]Parameter, []error) {
+	out := make([]Parameter, 0, len(params))
+	var errs []error
+	for _, param := range params {
+		if param.Ref == "" {
+			out = append(out, param)
+			continue
+		}
+		target, err := res.resolveComponentMap(param.Ref, "#/components/parameters/")
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		var resolved Parameter
+		if err := decodeObject(encoded(target), &resolved); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		out = append(out, resolved)
+	}
+	return out, errs
 }
 
 func compareOp(m, p string, o, n Operation, oldDoc, newDoc *Snapshot, add func(string, string, string, string)) {
@@ -143,8 +186,18 @@ func compareOp(m, p string, o, n Operation, oldDoc, newDoc *Snapshot, add func(s
 			add(DeltaErrorCodeRemoved, m, p, "response "+code+" removed")
 			continue
 		}
+		oResolved, err := oldDoc.resolver.resolveRawRef(oRaw, "#/components/responses/")
+		if err != nil {
+			add(DeltaInputProblem, m, p, "response "+code+": "+err.Error())
+			continue
+		}
+		nResolved, err := newDoc.resolver.resolveRawRef(nRaw, "#/components/responses/")
+		if err != nil {
+			add(DeltaInputProblem, m, p, "response "+code+": "+err.Error())
+			continue
+		}
 		var ob, nb response
-		if json.Unmarshal(oRaw, &ob) != nil || json.Unmarshal(nRaw, &nb) != nil {
+		if json.Unmarshal(oResolved, &ob) != nil || json.Unmarshal(nResolved, &nb) != nil {
 			add(DeltaInputProblem, m, p, "invalid response "+code)
 			continue
 		}
@@ -160,16 +213,21 @@ func compareOp(m, p string, o, n Operation, oldDoc, newDoc *Snapshot, add func(s
 			compare("response "+code+" "+ct, oc.Schema, nc.Schema, false)
 		}
 	}
-	if n.RequestBody != nil && n.RequestBody.Required && (o.RequestBody == nil || !o.RequestBody.Required) {
+	oBody, err := resolveRequestBody(&oldDoc.resolver, o.RequestBody)
+	if err != nil {
+		add(DeltaInputProblem, m, p, "requestBody: "+err.Error())
+	}
+	nBody, err := resolveRequestBody(&newDoc.resolver, n.RequestBody)
+	if err != nil {
+		add(DeltaInputProblem, m, p, "requestBody: "+err.Error())
+	}
+	if nBody != nil && nBody.Required && (oBody == nil || !oBody.Required) {
 		add(DeltaRequiredParamAdded, m, p, "request body became required")
 	}
-	if o.RequestBody != nil {
-		if o.RequestBody.Required && n.RequestBody != nil && !n.RequestBody.Required {
-			add(DeltaInputProblem, m, p, "requestBody.required flipped true to false")
-		}
-		for ct, oc := range o.RequestBody.Content {
-			if n.RequestBody != nil {
-				if nc, ok := n.RequestBody.Content[ct]; ok {
+	if oBody != nil {
+		for ct, oc := range oBody.Content {
+			if nBody != nil {
+				if nc, ok := nBody.Content[ct]; ok {
 					compare("request "+ct, oc.Schema, nc.Schema, true)
 					continue
 				}
@@ -177,9 +235,17 @@ func compareOp(m, p string, o, n Operation, oldDoc, newDoc *Snapshot, add func(s
 			add(DeltaContentTypeRemoved, m, p, "request content-type "+ct+" removed")
 		}
 	}
-	for _, np := range n.Parameters {
+	oldParams, errs := resolveParameters(&oldDoc.resolver, o.Parameters)
+	for _, err := range errs {
+		add(DeltaInputProblem, m, p, "parameter: "+err.Error())
+	}
+	newParams, errs := resolveParameters(&newDoc.resolver, n.Parameters)
+	for _, err := range errs {
+		add(DeltaInputProblem, m, p, "parameter: "+err.Error())
+	}
+	for _, np := range newParams {
 		required := np.Required
-		for _, op := range o.Parameters {
+		for _, op := range oldParams {
 			if op.In == np.In && op.Name == np.Name {
 				required = required && !op.Required
 				compare("parameter "+np.Name, op.Schema, np.Schema, true)

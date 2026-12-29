@@ -27,22 +27,26 @@ type memState struct {
 	closed    bool
 }
 
-var stubs sync.Map
-
-func init() { sql.Register("ggo_mem_v5", memDriver{}) } // ggo:allow GGO003 — test-only in-memory stub driver
+func init() { sql.Register("ggo_mem_v5", memDriver{stubs: &sync.Map{}}) } // ggo:allow GGO003 — test-only in-memory stub driver
 
 func newStub(t *testing.T, name string) *memState {
 	t.Helper()
+	db, err := sql.Open("ggo_mem_v5", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	drv := db.Driver().(memDriver)
 	st := &memState{}
-	stubs.Store(name, st)
-	t.Cleanup(func() { stubs.Delete(name) })
+	drv.stubs.Store(name, st)
+	t.Cleanup(func() { drv.stubs.Delete(name) })
 	return st
 }
 
-type memDriver struct{}
+type memDriver struct{ stubs *sync.Map }
 
-func (memDriver) Open(name string) (driver.Conn, error) {
-	if v, ok := stubs.Load(name); ok {
+func (d memDriver) Open(name string) (driver.Conn, error) {
+	if v, ok := d.stubs.Load(name); ok {
 		return &memConn{st: v.(*memState)}, nil
 	}
 	return &memConn{st: &memState{}}, nil

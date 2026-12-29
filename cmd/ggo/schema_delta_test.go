@@ -99,8 +99,8 @@ import (
 	"github.com/RunningShrimp/ggo/core/httpx"
 )
 
-type Order struct { SKU string }
-type OrderV2 struct { SKU string; Count int }
+type Order struct { SKU string ` + "`" + `validate:"required"` + "`" + ` }
+type OrderV2 struct { SKU string ` + "`" + `validate:"required"` + "`" + `; Count int ` + "`" + `validate:"required"` + "`" + ` }
 type Node struct { Parent *Node; Status string }
 type NodeV2 struct { Parent *NodeV2 }
 

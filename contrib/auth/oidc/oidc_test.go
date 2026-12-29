@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -757,5 +758,15 @@ func TestHardeningNonStringKidKeylessOversizedRSABoundsAndMaxToken(t *testing.T)
 	})
 	if _, err := v.Verify(t.Context(), bearerReq(bigTok)); err == nil {
 		t.Fatal("expected oversized JWT (>16 KiB) rejected")
+	}
+
+	// Canceled context must fail fast in OnStart and Authenticate.
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := v.OnStart(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected OnStart context.Canceled, got %v", err)
+	}
+	if _, err := v.Authenticate(canceled, contract.Credentials{Token: unKiddedEd}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected Authenticate context.Canceled, got %v", err)
 	}
 }

@@ -242,6 +242,9 @@ func (l *Limiter) OnStart(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("redislimit: nil context")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	cl, err := l.ensureClient()
 	if err != nil {
 		return err

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	s "log/slog"
+
+	"github.com/RunningShrimp/ggo/core/contract"
 )
 
 func dup(ctx context.Context) error {
@@ -134,6 +136,49 @@ func loopContinueBreakPanic(ctx context.Context) error {
 			}
 			return err
 		}
+	}
+	return nil
+}
+
+func invertedGuard(ctx context.Context) error {
+	err := doWork(ctx)
+	if err == nil { // want `error is logged and returned in the same branch`
+		return nil
+	}
+	s.ErrorContext(ctx, "failed", "err", err)
+	return err
+}
+
+func compoundCond(ctx context.Context, retryable bool) error {
+	err := doWork(ctx)
+	if err != nil && !retryable { // want `error is logged and returned in the same branch`
+		s.ErrorContext(ctx, "failed", "err", err)
+		return err
+	}
+	return nil
+}
+
+func wrappedVarAndContractCause(ctx context.Context) error {
+	err := doWork(ctx)
+	if err != nil { // want `error is logged and returned in the same branch`
+		w := fmt.Errorf("wrap: %w", err)
+		s.ErrorContext(ctx, "failed", "err", err)
+		return w
+	}
+	err = doWork(ctx)
+	if err != nil { // want `error is logged and returned in the same branch`
+		s.ErrorContext(ctx, "rollback failed", "err", err)
+		return contract.NewError("INTERNAL").WithCause(err).WithHint("retry")
+	}
+	return nil
+}
+
+func logFnVarBypass(ctx context.Context) error {
+	logErr := s.ErrorContext
+	err := doWork(ctx)
+	if err != nil { // want `error is logged and returned in the same branch`
+		logErr(ctx, "via var", "err", err)
+		return err
 	}
 	return nil
 }

@@ -204,3 +204,106 @@ func TestContractDeltaRepoSnapshots(t *testing.T) {
 		t.Fatalf("want at least 5 input problems, got %d: %+v", problems, findings)
 	}
 }
+
+func TestContractDeltaComponentRefsAndRelaxedRequestBody(t *testing.T) {
+	oldDoc := `{
+		"openapi": "3.1.0",
+		"paths": {
+			"/items": {
+				"post": {
+					"security": [],
+					"parameters": [{"$ref": "#/components/parameters/Limit"}],
+					"requestBody": {"$ref": "#/components/requestBodies/CreateItem"},
+					"responses": {"200": {"$ref": "#/components/responses/ItemOK"}}
+				}
+			}
+		},
+		"components": {
+			"parameters": {
+				"Limit": {"name": "limit", "in": "query", "required": false, "schema": {"type": "integer"}}
+			},
+			"requestBodies": {
+				"CreateItem": {
+					"required": true,
+					"content": {"application/json": {"schema": {"type": "object", "properties": {"sku": {"type": "string"}}}}}
+				}
+			},
+			"responses": {
+				"ItemOK": {"$ref": "#/components/responses/ItemOKInner"},
+				"ItemOKInner": {
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"properties": {"id": {"type": "string"}, "note": {"type": "string"}}
+							}
+						}
+					}
+				}
+			}
+		}
+	}`
+	relaxedDoc := `{
+		"openapi": "3.1.0",
+		"paths": {
+			"/items": {
+				"post": {
+					"security": [],
+					"parameters": [{"$ref": "#/components/parameters/Limit"}],
+					"requestBody": {"$ref": "#/components/requestBodies/CreateItem"},
+					"responses": {"200": {"$ref": "#/components/responses/ItemOK"}}
+				}
+			}
+		},
+		"components": {
+			"parameters": {
+				"Limit": {"name": "limit", "in": "query", "required": false, "schema": {"type": "integer"}}
+			},
+			"requestBodies": {
+				"CreateItem": {
+					"required": false,
+					"content": {"application/json": {"schema": {"type": "object", "properties": {"sku": {"type": "string"}}}}}
+				}
+			},
+			"responses": {
+				"ItemOK": {
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"properties": {"id": {"type": "string"}, "note": {"type": "string"}}
+							}
+						}
+					}
+				}
+			}
+		}
+	}`
+	dir := t.TempDir()
+	oldP := writeDeltaSnap(t, dir, "old.json", oldDoc)
+	relaxedP := writeDeltaSnap(t, dir, "relaxed.json", relaxedDoc)
+	if fs, err := contract.Diff(oldP, relaxedP, ""); err != nil || len(fs) != 0 {
+		t.Fatalf("requestBody.required true->false must be allowed: err=%v findings=%+v", err, fs)
+	}
+
+	breakingDoc := strings.Replace(relaxedDoc, `"required": false`, `"required": true`, 1)
+	breakingDoc = strings.Replace(breakingDoc, `, "note": {"type": "string"}`, "", 1)
+	breakingDoc = strings.Replace(
+		breakingDoc,
+		`"properties": {"sku": {"type": "string"}}`,
+		`"required": ["sku", "qty"], "properties": {"sku": {"type": "string"}, "qty": {"type": "integer"}}`,
+		1,
+	)
+	breakingP := writeDeltaSnap(t, dir, "breaking.json", breakingDoc)
+	fs, err := contract.Diff(oldP, breakingP, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	kinds := map[string]bool{}
+	for _, f := range fs {
+		kinds[f.Kind] = true
+	}
+	if !kinds[contract.DeltaResponseFieldRemoved] || !kinds[contract.DeltaRequiredParamAdded] {
+		t.Fatalf("expected breaking changes behind component $refs, got %+v", fs)
+	}
+}

@@ -17,7 +17,12 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
-// Single-key SDK double with controllable stream loss and failed lease grants.
+type memoryEntry struct {
+	val string
+	id  clientv3.LeaseID
+}
+
+// In-memory etcd SDK double with controllable stream loss and failed lease grants.
 type memoryEtcd struct {
 	clientv3.KV
 	clientv3.Lease
@@ -25,6 +30,7 @@ type memoryEtcd struct {
 	mu             sync.Mutex
 	rev            int64
 	key, value     string
+	entries        map[string]memoryEntry
 	extraKvs       []*mvccpb.KeyValue
 	id             clientv3.LeaseID
 	renew          chan *clientv3.LeaseKeepAliveResponse
@@ -37,13 +43,26 @@ type memoryEtcd struct {
 }
 
 func (m *memoryEtcd) Close() error { return nil }
-func (m *memoryEtcd) Get(_ context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error) {
+func (m *memoryEtcd) Get(ctx context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := &clientv3.GetResponse{Header: &pb.ResponseHeader{Revision: m.rev}}
 	if clientv3.OpGet(key, opts...).IsOptsWithPrefix() {
-		if m.value != "" && strings.HasPrefix(m.key, key) {
-			out.Kvs = append(out.Kvs, &mvccpb.KeyValue{Key: []byte(m.key), Value: []byte(m.value)})
+		for k, entry := range m.entries {
+			if !strings.HasPrefix(k, key) {
+				continue
+			}
+			val := entry.val
+			if k == m.key {
+				if m.value == "" {
+					continue
+				}
+				val = m.value
+			}
+			out.Kvs = append(out.Kvs, &mvccpb.KeyValue{Key: []byte(k), Value: []byte(val)})
 		}
 		for _, kv := range m.extraKvs {
 			if strings.HasPrefix(string(kv.Key), key) {
@@ -68,6 +87,15 @@ func (m *memoryEtcd) Put(_ context.Context, key, val string, opts ...clientv3.Op
 	if len(opts) == 0 {
 		return nil, errors.New("no lease attached")
 	}
+	if m.entries == nil {
+		m.entries = make(map[string]memoryEntry)
+	}
+	op := clientv3.OpPut(key, val, opts...)
+	leaseID := m.id
+	if field := reflect.ValueOf(op).FieldByName("leaseID"); field.IsValid() && field.Int() != 0 {
+		leaseID = clientv3.LeaseID(field.Int())
+	}
+	m.entries[key] = memoryEntry{val: val, id: leaseID}
 	m.key, m.value = key, val
 	m.rev++
 	if m.watch != nil {
@@ -86,8 +114,18 @@ func (m *memoryEtcd) Revoke(ctx context.Context, id clientv3.LeaseID) (*clientv3
 	defer m.mu.Unlock()
 	m.lastRevokeErr = ctx.Err()
 	_, m.lastRevokeDead = ctx.Deadline()
+	changed := false
+	for k, entry := range m.entries {
+		if entry.id == id {
+			delete(m.entries, k)
+			changed = true
+		}
+	}
 	if id == m.id {
 		m.value = ""
+		changed = true
+	}
+	if changed {
 		m.rev++
 		if m.watch != nil {
 			m.watch <- clientv3.WatchResponse{Header: &pb.ResponseHeader{Revision: m.rev}}

@@ -3,8 +3,6 @@ package ctxchain
 import (
 	stdctx "context"
 	"net/http"
-
-	"github.com/RunningShrimp/ggo/core/httpx"
 )
 
 func handle(ctx stdctx.Context) {
@@ -21,11 +19,6 @@ func handleDetached(ctx stdctx.Context) {
 func handleHTTP(r *http.Request) {
 	_ = stdctx.Background() // want `context.Background breaks the context chain inside handleHTTP`
 	_ = r
-}
-
-func handleHttpxCtx(c *httpx.Context) {
-	_ = stdctx.Background() // want `context.Background breaks the context chain inside handleHttpxCtx`
-	_ = c
 }
 
 func registerClosure() func(stdctx.Context) {

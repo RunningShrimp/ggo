@@ -23,28 +23,43 @@ import (
 )
 
 const (
+	// TestSubjectHeader supplies the authenticated subject for TestAuthVerifier.
 	TestSubjectHeader = "X-GGo-Test-Subject"
-	TestPermsHeader   = "X-GGo-Test-Perms"
-	TestRolesHeader   = "X-GGo-Test-Roles"
-	TestTenantHeader  = "X-GGo-Test-Tenant"
+	// TestPermsHeader supplies comma- or whitespace-separated permissions.
+	TestPermsHeader = "X-GGo-Test-Perms"
+	// TestRolesHeader supplies comma- or whitespace-separated roles.
+	TestRolesHeader = "X-GGo-Test-Roles"
+	// TestTenantHeader supplies the authenticated tenant identifier.
+	TestTenantHeader = "X-GGo-Test-Tenant"
 )
 
 // TestAuthVerifier builds a contract.Principal from test headers without real keys/JWTs.
 type TestAuthVerifier struct{}
 
+// Verify extracts a contract.Principal from test headers and rejects missing or
+// whitespace-only subjects.
 func (TestAuthVerifier) Verify(_ context.Context, r *http.Request) (contract.Principal, error) {
-	sub := r.Header.Get(TestSubjectHeader)
+	sub := strings.TrimSpace(r.Header.Get(TestSubjectHeader))
 	if sub == "" {
-		return contract.Principal{}, contract.NewError(contract.KindUnauthenticated, "", "missing "+TestSubjectHeader)
+		return contract.Principal{}, contract.NewError(
+			contract.KindUnauthenticated, "", "missing "+TestSubjectHeader,
+		)
 	}
 	split := func(k string) []string {
-		return strings.FieldsFunc(r.Header.Get(k), func(c rune) bool { return c == ',' || c == ' ' || c == '\t' })
+		return strings.FieldsFunc(r.Header.Get(k), func(c rune) bool {
+			return c == ',' || c == ' ' || c == '\t'
+		})
 	}
 	perms := map[string]struct{}{}
 	for _, v := range split(TestPermsHeader) {
 		perms[v] = struct{}{}
 	}
-	return contract.Principal{Subject: sub, Tenant: r.Header.Get(TestTenantHeader), Roles: split(TestRolesHeader), Perms: perms}, nil
+	return contract.Principal{
+		Subject: sub,
+		Tenant:  r.Header.Get(TestTenantHeader),
+		Roles:   split(TestRolesHeader),
+		Perms:   perms,
+	}, nil
 }
 
 // TestApp wraps an in-memory httpx.Server with fluent requests and assertions.
@@ -65,13 +80,17 @@ func NewApp(t testing.TB, register func(*httpx.Server)) *TestApp {
 func NewAppWithOptions(t testing.TB, register func(*httpx.Server), opts ...httpx.Option) *TestApp {
 	t.Helper()
 	ta := &TestApp{t: t, endpoints: map[string]*httpx.EndpointMeta{}}
-	base := []httpx.Option{httpx.WithLogger(slog.New(slog.NewTextHandler(t.Output(), nil))), httpx.WithMiddleware(ta.captureEndpoint)}
-	if hasAuth, err := hasExplicitAuth(opts); err != nil {
-		t.Fatalf("testkit: NewApp: %v", err)
-	} else if !hasAuth {
-		base = append(base, httpx.WithAuthVerifier(TestAuthVerifier{}))
+	base := []httpx.Option{
+		httpx.WithAuthVerifier(TestAuthVerifier{}),
+		httpx.WithLogger(slog.New(slog.NewTextHandler(t.Output(), nil))),
+		httpx.WithMiddleware(ta.captureEndpoint),
 	}
+	// Apply TestAuthVerifier upfront so opts run once for default and WithAuthVerifier
+	// callers; retry without it only if opts explicitly register WithAuthScheme.
 	srv, err := httpx.New(append(base, opts...)...)
+	if err != nil && strings.Contains(err.Error(), "WithAuthScheme conflicts with WithAuthVerifier") {
+		srv, err = httpx.New(append(base[1:], opts...)...)
+	}
 	require(t, err == nil, "testkit: NewApp: %v", err)
 	if register != nil {
 		register(srv)
@@ -85,25 +104,27 @@ func NewAppWithOptions(t testing.TB, register func(*httpx.Server), opts ...httpx
 	return ta
 }
 
-func hasExplicitAuth(opts []httpx.Option) (bool, error) {
-	probe := contract.AuthScheme{Name: "ggo-test-probe", Type: "http", Scheme: "bearer"}
-	for _, check := range []httpx.Option{httpx.WithAuthVerifier(TestAuthVerifier{}), httpx.WithAuthScheme(probe, TestAuthVerifier{})} {
-		s, err := httpx.New(opts...)
-		if err != nil {
-			return false, err
-		}
-		if check(s) != nil {
-			return true, nil
-		}
-	}
-	return false, nil
-}
+// Get creates a GET RequestBuilder for path p.
+func (a *TestApp) Get(p string) *RequestBuilder { return a.req(http.MethodGet, p) }
 
-func (a *TestApp) Get(p string) *RequestBuilder    { return a.req(http.MethodGet, p) }
-func (a *TestApp) Post(p string) *RequestBuilder   { return a.req(http.MethodPost, p) }
-func (a *TestApp) Put(p string) *RequestBuilder    { return a.req(http.MethodPut, p) }
-func (a *TestApp) Patch(p string) *RequestBuilder  { return a.req(http.MethodPatch, p) }
+// Head creates a HEAD RequestBuilder for path p.
+func (a *TestApp) Head(p string) *RequestBuilder { return a.req(http.MethodHead, p) }
+
+// Options creates an OPTIONS RequestBuilder for path p.
+func (a *TestApp) Options(p string) *RequestBuilder { return a.req(http.MethodOptions, p) }
+
+// Post creates a POST RequestBuilder for path p.
+func (a *TestApp) Post(p string) *RequestBuilder { return a.req(http.MethodPost, p) }
+
+// Put creates a PUT RequestBuilder for path p.
+func (a *TestApp) Put(p string) *RequestBuilder { return a.req(http.MethodPut, p) }
+
+// Patch creates a PATCH RequestBuilder for path p.
+func (a *TestApp) Patch(p string) *RequestBuilder { return a.req(http.MethodPatch, p) }
+
+// Delete creates a DELETE RequestBuilder for path p.
 func (a *TestApp) Delete(p string) *RequestBuilder { return a.req(http.MethodDelete, p) }
+
 func (a *TestApp) req(m, p string) *RequestBuilder {
 	return &RequestBuilder{a: a, method: m, path: p, header: http.Header{}}
 }
@@ -123,24 +144,49 @@ func (r *RequestBuilder) csv(k string, vals []string) *RequestBuilder {
 	}
 	return r
 }
+
+// AsUser sets the test subject header and optional permission headers.
 func (r *RequestBuilder) AsUser(id string, perms ...string) *RequestBuilder {
 	return r.Header(TestSubjectHeader, id).csv(TestPermsHeader, perms)
 }
+
+// AsRoles sets the test roles header.
 func (r *RequestBuilder) AsRoles(roles ...string) *RequestBuilder {
 	return r.csv(TestRolesHeader, roles)
 }
+
+// AsTenant sets the test tenant header.
 func (r *RequestBuilder) AsTenant(tenant string) *RequestBuilder {
 	return r.Header(TestTenantHeader, tenant)
 }
-func (r *RequestBuilder) WithContext(ctx context.Context) *RequestBuilder { r.ctx = ctx; return r }
-func (r *RequestBuilder) Header(k, v string) *RequestBuilder              { r.header.Set(k, v); return r }
-func (r *RequestBuilder) Raw(body []byte) *RequestBuilder                 { r.body = body; return r }
+
+// WithContext overrides the request context passed to ServeHTTP.
+func (r *RequestBuilder) WithContext(ctx context.Context) *RequestBuilder {
+	r.ctx = ctx
+	return r
+}
+
+// Header sets header key k to v.
+func (r *RequestBuilder) Header(k, v string) *RequestBuilder {
+	r.header.Set(k, v)
+	return r
+}
+
+// Raw sets the raw request body bytes.
+func (r *RequestBuilder) Raw(body []byte) *RequestBuilder {
+	r.body = body
+	return r
+}
+
+// Anonymous clears all test identity headers from the request.
 func (r *RequestBuilder) Anonymous() *RequestBuilder {
 	for _, h := range []string{TestSubjectHeader, TestPermsHeader, TestRolesHeader, TestTenantHeader} {
 		r.header.Del(h)
 	}
 	return r
 }
+
+// JSON marshals body as JSON and sets Content-Type to application/json.
 func (r *RequestBuilder) JSON(body any) *RequestBuilder {
 	r.a.t.Helper()
 	b, err := json.Marshal(body)
@@ -166,20 +212,31 @@ func (a *TestApp) captureEndpoint(next http.Handler) http.Handler {
 	})
 }
 
+// Do executes the constructed request in memory and returns a ResponseAssertion.
 func (r *RequestBuilder) Do() *ResponseAssertion {
 	var matched atomic.Pointer[httpx.EndpointMeta]
-	ctx := context.WithValue(cmp.Or(r.ctx, context.Background()), assertionKey{}, &matched)
+	ctx := context.WithValue(cmp.Or(r.ctx, r.a.t.Context()), assertionKey{}, &matched)
 	req := httptest.NewRequestWithContext(ctx, r.method, r.path, bytes.NewReader(r.body))
 	req.Header = r.header.Clone()
 	rec := httptest.NewRecorder()
 	r.a.Server.ServeHTTP(rec, req)
-	return &ResponseAssertion{a: r.a.t, method: r.method, path: r.path, endpoint: matched.Load(), status: rec.Code, body: rec.Body.Bytes(), header: rec.Header().Clone()}
+	return &ResponseAssertion{
+		a:        r.a.t,
+		method:   r.method,
+		path:     r.path,
+		endpoint: matched.Load(),
+		status:   rec.Code,
+		body:     rec.Body.Bytes(),
+		header:   rec.Header().Clone(),
+	}
 }
 
 // WithRollbackTx starts a SQL transaction rolled back during t.Cleanup.
+// It strips cancellation from t.Context() so rollback runs deterministically
+// in t.Cleanup instead of racing database/sql's background awaitDone handler.
 func WithRollbackTx(t testing.TB, db *sql.DB) *sql.Tx {
 	t.Helper()
-	tx, err := db.BeginTx(context.WithoutCancel(context.Background()), nil)
+	tx, err := db.BeginTx(context.WithoutCancel(t.Context()), nil)
 	require(t, err == nil, "testkit: WithRollbackTx: %v", err)
 	t.Cleanup(func() {
 		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
@@ -204,16 +261,24 @@ type testingTB interface {
 	Fatalf(format string, args ...any)
 }
 
-func (r *ResponseAssertion) Status() int         { return r.status }
-func (r *ResponseAssertion) Body() []byte        { return r.body }
+// Status returns the HTTP status code.
+func (r *ResponseAssertion) Status() int { return r.status }
+
+// Body returns the raw response body bytes.
+func (r *ResponseAssertion) Body() []byte { return r.body }
+
+// Header returns a copy of the response headers.
 func (r *ResponseAssertion) Header() http.Header { return r.header }
 
+// AssertStatus fails the test if the response status does not equal code.
 func (r *ResponseAssertion) AssertStatus(code int) *ResponseAssertion {
 	r.a.Helper()
-	require(r.a, r.status == code, "AssertStatus %s %s: got %d want %d, body: %.512s", r.method, r.path, r.status, code, r.body)
+	require(r.a, r.status == code,
+		"AssertStatus %s %s: got %d want %d, body: %.512s", r.method, r.path, r.status, code, r.body)
 	return r
 }
 
+// AssertHeader fails the test if response header key does not equal want.
 func (r *ResponseAssertion) AssertHeader(key, want string) *ResponseAssertion {
 	r.a.Helper()
 	got := r.header.Get(key)
@@ -233,6 +298,8 @@ func (r *ResponseAssertion) jsonPath(op, path string) (any, bool) {
 	return got, ok
 }
 
+// AssertErrorCode verifies error.code matches code and flags contract drift
+// when a non-framework error is absent from the endpoint's declared ErrorSpecs.
 func (r *ResponseAssertion) AssertErrorCode(code string) *ResponseAssertion {
 	r.a.Helper()
 	got, ok := r.jsonPath("AssertErrorCode", "error.code")
@@ -250,6 +317,7 @@ func (r *ResponseAssertion) AssertErrorCode(code string) *ResponseAssertion {
 	return r
 }
 
+// AssertJSONPath verifies the JSON value at dot-separated path equals want.
 func (r *ResponseAssertion) AssertJSONPath(path string, want any) *ResponseAssertion {
 	r.a.Helper()
 	got, ok := r.jsonPath("AssertJSONPath", path)
@@ -321,5 +389,23 @@ func decodeJSON(b []byte, target any) error {
 }
 
 func isFrameworkError(code string) bool {
-	return slices.Contains([]string{"UNAUTHENTICATED", "FORBIDDEN", "VALIDATION_FAILED", "METHOD_NOT_ALLOWED", "NOT_FOUND", "RATE_LIMITED"}, code)
+	switch code {
+	case "UNAUTHENTICATED",
+		"FORBIDDEN",
+		"VALIDATION_FAILED",
+		"INVALID_JSON",
+		"PAYLOAD_TOO_LARGE",
+		"UNSUPPORTED_MEDIA_TYPE",
+		"METHOD_NOT_ALLOWED",
+		"NOT_FOUND",
+		"RATE_LIMITED",
+		"INTERNAL_ERROR",
+		"SERVICE_UNAVAILABLE",
+		"SERVICE_MISCONFIGURED",
+		"GATEWAY_TIMEOUT",
+		"REQUEST_CANCELED":
+		return true
+	default:
+		return false
+	}
 }
