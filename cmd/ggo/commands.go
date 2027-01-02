@@ -57,8 +57,12 @@ func cmdNew(args []string) int {
 	if ents, err := os.ReadDir(target); err == nil && len(ents) > 0 {
 		return failMsg("ggo new", fmt.Errorf("directory %q is not empty", target))
 	}
+	coreReplace := *core
+	if coreReplace != "" {
+		coreReplace = modfile.AutoQuote(coreReplace)
+	}
 	data := scaffoldData{
-		AppName: appName, Module: *mod, CoreReplace: *core,
+		AppName: appName, Module: *mod, CoreReplace: coreReplace,
 		Version: "v" + version, Name: "order", Pascal: "Order", Upper: "ORDER",
 	}
 	if err := renderFiles(target, map[string]string{

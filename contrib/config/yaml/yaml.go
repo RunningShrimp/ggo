@@ -235,46 +235,22 @@ type Option func(*fileSource) error
 
 // WithName overrides the source name reported by Name().
 func WithName(name string) Option {
-	return func(s *fileSource) error {
-		if name == "" {
-			return errors.New("yaml: empty source name")
-		}
-		s.name = name
-		return nil
-	}
+	return contract.CheckedOption(name != "", "yaml: empty source name", func(s *fileSource) { s.name = name })
 }
 
 // WithRoot confines file reads to dir using os.OpenRoot.
 func WithRoot(dir string) Option {
-	return func(s *fileSource) error {
-		if dir == "" {
-			return errors.New("yaml: empty root directory")
-		}
-		s.root = dir
-		return nil
-	}
+	return contract.CheckedOption(dir != "", "yaml: empty root directory", func(s *fileSource) { s.root = dir })
 }
 
 // WithFile sets the YAML file path (relative to root when WithRoot is specified).
 func WithFile(path string) Option {
-	return func(s *fileSource) error {
-		if path == "" {
-			return errors.New("yaml: empty file path")
-		}
-		s.file = path
-		return nil
-	}
+	return contract.CheckedOption(path != "", "yaml: empty file path", func(s *fileSource) { s.file = path })
 }
 
 // WithMaxBytes bounds the maximum YAML file size read from disk.
 func WithMaxBytes(n int64) Option {
-	return func(s *fileSource) error {
-		if n <= 0 {
-			return errors.New("yaml: max bytes must be positive")
-		}
-		s.maxBytes = n
-		return nil
-	}
+	return contract.CheckedOption(n > 0, "yaml: max bytes must be positive", func(s *fileSource) { s.maxBytes = n })
 }
 
 type fileSource struct {
@@ -301,8 +277,10 @@ func NewFileSource(opts ...Option) (spi.ConfigSource, error) {
 	return s, nil
 }
 
+// Name returns the configured file source name.
 func (s *fileSource) Name() string { return s.name }
 
+// Load reads and decodes the configured YAML file into canonical JSON.
 func (s *fileSource) Load(ctx context.Context) (spi.ConfigEvent, error) {
 	if ctx == nil {
 		return spi.ConfigEvent{}, errors.New("yaml: Load requires non-nil context")
@@ -320,27 +298,9 @@ func (s *fileSource) Load(ctx context.Context) (spi.ConfigEvent, error) {
 		return spi.ConfigEvent{}, fmt.Errorf("yaml: open root %s: %w", rootDir, err)
 	}
 	defer func() { _ = r.Close() }()
-	f, err := r.Open(rel)
+	raw, err := readRegularFile(r, rel, s.maxBytes)
 	if err != nil {
-		return spi.ConfigEvent{}, fmt.Errorf("yaml: open %s: %w", rel, err)
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return spi.ConfigEvent{}, fmt.Errorf("yaml: stat %s: %w", rel, err)
-	}
-	if !info.Mode().IsRegular() {
-		return spi.ConfigEvent{}, fmt.Errorf("yaml: %s is not a regular file", rel)
-	}
-	if info.Size() > s.maxBytes {
-		return spi.ConfigEvent{}, fmt.Errorf("yaml: file %s exceeds max size %d", rel, s.maxBytes)
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, s.maxBytes+1))
-	if err != nil {
-		return spi.ConfigEvent{}, fmt.Errorf("yaml: read %s: %w", rel, err)
-	}
-	if int64(len(raw)) > s.maxBytes {
-		return spi.ConfigEvent{}, fmt.Errorf("yaml: file %s exceeds max size %d", rel, s.maxBytes)
+		return spi.ConfigEvent{}, err
 	}
 	data, err := decodeToJSON(raw, s.maxBytes)
 	if err != nil {
@@ -349,6 +309,36 @@ func (s *fileSource) Load(ctx context.Context) (spi.ConfigEvent, error) {
 	return spi.ConfigEvent{Data: data, Format: spi.FormatJSON}, nil
 }
 
+func readRegularFile(root *os.Root, rel string, maxBytes int64) ([]byte, error) {
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, fmt.Errorf("yaml: open %s: %w", rel, err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("yaml: stat %s: %w", rel, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("yaml: %s is not a regular file", rel)
+	}
+	if info.Size() > maxBytes {
+		return nil, fmt.Errorf("yaml: file %s exceeds max size %d", rel, maxBytes)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("yaml: read %s: %w", rel, err)
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, fmt.Errorf("yaml: file %s exceeds max size %d", rel, maxBytes)
+	}
+	if int64(len(raw)) != info.Size() {
+		return nil, fmt.Errorf("yaml: file %s size changed during read", rel)
+	}
+	return raw, nil
+}
+
+// Watch returns nil, nil because static file sources do not push updates.
 func (s *fileSource) Watch(context.Context) (<-chan spi.ConfigEvent, error) {
 	return nil, nil
 }
@@ -366,8 +356,10 @@ func WrapSource(src spi.ConfigSource) (spi.ConfigSource, error) {
 	return &wrappedSource{inner: src}, nil
 }
 
+// Name returns the wrapped source's name.
 func (w *wrappedSource) Name() string { return w.inner.Name() }
 
+// Load reads from the inner source and normalizes YAML events to FormatJSON.
 func (w *wrappedSource) Load(ctx context.Context) (spi.ConfigEvent, error) {
 	if ctx == nil {
 		return spi.ConfigEvent{}, errors.New("yaml: Load requires non-nil context")
@@ -382,6 +374,7 @@ func (w *wrappedSource) Load(ctx context.Context) (spi.ConfigEvent, error) {
 	return convertEvent(ev)
 }
 
+// Watch subscribes to the inner source and converts YAML events to FormatJSON.
 func (w *wrappedSource) Watch(ctx context.Context) (events <-chan spi.ConfigEvent, err error) {
 	if ctx == nil {
 		return nil, errors.New("yaml: Watch requires non-nil context")

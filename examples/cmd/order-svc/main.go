@@ -9,6 +9,7 @@ import (
 	"flag"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -22,11 +23,10 @@ import (
 	_ "modernc.org/sqlite"
 
 	natsbroker "github.com/RunningShrimp/ggo/contrib/broker/nats"
-	nacosconfig "github.com/RunningShrimp/ggo/contrib/config/nacos"
+	nacosconfig "github.com/RunningShrimp/ggo/contrib/nacos/config"
+	nacosregistry "github.com/RunningShrimp/ggo/contrib/nacos/registry"
 	otelobs "github.com/RunningShrimp/ggo/contrib/obs/otel"
 	promobs "github.com/RunningShrimp/ggo/contrib/obs/prom"
-	"github.com/RunningShrimp/ggo/contrib/openapi"
-	nacosregistry "github.com/RunningShrimp/ggo/contrib/registry/nacos"
 	"github.com/RunningShrimp/ggo/core/host"
 	"github.com/RunningShrimp/ggo/core/httpx"
 	"github.com/RunningShrimp/ggo/core/spi"
@@ -36,6 +36,7 @@ import (
 	"github.com/RunningShrimp/ggo/kit/auth"
 	"github.com/RunningShrimp/ggo/kit/data"
 	"github.com/RunningShrimp/ggo/kit/obs"
+	"github.com/RunningShrimp/ggo/kit/openapi"
 	"github.com/RunningShrimp/ggo/kit/outbox"
 	"github.com/RunningShrimp/ggo/kit/resilience"
 )
@@ -48,7 +49,7 @@ func (p logPublisher) Publish(ctx context.Context, msg spi.Message) error {
 }
 
 const (
-	serviceVersion = "1.6.0"
+	serviceVersion = "1.8.0"
 	demoAPIKey     = "order-svc-demo-key"
 )
 
@@ -186,12 +187,8 @@ func run(ctx context.Context, logger *slog.Logger, demo bool) error {
 	if err != nil {
 		return err
 	}
-	if err := httpx.WithDocsEnabled(true)(httpSrv); err != nil {
-		return err
-	}
-	if err := httpx.WithDocsHandler(docs)(httpSrv); err != nil {
-		return err
-	}
+	httpSrv.Raw(http.MethodGet, "/docs", docs, httpx.RequireAuth())
+	httpSrv.Raw(http.MethodGet, "/docs/", docs, httpx.RequireAuth())
 	if err := httpSrv.Build(); err != nil {
 		return err
 	}
@@ -237,7 +234,11 @@ func run(ctx context.Context, logger *slog.Logger, demo bool) error {
 		if err != nil {
 			return err
 		}
-		cfgSrc, err := nacosconfig.New(nacosconfig.WithDataID("order-svc.yaml"), nacosconfig.WithGroup("DEFAULT_GROUP"), nacosconfig.WithServerConfigs(servers))
+		cfgSrc, err := nacosconfig.New(
+			nacosconfig.WithDataID("order-svc.yaml"),
+			nacosconfig.WithGroup("DEFAULT_GROUP"),
+			nacosconfig.WithServerConfigs(servers),
+		)
 		if err != nil {
 			return err
 		}
@@ -274,7 +275,12 @@ func run(ctx context.Context, logger *slog.Logger, demo bool) error {
 		return err
 	}
 	transports = append(transports, admin)
-	hOpts = append(hOpts, host.WithHealthRunner(hr), host.WithComponents(components...), host.WithTransports(transports...))
+	hOpts = append(
+		hOpts,
+		host.WithHealthRunner(hr),
+		host.WithComponents(components...),
+		host.WithTransports(transports...),
+	)
 	h, err := host.New(hOpts...)
 	if err != nil {
 		return err

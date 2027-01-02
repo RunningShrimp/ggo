@@ -2,6 +2,21 @@
 
 本文件记录面向用户的可见变更。版本遵循[决策 1 兼容策略](docs/archive/pre-v0.5-planning/roadmap-2027.md)：补丁版本保持兼容；破坏性变更仅进次版本，并提前声明弃用与迁移说明。
 
+## v1.8.0 (2027-01-02)
+
+- **工作区收敛（24 → 9 模块）**：收敛为 `core`、`kit`（含下沉的零第三方依赖 `kit/openapi`）、`analyzer`、`cmd/ggo`、`testkit`、`contrib`、`contrib/obs`（共享 `obshttp` 状态记录与方法归一化）、`contrib/nacos`（共享 singleflight `nacosx` 并隔离 Nacos 传递依赖图）与单一 `examples` 模块（合并 `interop-nacos-java`、`recipes` 与迁移后的 `examples/cmd/loadgen`）；移除根目录 `go.mod` 与 `go.sum`。
+- **精简与退场**：移除 `contrib/resilience/sentinel`、`ggo dev` / `ggo.dev.yaml`（改为仓库根 `compose.yaml` [Aspire 9.5] + `Makefile` `dev-up`/`dev-down`）、未消费的 `core/spi` 孤儿类型（`Idempotency*`、`FlagEvaluator`/`EvalContext`）及 `host.FuncComponent*`/`WithWorkerHealth`。
+- **`core/httpx` 受控偏移绑定与热路径优化**：在单文件 `core/httpx/bind.go` 引入启动期尺寸校验的 `reflect.StructField.Offset` 计划（13 处 `// ggo:allow GGO009`，`core/` 其余全部文件与测试为零 `"unsafe"`），新增 `FuzzBindAndValidate`（覆盖 `ValidatorCtx`、定长数组 `dive` 与双指针字段），恢复 JSON 端点类型化 `*Req` `sync.Pool` 并收紧非 JSON 分支作用域（`BenchmarkBindValidatePOST` `28 allocs/op, 2042–2043 B/op`）；补齐 0 字节 JSON CSRF 校验、`WriteSSE` deadline 清除与 `authGate` `499`/`SERVICE_UNAVAILABLE` 语义。
+- **全仓安全、并发、观测与治理加固**：覆盖 `core`、`kit`（`obs` 脱敏、`admin` loopback 守卫、`config`、`client`、`resilience`、`data`/`sqltx`、`outbox` fencing + `PostgresSchema` + `PurgePublished`、`jobs`）、`contrib`（`oidc` 强制 `iss`/`aud`/`sub` + SSRF CGNAT 守卫 + 故障期 `503` 稳定、`grpc`/`connect`、`pgx`、`kafka`、`nats`、`redis`、`etcd`、`yaml`）、`contrib/obs`（`Flush()` 预写回落 `200`）、`contrib/nacos`（`nacosx` singleflight 取消回收与 panic 隔离）、`analyzer`（`GGO004`/`007`/`008`/`009`/`010`/`013`，其中 `GGO009` 绑定包路径 `hotPkg+"/httpx"` + `bind.go`）、`cmd/ggo`（`os.OpenRoot`、MCP loopback 端口阻断）及 `examples/ruoyi`（`changeUserStatus`/`resetUserPwd`/`cancelAuthUser*`/`changeRoleStatus`/`roleDataScope` 事务内管理员保护与 `bcrypt` 事务外哈希、软删除守卫）。
+- **宪法修订案 A-6 与格式门禁**：SLOC 上限更新为 `core: 4,250`、`kit: 6,200`、`analyzer: 3,050`、`cmd/ggo: 3,200`、`testkit: 2,050`（五模块合计 `18,750`，`contrib <= 8,300`）；全仓非测试 Go 文件 `> 120` 字符行清零；`NOTICE.md` 精确对齐 9 模块全部 30 个第三方直接依赖。
+
+### 破坏性变更与迁移说明（`v1.7.0 → v1.8.0`）
+
+- **`contrib/openapi` → `kit/openapi`**：改由 `github.com/RunningShrimp/ggo/kit/openapi` 导入（零第三方依赖）。
+- **`contrib/{config,registry}/nacos` → `contrib/nacos/{config,registry}`**：模块路径合并为 `github.com/RunningShrimp/ggo/contrib/nacos`。
+- **`contrib` 与 `contrib/obs` 模块合并**：`auth/oidc`、`broker/{kafka,nats}`、`config/yaml`、`data/pgx`、`registry/etcd`、`resilience/redis`、`transport/{connect,grpc}` 归入 `module github.com/RunningShrimp/ggo/contrib`；`obs/{otel,prom}` 归入 `module github.com/RunningShrimp/ggo/contrib/obs`。
+- **移除与替代**：删除 `contrib/resilience/sentinel`（改用 `kit/resilience.NewLocalLimiter` 或 `contrib/resilience/redis`）；删除 `ggo dev` / `ggo.dev.yaml`（改用 `make dev-up` / `make dev-down`）；移除孤儿 `core/spi` `Idempotency*`、`FlagEvaluator`/`EvalContext` 与 `core/host` `FuncComponent*`/`WithWorkerHealth`。
+
 ## v1.7.0 (2026-12-29)
 
 - **实机集成演练全绿（Wave 7）**：9/9 rootless Podman 实机集成演练通过；`contrib/broker/nats` JetStream 投毒测试对齐 `maxDeliver=5`；`scripts/drill_b5_alerts.sh` 的 admin 监听地址绑定至 `127.0.0.1` 并支持端口环境变量覆盖。

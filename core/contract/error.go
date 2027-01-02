@@ -16,6 +16,7 @@ const internalErrorMessage = "internal server error"
 // ErrorKind enumerates canonical error categories; 0 is reserved for KindUnknown.
 type ErrorKind uint8
 
+// Canonical ErrorKind values; KindUnknown (0) is the zero-value fallback.
 const (
 	KindUnknown ErrorKind = iota
 	KindInvalidArgument
@@ -29,24 +30,23 @@ const (
 )
 
 type kindMeta struct {
-	httpStatus  int
-	grpcCode    string
-	defaultCode string
-	name        string
-	logLevel    slog.Level
-	public      bool
+	httpStatus            int
+	grpcCode, defaultCode string
+	name                  string
+	logLevel              slog.Level
+	public                bool
 }
 
 var kindTable = [9]kindMeta{
-	KindUnknown:         {http.StatusInternalServerError, "UNKNOWN", "INTERNAL_ERROR", "unknown", slog.LevelError, false},
-	KindInvalidArgument: {http.StatusBadRequest, "INVALID_ARGUMENT", "INVALID_ARGUMENT", "invalid_argument", slog.LevelInfo, true},
-	KindUnauthenticated: {http.StatusUnauthorized, "UNAUTHENTICATED", "UNAUTHENTICATED", "unauthenticated", slog.LevelInfo, true},
-	KindForbidden:       {http.StatusForbidden, "PERMISSION_DENIED", "FORBIDDEN", "forbidden", slog.LevelWarn, true},
-	KindNotFound:        {http.StatusNotFound, "NOT_FOUND", "NOT_FOUND", "not_found", slog.LevelInfo, true},
-	KindConflict:        {http.StatusConflict, "ALREADY_EXISTS", "CONFLICT", "conflict", slog.LevelInfo, true},
-	KindRateLimited:     {http.StatusTooManyRequests, "RESOURCE_EXHAUSTED", "RATE_LIMITED", "rate_limited", slog.LevelWarn, true},
-	KindInternal:        {http.StatusInternalServerError, "INTERNAL", "INTERNAL_ERROR", "internal", slog.LevelError, false},
-	KindUnavailable:     {http.StatusServiceUnavailable, "UNAVAILABLE", "SERVICE_UNAVAILABLE", "unavailable", slog.LevelError, true},
+	KindUnknown:         {500, "UNKNOWN", "INTERNAL_ERROR", "unknown", slog.LevelError, false},
+	KindInvalidArgument: {400, "INVALID_ARGUMENT", "INVALID_ARGUMENT", "invalid_argument", slog.LevelInfo, true},
+	KindUnauthenticated: {401, "UNAUTHENTICATED", "UNAUTHENTICATED", "unauthenticated", slog.LevelInfo, true},
+	KindForbidden:       {403, "PERMISSION_DENIED", "FORBIDDEN", "forbidden", slog.LevelWarn, true},
+	KindNotFound:        {404, "NOT_FOUND", "NOT_FOUND", "not_found", slog.LevelInfo, true},
+	KindConflict:        {409, "ALREADY_EXISTS", "CONFLICT", "conflict", slog.LevelInfo, true},
+	KindRateLimited:     {429, "RESOURCE_EXHAUSTED", "RATE_LIMITED", "rate_limited", slog.LevelWarn, true},
+	KindInternal:        {500, "INTERNAL", "INTERNAL_ERROR", "internal", slog.LevelError, false},
+	KindUnavailable:     {503, "UNAVAILABLE", "SERVICE_UNAVAILABLE", "unavailable", slog.LevelError, false},
 }
 
 func lookupKindMeta(k ErrorKind) kindMeta {
@@ -56,12 +56,23 @@ func lookupKindMeta(k ErrorKind) kindMeta {
 	return kindTable[KindUnknown]
 }
 
-func (k ErrorKind) HTTPStatus() int      { return lookupKindMeta(k).httpStatus }
-func (k ErrorKind) GRPCCode() string     { return lookupKindMeta(k).grpcCode }
-func (k ErrorKind) DefaultCode() string  { return lookupKindMeta(k).defaultCode }
+// HTTPStatus returns the canonical HTTP status code for k.
+func (k ErrorKind) HTTPStatus() int { return lookupKindMeta(k).httpStatus }
+
+// GRPCCode returns the canonical gRPC status code name for k.
+func (k ErrorKind) GRPCCode() string { return lookupKindMeta(k).grpcCode }
+
+// DefaultCode returns the default machine-readable error code for k.
+func (k ErrorKind) DefaultCode() string { return lookupKindMeta(k).defaultCode }
+
+// LogLevel returns the default slog level used when logging k.
 func (k ErrorKind) LogLevel() slog.Level { return lookupKindMeta(k).logLevel }
-func (k ErrorKind) Public() bool         { return lookupKindMeta(k).public }
-func (k ErrorKind) String() string       { return lookupKindMeta(k).name }
+
+// Public reports whether k's message and hint are safe to expose externally.
+func (k ErrorKind) Public() bool { return lookupKindMeta(k).public }
+
+// String returns the snake_case category name of k.
+func (k ErrorKind) String() string { return lookupKindMeta(k).name }
 
 // ErrorSpec declares a documented error response for OpenAPI and contract diffs.
 type ErrorSpec struct {
@@ -94,6 +105,7 @@ type Error struct {
 // ErrorMapper translates domain or third-party errors into structured errors.
 type ErrorMapper func(err error) *Error
 
+// NewError constructs an immutable structured Error for kind, code, and message.
 func NewError(kind ErrorKind, code, message string) *Error {
 	return &Error{kind: kind, code: cmp.Or(code, kind.DefaultCode()), message: message}
 }
@@ -110,13 +122,18 @@ func (e *Error) update(fn func(*Error)) *Error {
 	return &cp
 }
 
+// WithHint returns a copy of e with a client-safe remediation hint attached.
 func (e *Error) WithHint(hint string) *Error { return e.update(func(c *Error) { c.hint = hint }) }
-func (e *Error) WithCause(err error) *Error  { return e.update(func(c *Error) { c.cause = err }) }
+
+// WithCause returns a copy of e wrapping err as its underlying cause.
+func (e *Error) WithCause(err error) *Error { return e.update(func(c *Error) { c.cause = err }) }
 
 // WithCode returns a copy of e with its error code set (falling back to kind.DefaultCode when empty).
 func (e *Error) WithCode(code string) *Error {
 	return e.update(func(c *Error) { c.code = cmp.Or(code, c.kind.DefaultCode()) })
 }
+
+// WithViolations returns a copy of e carrying a defensive clone of vs.
 func (e *Error) WithViolations(vs ...FieldViolation) *Error {
 	return e.update(func(c *Error) { c.violations = slices.Clone(vs) })
 }
@@ -128,12 +145,23 @@ func (e *Error) safe() Error {
 	return *e
 }
 
-func (e *Error) Kind() ErrorKind          { return e.safe().kind }
-func (e *Error) Code() string             { return e.safe().code }
-func (e *Error) Message() string          { return e.safe().message }
-func (e *Error) Hint() string             { return e.safe().hint }
+// Kind returns the error category of e, or KindUnknown if e is nil.
+func (e *Error) Kind() ErrorKind { return e.safe().kind }
+
+// Code returns the machine-readable error code of e.
+func (e *Error) Code() string { return e.safe().code }
+
+// Message returns the human-readable error message of e.
+func (e *Error) Message() string { return e.safe().message }
+
+// Hint returns the optional remediation hint of e.
+func (e *Error) Hint() string { return e.safe().hint }
+
+// Fields returns a defensive clone of the field violations attached to e.
 func (e *Error) Fields() []FieldViolation { return slices.Clone(e.safe().violations) }
-func (e *Error) Unwrap() error            { return e.safe().cause }
+
+// Unwrap returns the underlying cause wrapped by e.
+func (e *Error) Unwrap() error { return e.safe().cause }
 
 // GRPCCode returns the canonical gRPC status code string for e.
 func (e *Error) GRPCCode() string {
@@ -143,6 +171,7 @@ func (e *Error) GRPCCode() string {
 	return lookupKindMeta(e.Kind()).grpcCode
 }
 
+// HTTPStatus returns the HTTP status code mapped for e.
 func (e *Error) HTTPStatus() int {
 	if e != nil && e.hasOverride {
 		return e.status
@@ -150,6 +179,7 @@ func (e *Error) HTTPStatus() int {
 	return lookupKindMeta(e.Kind()).httpStatus
 }
 
+// LogLevel returns the slog level configured for e.
 func (e *Error) LogLevel() slog.Level {
 	if e != nil && e.hasOverride {
 		return e.logLevel
@@ -157,6 +187,7 @@ func (e *Error) LogLevel() slog.Level {
 	return lookupKindMeta(e.Kind()).logLevel
 }
 
+// Error formats e as "CODE: message" or "CODE" when message is empty.
 func (e *Error) Error() string {
 	if e == nil {
 		return "<nil>"
@@ -173,7 +204,11 @@ func sanitize(ce *Error) (*Error, int) {
 	}
 	meta := lookupKindMeta(ce.kind)
 	if !meta.public {
-		return &Error{kind: ce.kind, code: meta.defaultCode, message: internalErrorMessage, cause: ce}, meta.httpStatus
+		msg := internalErrorMessage
+		if ce.kind == KindUnavailable {
+			msg = "service unavailable"
+		}
+		return &Error{kind: ce.kind, code: meta.defaultCode, message: msg, cause: ce}, meta.httpStatus
 	}
 	cp := ce.update(nil)
 	cp.code = cmp.Or(cp.code, meta.defaultCode)

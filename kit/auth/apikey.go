@@ -156,6 +156,9 @@ func (v *APIKeyVerifier) Authenticate(_ context.Context, c contract.Credentials)
 	if key == "" {
 		return contract.Principal{}, fmt.Errorf("%w: missing %s", ErrUnauthenticated, s.header)
 	}
+	if len(key) > 4096 {
+		return contract.Principal{}, fmt.Errorf("%w: invalid API key", ErrUnauthenticated)
+	}
 	sum := sha256.Sum256([]byte(key))
 	var found *contract.Principal
 	for _, rec := range s.records {

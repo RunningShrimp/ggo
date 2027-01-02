@@ -71,13 +71,13 @@ func (res *ResponseAssertion) Decode(target any) *ResponseAssertion
 | :--- | :--- | :--- | :--- |
 | `GGO001` | 模块导入边界 | `internal/modules/<A>` 直接导入 `internal/modules/<B>` 的非契约实现包，或 `domain`/`app` 引入 `contrib/` | 跨模块耦合、架构腐化、AI 随意绕过接口直连内部仓储 |
 | `GGO002` | 错误单次处理规则 | 同一 `if err != nil` 分支中既调用 `slog.Error*` 又返回该 `err` | 错误日志在调用链中被重复打印 N 次 |
-| `GGO003` | 禁用 `init()` 与可变包级依赖 | 仓库生产与测试代码中声明 `func init()` 或包级 `*sql.DB` / `*http.Client` / 可变 `map` 全局状态（合法测试桩须 `// ggo:allow GGO003`；当前生产代码 0 处豁免，仅 `kit/data/data_test.go:31`） | 隐式初始化顺序陷阱、测试污染、不可替换依赖 |
+| `GGO003` | 禁用 `init()` 与可变包级依赖 | 仓库生产与测试代码中声明 `func init()` 或包级 `*sql.DB` / `*http.Client` / 可变 `map` 全局状态（合法例外须 `// ggo:allow GGO003`；当前 `GGO003` 仅 `kit/data/data_test.go:32`，全仓库生产代码现有 18 处正当豁免：`core/httpx/bind.go` ×13 `GGO009` 受控偏移计划、`kit/client/propagator.go` ×3 `GGO005` nil-ctx 回退、`contrib/obs/prom/prom.go` ×2 `GGO007` `maxRoutes`+`OVERFLOW` 有界路由标签） | 隐式初始化顺序陷阱、测试污染、不可替换依赖 |
 | `GGO004` | 路由鉴权显式性 | 注册 `httpx.Get/Post/Put/Patch/Delete/Raw` 或 `Mount` 时未显式传入 `Public()`、`RequireAuth()` 或 `RequirePerm(...)` | 重构或新增接口遗漏鉴权导致越权漏洞 |
 | `GGO005` | Context 断链检测 | 在携带 `ctx context.Context` 参数的函数内部重新调用 `context.Background()`/`context.TODO()` 传入下游 I/O | 超时失效、Trace 断链、优雅停机无法取消在途任务 |
 | `GGO006` | 外部调用超时约束 | 创建 `&http.Client{}` 未设置 `Timeout` 或未配置 `Transport.ResponseHeaderTimeout` | 慢下游耗尽 Goroutine 与连接池导致雪崩 |
 | `GGO007` | 高基数指标标签检查 | 在 Prometheus/OTel 指标标签中传入疑似动态 ID（如 `r.URL.Path`、`userID`、`orderID`）；Case C 识别有界 map 基数上限保护（如 `boundRoute`） | 指标基数爆炸打垮监控存储 |
-| `GGO008` | 构造器选项形态（V-1） | 导出的 `New*` 构造器返回 `error`，但参数不是「可选前导 `context.Context` + `opts ...Option`」函数选项形态，或末返回值不是 `error`（`ggo:allow GGO008` 行注释豁免） | 构造期校验散落为位置参数或配置结构，调用方无法扩展且校验失败未统一走 `error` |
-| `GGO009` | 请求热路径反射（V-2） | `core/` 非测试文件中，函数字面量内或请求热路径函数（名称表或含 `*http.Request`/`http.ResponseWriter` 参数）内的 `reflect` 或 `unsafe` API 调用（启动期计划编译函数放行；`ggo:allow GGO009` 豁免） | 请求期反射导致热路径分配与慢路径，绑定/校验计划未在启动期编译 |
+| `GGO008` | 构造器选项形态（V-1） | 导出的 `New*`/`Open*`/`Build*` 构造器返回 `error`，但参数不是「可选前导 `context.Context` + `opts ...Option`」函数选项形态，或末返回值不是 `error`（`ggo:allow GGO008` 行注释豁免） | 构造期校验散落为位置参数或配置结构，调用方无法扩展且校验失败未统一走 `error` |
+| `GGO009` | 请求热路径反射（V-2） | `core/` 非测试文件中，函数字面量内或请求热路径函数（名称表或含 `*http.Request`/`http.ResponseWriter` 参数）内的 `reflect` 或 `unsafe` API 调用（启动期计划编译函数放行；仅 `core/httpx/bind.go` 受控偏移计划使用 `// ggo:allow GGO009` 豁免） | 请求期反射导致热路径分配与慢路径，绑定/校验计划未在启动期编译 |
 | `GGO010` | 跨传输鉴权显式性 | gRPC、Connect 或 MQ 处理器注册未声明显式鉴权策略（`WithMethodPolicy` / `Public` / `RequireAuth` / `RequirePerm`） | 非 HTTP 入口遗漏鉴权导致越权访问 |
 | `GGO011` | 事务内出站调用 | 在 `WithinTx` 回调（含辅助函数）内发起 HTTP/gRPC/Connect 网络调用 | 慢下游长持数据库锁拖垮连接池 |
 | `GGO012` | 双写检测 | 同一函数内同时执行数据库写操作与 `spi.Publisher.Publish` | DB 与消息队列状态不一致、消息丢失或幽灵消息 |
@@ -135,13 +135,13 @@ func (res *ResponseAssertion) Decode(target any) *ResponseAssertion
 
 | 命令 | 作用 | 典型耗时目标 |
 | :--- | :--- | :--- |
-| `ggo check [--mode=diff\|audit] [--format=json]` | 内环一站式门禁：编译 + `analyzer` + 变更相关 `go test -race` + 契约漂移检测 | `< 3s`（增量内环） |
-| `ggo map --compact [--module=order] [--format=json\|md]` | 基于 AST 导出低 Token 体积的模块拓扑、路由契约、权限表与错误码清单 | `< 500ms` |
-| `ggo docs [--out=...] [--otel-weaver] [--weaver-check]` | 从单一事实来源生成 `openapi.json`、`llms.txt` 与可选 OTel Weaver 遥测注册表 | `< 1s` |
+| `ggo check [--mode=diff\|audit] [--workspace] [--format=json]` | 静态架构门禁：执行 `analyzer` 规则（`GGO001`–`GGO014`）与基线核验；不自动运行 `go test -race` | `< 3s`（增量内环） |
+| `ggo map [--workspace] [--module=order] [--format=json\|md]` | 基于 AST 导出低 Token 体积的模块拓扑、路由契约、权限表与错误码清单 | `< 500ms` |
+| `ggo docs --snapshot=FILE --out=DIR` | 从 OpenAPI 快照生成 `openapi.json`、`llms.txt`、`llms-full.txt` 与按模块分片的 `llms/*.txt` | `< 1s` |
 | `ggo new <app-name>` | 按垂直切片模板初始化企业级应用（自动生成 `AGENTS.md` 与 `Makefile`） | `< 500ms` |
 | `ggo add <contrib>` | 按 `contrib/CATALOG.md` 将独立适配器接入目标项目（`--root=DIR`、`--dry-run`） | `< 500ms` |
 | `ggo gen adapter <port> <name>` | 生成符合 `spi` 契约与 `spitest` 的独立适配器骨架 | `< 300ms` |
-| `ggo gen module <name>` | 生成标准垂直切片骨架（`contract.go`、`module.go`、`service.go`、`repo.go`、`<name>_test.go`） | `< 300ms` |
+| `ggo gen module <name>` | 生成标准垂直切片骨架（`internal/modules/<name>/{contract/contract.go,domain/<name>.go,app/service.go,adapter/sqlrepo/repo.go,adapter/httpx/routes.go,adapter/httpx/routes_test.go}`） | `< 300ms` |
 | `ggo mcp --root .` | 启动官方 `modelcontextprotocol/go-sdk` stdio MCP Server（6 工具） | 常驻轻量进程 |
 
 ### 4.2 内置 MCP Server 工具清单（`ggo mcp`）
@@ -158,8 +158,7 @@ func (res *ResponseAssertion) Decode(target any) *ResponseAssertion
 
 基于 `gGo` 构建的框架自身与业务服务均默认支持：
 - `llms.txt`（精简导航，`< 4KB`）：列出模块清单、核心约定与关键文件指针。
-- `llms-full.txt`（全量去噪纯文本 API 参考）：由源码与注释直接生成，与当前 `go.mod` 版本 100% 同步，消除模型训练截断期造成的 API 幻觉。
-- 可选 HTTP 内容协商中间件：对文档路径响应 `Accept: text/markdown` 请求头，直接返回纯 Markdown 而非 HTML。
+- `llms-full.txt`（全量去噪纯文本 API 参考）与 `llms/*.txt` 分片：由 OpenAPI 快照直接生成，与当前 API 契约同步，消除模型训练截断期造成的 API 幻觉。
 
 ---
 

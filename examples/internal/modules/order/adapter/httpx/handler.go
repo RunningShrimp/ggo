@@ -83,7 +83,11 @@ func (h *Handler) Routes(s *httpx.Server) {
 			contract.ErrorSpec{Status: http.StatusBadRequest, Code: CodeUnknownSKU, Description: "unknown SKU"},
 			contract.ErrorSpec{Status: http.StatusBadRequest, Code: CodeAmountOverflow, Description: "amount cents overflow"},
 			contract.ErrorSpec{Status: http.StatusConflict, Code: CodeOutOfStock, Description: "insufficient stock"},
-			contract.ErrorSpec{Status: http.StatusConflict, Code: CodeIdempotencyConflict, Description: "idempotency key reused with different payload"},
+			contract.ErrorSpec{
+				Status:      http.StatusConflict,
+				Code:        CodeIdempotencyConflict,
+				Description: "idempotency key reused with different payload",
+			},
 		),
 	)
 	httpx.Get(v1, "/orders/{id}", h.get,

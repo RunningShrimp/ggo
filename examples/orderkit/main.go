@@ -143,7 +143,9 @@ func buildOrderkit(cfg *AppConfig) (*host.Host, *httpx.Server, *obs.AdminServer,
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("limiter: %w", err)
 	}
-	limiterMW, err := resilience.RateLimit(lim, func(r *http.Request) (string, bool) { return resilience.ClientIP(r, nil), true })
+	limiterMW, err := resilience.RateLimit(lim, func(r *http.Request) (string, bool) {
+		return resilience.ClientIP(r, nil), true
+	})
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("ratelimit: %w", err)
 	}

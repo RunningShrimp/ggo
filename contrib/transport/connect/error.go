@@ -36,23 +36,26 @@ func ToConnectError(err error, mapper contract.ErrorMapper) *connect.Error {
 	if err == nil {
 		return nil
 	}
-	if ce, hasCE := errors.AsType[*contract.Error](err); !hasCE || ce == nil {
-		if connErr, ok := errors.AsType[*connect.Error](err); ok && connErr != nil {
-			switch connErr.Code() {
-			case connect.CodeInternal, connect.CodeUnknown, connect.CodeDataLoss:
-				return connect.NewError(connect.CodeInternal, errors.New("internal server error"))
-			case connect.CodeUnavailable:
-				return connect.NewError(connect.CodeUnavailable, errors.New("service unavailable"))
-			case connect.CodeDeadlineExceeded:
-				return connect.NewError(connect.CodeDeadlineExceeded, errors.New("deadline exceeded"))
-			case connect.CodeCanceled:
-				return connect.NewError(connect.CodeCanceled, errors.New("request canceled"))
-			case connect.CodeInvalidArgument, connect.CodeUnauthenticated, connect.CodePermissionDenied,
-				connect.CodeNotFound, connect.CodeAlreadyExists, connect.CodeResourceExhausted,
-				connect.CodeFailedPrecondition, connect.CodeAborted, connect.CodeOutOfRange, connect.CodeUnimplemented:
-				// Only pass through a direct *connect.Error; wrapped downstream errors must be sanitized.
-				if err == connErr { //nolint:errorlint // intentional pointer identity check to reject wrapped errors
-					return connErr
+	if mapper == nil {
+		if ce, hasCE := errors.AsType[*contract.Error](err); !hasCE || ce == nil {
+			if connErr, ok := errors.AsType[*connect.Error](err); ok && connErr != nil {
+				switch connErr.Code() {
+				case connect.CodeInternal, connect.CodeUnknown, connect.CodeDataLoss:
+					return connect.NewError(connect.CodeInternal, errors.New("internal server error"))
+				case connect.CodeUnavailable:
+					return connect.NewError(connect.CodeUnavailable, errors.New("service unavailable"))
+				case connect.CodeDeadlineExceeded:
+					return connect.NewError(connect.CodeDeadlineExceeded, errors.New("deadline exceeded"))
+				case connect.CodeCanceled:
+					return connect.NewError(connect.CodeCanceled, errors.New("request canceled"))
+				case connect.CodeInvalidArgument, connect.CodeUnauthenticated, connect.CodePermissionDenied,
+					connect.CodeNotFound, connect.CodeAlreadyExists, connect.CodeResourceExhausted,
+					connect.CodeFailedPrecondition, connect.CodeAborted, connect.CodeOutOfRange,
+					connect.CodeUnimplemented:
+					// Only pass through a direct *connect.Error; wrapped downstream errors must be sanitized.
+					if err == connErr { //nolint:errorlint // intentional pointer identity check to reject wrapped errors
+						return connErr
+					}
 				}
 			}
 		}
@@ -63,6 +66,9 @@ func ToConnectError(err error, mapper contract.ErrorMapper) *connect.Error {
 	}
 	if st == 504 && e.Code() == "GATEWAY_TIMEOUT" {
 		return connect.NewError(connect.CodeDeadlineExceeded, errors.New("deadline exceeded"))
+	}
+	if e.Kind() == contract.KindUnavailable {
+		return connect.NewError(connect.CodeUnavailable, errors.New("service unavailable"))
 	}
 	if !e.Kind().Public() {
 		return connect.NewError(connect.CodeInternal, errors.New("internal server error"))

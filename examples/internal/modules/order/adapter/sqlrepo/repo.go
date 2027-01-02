@@ -45,12 +45,16 @@ func InitSchema(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("order/sqlrepo: init schema: %w", err)
 	}
 	var legacy bool
-	if err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='order_outbox')").Scan(&legacy); err != nil {
+	const legacyQ = "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='order_outbox')"
+	if err = tx.QueryRowContext(ctx, legacyQ).Scan(&legacy); err != nil {
 		return err
 	}
 	if legacy {
-		_, err = tx.ExecContext(ctx, `INSERT INTO ggo_outbox (id, aggregate_id, tenant, topic, msg_key, event_type, source, subject, idempotency_key, payload, created_at, status, published_at)
-    SELECT id, aggregate_id, tenant, topic, aggregate_id, topic, '/orders', aggregate_id, idempotency_key, CAST(payload AS BLOB),
+		_, err = tx.ExecContext(ctx, `INSERT INTO ggo_outbox (
+    id, aggregate_id, tenant, topic, msg_key, event_type, source, subject,
+    idempotency_key, payload, created_at, status, published_at)
+    SELECT id, aggregate_id, tenant, topic, aggregate_id, topic, '/orders', aggregate_id,
+     idempotency_key, CAST(payload AS BLOB),
      strftime('%Y-%m-%d %H:%M:%f',created_at/1e9,'unixepoch'),
      CASE WHEN published_at=0 THEN 'pending' ELSE 'published' END,
      strftime('%Y-%m-%d %H:%M:%f',NULLIF(published_at,0)/1e9,'unixepoch')
@@ -129,9 +133,12 @@ func (r *Repo) Create(ctx context.Context, o *domain.Order) error {
 	}
 	exec := sqltx.Executor(ctx, r.db)
 	_, err := exec.ExecContext(ctx,
-		`INSERT INTO orders (id, tenant, owner_id, sku, quantity, unit_cents, amount_cents, status, idempotency_key, expires_at, created_at)
+		`INSERT INTO orders (
+			id, tenant, owner_id, sku, quantity, unit_cents, amount_cents,
+			status, idempotency_key, expires_at, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		o.ID, o.Tenant, o.OwnerID, o.SKU, o.Quantity, o.UnitCents, o.AmountCents, string(o.Status), idem, o.ExpiresAt.UnixNano(), o.CreatedAt.UnixNano())
+		o.ID, o.Tenant, o.OwnerID, o.SKU, o.Quantity, o.UnitCents, o.AmountCents,
+		string(o.Status), idem, o.ExpiresAt.UnixNano(), o.CreatedAt.UnixNano())
 	if err != nil {
 		msg := err.Error()
 		if strings.Contains(strings.ToUpper(msg), "UNIQUE") && strings.Contains(strings.ToLower(msg), "idempotency_key") {
@@ -144,14 +151,16 @@ func (r *Repo) Create(ctx context.Context, o *domain.Order) error {
 
 func (r *Repo) FindByID(ctx context.Context, tenant, id string) (*domain.Order, error) {
 	row := sqltx.Executor(ctx, r.db).QueryRowContext(ctx,
-		`SELECT id, tenant, owner_id, sku, quantity, unit_cents, amount_cents, status, COALESCE(idempotency_key, ''), expires_at, created_at
+		`SELECT id, tenant, owner_id, sku, quantity, unit_cents, amount_cents, status,
+			COALESCE(idempotency_key, ''), expires_at, created_at
 		 FROM orders WHERE tenant = ? AND id = ?`, tenant, id)
 	return scanOrder(row)
 }
 
 func (r *Repo) FindByIdempotencyKey(ctx context.Context, tenant, key string) (*domain.Order, error) {
 	row := sqltx.Executor(ctx, r.db).QueryRowContext(ctx,
-		`SELECT id, tenant, owner_id, sku, quantity, unit_cents, amount_cents, status, COALESCE(idempotency_key, ''), expires_at, created_at
+		`SELECT id, tenant, owner_id, sku, quantity, unit_cents, amount_cents, status,
+			COALESCE(idempotency_key, ''), expires_at, created_at
 		 FROM orders WHERE tenant = ? AND idempotency_key = ?`, tenant, key)
 	return scanOrder(row)
 }
@@ -162,7 +171,10 @@ func scanOrder(row *sql.Row) (*domain.Order, error) {
 		status             string
 		expiresAt, created int64
 	)
-	err := row.Scan(&o.ID, &o.Tenant, &o.OwnerID, &o.SKU, &o.Quantity, &o.UnitCents, &o.AmountCents, &status, &o.IdempotencyKey, &expiresAt, &created)
+	err := row.Scan(
+		&o.ID, &o.Tenant, &o.OwnerID, &o.SKU, &o.Quantity, &o.UnitCents,
+		&o.AmountCents, &status, &o.IdempotencyKey, &expiresAt, &created,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}
@@ -199,7 +211,8 @@ func (r *Repo) Write(ctx context.Context, evt domain.OutboxEvent) error {
 	}
 	return r.Outbox.Enqueue(ctx, outbox.Record{
 		ID: evt.ID, AggregateID: evt.AggregateID, Tenant: evt.Tenant, Topic: evt.Topic, Key: evt.AggregateID,
-		EventType: evt.Topic, Source: "/orders", Subject: evt.AggregateID, TraceParent: headers["traceparent"], Headers: headers,
+		EventType: evt.Topic, Source: "/orders", Subject: evt.AggregateID,
+		TraceParent: headers["traceparent"], Headers: headers,
 		IdempotencyKey: evt.IdempotencyKey, Payload: evt.Payload, CreatedAt: evt.CreatedAt,
 	})
 }

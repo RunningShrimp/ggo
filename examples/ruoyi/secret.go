@@ -12,12 +12,18 @@ const demoJWTSecret = "ruoyi-demo-secret-change-me-32b!"
 func resolveJWTSecret(provided string, demo bool) (string, error) {
 	if provided != "" {
 		if len(provided) < 32 {
-			return "", fmt.Errorf("ruoyi: jwt secret too short: got %d bytes, need >= 32 (set --jwt-secret or RUOYI_JWT_SECRET)", len(provided))
+			return "", fmt.Errorf(
+				"ruoyi: jwt secret too short: got %d bytes, need >= 32 (set --jwt-secret or RUOYI_JWT_SECRET)",
+				len(provided),
+			)
 		}
 		return provided, nil
 	}
 	if demo {
 		return demoJWTSecret, nil
 	}
-	return "", fmt.Errorf("ruoyi: jwt secret is required: set --jwt-secret or RUOYI_JWT_SECRET (>= 32 bytes), or pass --demo for the built-in demo secret")
+	return "", fmt.Errorf(
+		"ruoyi: jwt secret is required: set --jwt-secret or RUOYI_JWT_SECRET (>= 32 bytes), " +
+			"or pass --demo for the built-in demo secret",
+	)
 }

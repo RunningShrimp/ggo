@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -574,4 +575,85 @@ func TestConfigRedactShadowingCycleJSONMinusPtrScalarsAndPreRelease(t *testing.T
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("semver pre-release watch: MaxItems=%d rejects=%d, want 6 and 2", dyn.Get().MaxItems, rejects.Load())
+}
+
+type secretTM struct {
+	Host  string `json:"host"`
+	Token string `json:"token" secret:"true"`
+}
+
+func (s *secretTM) MarshalText() ([]byte, error) { return []byte(s.Host + ":" + s.Token), nil }
+
+func TestConfigGovernanceFixesRedactDurationsVersionsAndLifecycle(t *testing.T) {
+	// TextMarshaler with secret field (including non-addressable slice elem) and *url.Userinfo.
+	type tmRoot struct {
+		Creds []secretTM    `json:"creds"`
+		User  *url.Userinfo `json:"user"`
+	}
+	rm := config.Redact(&tmRoot{
+		Creds: []secretTM{{Host: "db", Token: "tm-secret"}},
+		User:  url.UserPassword("alice", "url-pw-secret"),
+	})
+	credMap := rm["creds"].([]any)[0].(map[string]any)
+	if credMap["token"] != "***REDACTED***" || credMap["host"] != "db" {
+		t.Fatalf("TextMarshaler secret leaked: %#v", credMap)
+	}
+	userMap := rm["user"].(map[string]any)
+	if userMap["password"] != "***REDACTED***" || userMap["username"] != "alice" {
+		t.Fatalf("url.Userinfo password leaked: %#v", userMap)
+	}
+
+	// fixDurations handles recursive struct cycles and slices/maps of structs.
+	type durItem struct {
+		Wait time.Duration `json:"wait"`
+	}
+	type durNode struct {
+		Next  *durNode           `json:"next"`
+		Items []durItem          `json:"items"`
+		Dict  map[string]durItem `json:"dict"`
+	}
+	src := &memSource{
+		name: "dur",
+		init: spi.ConfigEvent{
+			Data:   []byte(`{"items":[{"wait":"2s"}],"dict":{"k":{"wait":"3s"}}}`),
+			Format: spi.FormatJSON,
+		},
+	}
+	dn, err := config.Load[durNode](config.WithSource(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dn.Items[0].Wait != 2*time.Second || dn.Dict["k"].Wait != 3*time.Second {
+		t.Fatalf("duration traversal failed: %+v", dn)
+	}
+
+	// Non-SemVer digests (MD5/SHA-1/UUID) accept any changed version even if lexicographically smaller.
+	ch := make(chan spi.ConfigEvent, 4)
+	digestSrc := &memSource{
+		name: "md5",
+		init: spi.ConfigEvent{Data: []byte(`{"max_items":1}`), Format: spi.FormatJSON, Version: strings.Repeat("f", 32)},
+		ch:   ch,
+	}
+	var hookCalls atomic.Int32
+	dyn, err := config.Watch[validatedCfg](
+		t.Context(), digestSrc, nil,
+		config.WithOnChange(func(_, next *validatedCfg) error {
+			hookCalls.Add(int32(next.MaxItems))
+			return nil
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch <- spi.ConfigEvent{Data: []byte(`{"max_items":2}`), Format: spi.FormatJSON, Version: strings.Repeat("0", 32)}
+	ch <- spi.ConfigEvent{Data: []byte(`{"max_items":3}`), Format: spi.FormatJSON, Version: "00000000-0000-0000-0000-000000000001"}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && dyn.Get().MaxItems != 3 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if dyn.Get().MaxItems != 3 || hookCalls.Load() != 5 {
+		t.Fatalf("digest/WithOnChange mismatch: max=%d hooks=%d", dyn.Get().MaxItems, hookCalls.Load())
+	}
+	dyn.Close()
+	dyn.Wait()
 }

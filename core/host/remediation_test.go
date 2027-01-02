@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -191,5 +192,127 @@ func TestHealthInFlightGuardAndWorkerNilChecks(t *testing.T) {
 	}
 	if err := w.Serve(t.Context()); err == nil || len(err.Error()) > 120 {
 		t.Fatalf("panic error should omit full stack trace, got: %v", err)
+	}
+}
+
+type loadCountingConfig struct {
+	loads atomic.Int32
+}
+
+func (c *loadCountingConfig) Name() string { return "cfg" }
+func (c *loadCountingConfig) Load(context.Context) (spi.ConfigEvent, error) {
+	c.loads.Add(1)
+	return spi.ConfigEvent{}, nil
+}
+func (c *loadCountingConfig) Watch(context.Context) (<-chan spi.ConfigEvent, error) { return nil, nil }
+
+type signalInRegisterRegistry struct {
+	sigCh                chan os.Signal
+	regCalls, deregCalls atomic.Int32
+}
+
+func (r *signalInRegisterRegistry) Register(ctx context.Context, _ spi.ServiceInstance) error {
+	r.regCalls.Add(1)
+	r.sigCh <- os.Interrupt
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		return errors.New("startCtx was not canceled during Register")
+	}
+	return nil
+}
+
+func (r *signalInRegisterRegistry) Deregister(context.Context, spi.ServiceInstance) error {
+	r.deregCalls.Add(1)
+	return nil
+}
+
+func TestHostDuplicateRunPreCanceledAndStartupSignal(t *testing.T) {
+	// Duplicate Run rejected.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	h, err := host.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first Run = %v, want context.Canceled", err)
+	}
+	if err := h.Run(t.Context()); err == nil || !strings.Contains(err.Error(), "already called") {
+		t.Fatalf("second Run = %v, want already called error", err)
+	}
+
+	// Pre-canceled ctx skips initConfig.
+	cfg := &loadCountingConfig{}
+	h2, err := host.New(host.WithConfigSource(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h2.Run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-canceled Run = %v, want context.Canceled", err)
+	}
+	if cfg.loads.Load() != 0 {
+		t.Fatalf("configSource.Load called %d times on pre-canceled ctx", cfg.loads.Load())
+	}
+
+	// Signal arriving during Phase 2 OnStart cancels startCtx.
+	sigCh := make(chan os.Signal, 1)
+	var startCtxErr error
+	comp := &fakeComponent{name: "db", startFn: func(sCtx context.Context) error {
+		sigCh <- os.Interrupt
+		select {
+		case <-sCtx.Done():
+			startCtxErr = sCtx.Err()
+			return sCtx.Err()
+		case <-time.After(time.Second):
+			return errors.New("startCtx was not canceled by startup signal")
+		}
+	}}
+	h3, err := host.New(host.WithComponents(comp), host.WithSignalChannel(sigCh))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h3.Run(t.Context()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("startup signal Run = %v, want context.Canceled", err)
+	}
+	if !errors.Is(startCtxErr, context.Canceled) {
+		t.Fatalf("OnStart ctx err = %v, want context.Canceled", startCtxErr)
+	}
+
+	// Signal arriving during Register triggers Phase 5 deregister/shutdown.
+	sigCh2 := make(chan os.Signal, 1)
+	reg := &signalInRegisterRegistry{sigCh: sigCh2}
+	h4, err := host.New(
+		host.WithRegistry(reg, spi.ServiceInstance{Name: "svc"}),
+		host.WithSignalChannel(sigCh2),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h4.Run(t.Context()); err != nil {
+		t.Fatalf("signal during Register Run = %v, want nil", err)
+	}
+	if reg.regCalls.Load() != 1 || reg.deregCalls.Load() != 1 || h4.Ready() {
+		t.Fatalf("reg=%d dereg=%d ready=%v, want 1/1/false", reg.regCalls.Load(), reg.deregCalls.Load(), h4.Ready())
+	}
+
+	// HealthRunner.Check with canceled ctx returns degraded even with 0 probes or warm cache.
+	emptyHR, err := host.NewHealthRunner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep := emptyHR.Check(ctx); rep.Ready || rep.Status != "degraded" {
+		t.Fatalf("empty Check(canceled) = %+v, want degraded", rep)
+	}
+	okComp := &fakeComponent{name: "ok"}
+	cachedHR, err := host.NewHealthRunner(host.WithHealthComponents(okComp), host.WithCacheWindow(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep := cachedHR.Check(t.Context()); !rep.Ready {
+		t.Fatalf("warm cache Check = %+v, want ok", rep)
+	}
+	if rep := cachedHR.Check(ctx); rep.Ready || rep.Status != "degraded" {
+		t.Fatalf("cached Check(canceled) = %+v, want degraded", rep)
 	}
 }

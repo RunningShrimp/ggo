@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check an already-running ggo.dev.yaml stack via the real stdio MCP transport."""
+"""Check an already-running compose.yaml stack via the real stdio MCP transport."""
 import json
 import select
 import subprocess

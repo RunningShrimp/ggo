@@ -16,6 +16,7 @@ import (
 // AuthPolicy declares endpoint authentication policy; 0 (PolicyUnset) fails closed.
 type AuthPolicy uint8
 
+// Endpoint authentication policy values; PolicyUnset (0) fails closed.
 const (
 	PolicyUnset AuthPolicy = iota
 	PolicyPublic
@@ -45,18 +46,17 @@ func IsNil(v any) bool {
 	if v == nil {
 		return true
 	}
-	rv := reflect.ValueOf(v)
-	switch rv.Kind() {
+	switch rv := reflect.ValueOf(v); rv.Kind() {
 	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
 		return rv.IsNil()
-	default:
-		return false
 	}
+	return false
 }
 
 func validSchemeName(name string) bool {
 	return name != "" && strings.IndexFunc(name, func(r rune) bool {
-		return !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-')
+		isAlnum := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+		return !(isAlnum || r == '.' || r == '_' || r == '-')
 	}) == -1
 }
 
@@ -65,17 +65,19 @@ func ValidateAuthScheme(s AuthScheme, v AuthVerifier) error {
 	if IsNil(v) {
 		return errors.New("contract: auth verifier must not be nil")
 	}
-	if !validSchemeName(s.Name) {
+	name := strings.TrimSpace(s.Name)
+	if name != s.Name || !validSchemeName(name) {
 		return fmt.Errorf("contract: invalid auth scheme name %q", s.Name)
 	}
-	switch s.Type {
+	switch strings.TrimSpace(s.Type) {
 	case "http":
-		if s.Scheme == "" {
+		if strings.TrimSpace(s.Scheme) == "" {
 			return fmt.Errorf("contract: http auth scheme %q requires Scheme", s.Name)
 		}
 	case "apiKey":
-		if s.In == "" || s.HeaderName == "" {
-			return fmt.Errorf("contract: apiKey auth scheme %q requires In and HeaderName", s.Name)
+		in := strings.TrimSpace(s.In)
+		if (in != "header" && in != "query" && in != "cookie") || strings.TrimSpace(s.HeaderName) == "" {
+			return fmt.Errorf("contract: apiKey auth scheme %q requires In (header|query|cookie) and HeaderName", s.Name)
 		}
 	default:
 		return fmt.Errorf("contract: auth scheme %q requires type apiKey or http, got %q", s.Name, s.Type)
@@ -166,7 +168,7 @@ func AuthenticatorToHTTP(a Authenticator, scheme string) AuthVerifier {
 	if IsNil(a) {
 		return nil
 	}
-	return httpAuth{a, strings.ToLower(scheme)}
+	return httpAuth{a, strings.ToLower(strings.TrimSpace(scheme))}
 }
 
 func (a httpAuth) Verify(ctx context.Context, r *http.Request) (Principal, error) {
@@ -176,18 +178,23 @@ func (a httpAuth) Verify(ctx context.Context, r *http.Request) (Principal, error
 	if r == nil {
 		return Principal{}, errors.New("contract: nil request")
 	}
-	c := Credentials{Scheme: a.scheme, Metadata: make(map[string][]string, len(r.Header)), RemoteAddr: r.RemoteAddr, TLS: r.TLS}
-	for _, k := range slices.Sorted(maps.Keys(r.Header)) {
-		lk := strings.ToLower(k)
-		c.Metadata[lk] = append(c.Metadata[lk], r.Header[k]...)
+	c := Credentials{
+		Metadata:   make(map[string][]string, len(r.Header)),
+		RemoteAddr: r.RemoteAddr,
+		TLS:        r.TLS,
 	}
-	if scheme, token, ok := strings.Cut(c.Get("authorization"), " "); ok && scheme != "" {
-		if c.Scheme == "" {
-			c.Scheme = strings.ToLower(scheme)
-		}
-		if strings.EqualFold(c.Scheme, scheme) {
+	for k, vs := range r.Header {
+		lk := strings.ToLower(k)
+		c.Metadata[lk] = append(c.Metadata[lk], vs...)
+	}
+	if raw := strings.TrimSpace(c.Get("authorization")); raw != "" {
+		scheme, token, ok := strings.Cut(raw, " ")
+		c.Scheme = strings.ToLower(scheme)
+		if ok && (a.scheme == "" || c.Scheme == a.scheme) {
 			c.Token = strings.TrimSpace(token)
 		}
+	} else if a.scheme != "" {
+		c.Scheme = a.scheme
 	}
 	return a.Authenticate(ctx, c)
 }

@@ -35,7 +35,33 @@ func normalizeStatus(code int) string {
 	return strconv.Itoa(code)
 }
 
-func observe(ctx context.Context, r *http.Request, req *http.Request, c reqWrapper, dtoReq createReq, userID string, dynamic string, id int, failed bool, ids []string) {
+func normalizeMethodNested(method string) string {
+	switch method {
+	case http.MethodGet:
+		return method
+	default:
+		if method != "" {
+			return method
+		}
+		return "OTHER"
+	}
+}
+
+func dynamicCall() string { return "x" }
+
+var constLabels = map[int]string{1: "one", 2: "two"}
+
+type anyHolder struct{ Label string }
+
+func unrelatedSwitchHidesUnsafeReturn(method string, flag int) string {
+	switch flag {
+	case 1:
+		return "ok"
+	}
+	return method
+}
+
+func observe(ctx context.Context, r *http.Request, req *http.Request, c reqWrapper, dtoReq createReq, h anyHolder, dynMap map[string]string, userID string, dynamic string, id int, failed bool, ids []string) {
 	const staticLabel = "orders_total"
 	status := "ok"
 	if failed {
@@ -61,6 +87,12 @@ func observe(ctx context.Context, r *http.Request, req *http.Request, c reqWrapp
 	nm := normalizeMethod(r.Method)
 	ns := normalizeStatus(id)
 	prometheus.WithLabelValues(route, nm, ns).Inc()
+	prometheus.WithLabelValues(normalizeMethodNested(r.Method)).Inc()                // want `high-cardinality metric label`
+	prometheus.WithLabelValues(unrelatedSwitchHidesUnsafeReturn(r.Method, id)).Inc() // want `high-cardinality metric label`
+	prometheus.WithLabelValues(constLabels[id]).Inc()
+	prometheus.WithLabelValues(dynMap[userID]).Inc() // want `high-cardinality metric label`
+	prometheus.WithLabelValues(dynamicCall()).Inc()  // want `high-cardinality metric label`
+	prometheus.WithLabelValues(h.Label).Inc()        // want `high-cardinality metric label`
 	ranged := "ok"
 	for _, ranged = range ids {
 		prometheus.WithLabelValues(ranged).Inc() // want `high-cardinality metric label \(ranged\)`
@@ -88,7 +120,8 @@ func observe(ctx context.Context, r *http.Request, req *http.Request, c reqWrapp
 	nrMutKey := m.insertOtherKey(dynamic)
 	nrNoIns := m.missingInsert(dynamic)
 	nrGoto := m.gotoBypass(dynamic)
-	prometheus.WithLabelValues(nr, nrRev).Inc()
+	prometheus.WithLabelValues(nr).Inc()         // want `high-cardinality metric label \(nr\)`
+	prometheus.WithLabelValues(nrRev).Inc()      // want `high-cardinality metric label \(nrRev\)`
 	prometheus.WithLabelValues(nrNoCap).Inc()    // want `high-cardinality metric label \(nrNoCap\)`
 	prometheus.WithLabelValues(nrInv).Inc()      // want `high-cardinality metric label \(nrInv\)`
 	prometheus.WithLabelValues(nrRetOv).Inc()    // want `high-cardinality metric label \(nrRetOv\)`

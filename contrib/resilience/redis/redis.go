@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	defaultName   = "redis-limiter"
-	defaultPrefix = "ggo:rl:"
+	defaultName          = "redis-limiter"
+	defaultPrefix        = "ggo:rl:"
+	maxGCRAHorizonMicros = int64(365 * 24 * time.Hour / time.Microsecond)
 )
 
 // gcraLua executes atomic Generic Cell Rate Algorithm using Redis server TIME
@@ -67,8 +68,13 @@ type goRedisAdapter struct {
 	rdb redis.UniversalClient
 }
 
+// Ping verifies Redis connectivity.
 func (a goRedisAdapter) Ping(ctx context.Context) error { return a.rdb.Ping(ctx).Err() }
-func (a goRedisAdapter) Close() error                   { return a.rdb.Close() }
+
+// Close closes the underlying Redis client.
+func (a goRedisAdapter) Close() error { return a.rdb.Close() }
+
+// Eval executes a Lua script on Redis and returns its raw reply.
 func (a goRedisAdapter) Eval(ctx context.Context, script string, keys []string, args ...any) (any, error) {
 	return a.rdb.Eval(ctx, script, keys, args...).Result()
 }
@@ -88,87 +94,54 @@ type config struct {
 
 // WithName sets the component name reported to host.Host.
 func WithName(name string) Option {
-	return func(c *config) error {
-		if name == "" {
-			return errors.New("redislimit: name must be non-empty")
-		}
-		c.name = name
-		return nil
-	}
+	return contract.CheckedOption(name != "", "redislimit: name must be non-empty", func(c *config) { c.name = name })
 }
 
 // WithAddr configures a plain unauthenticated TCP Redis address.
 // For password auth, TLS, custom timeouts, or cluster/sentinel setups, pass a
 // pre-configured client via WithClient.
 func WithAddr(addr string) Option {
-	return func(c *config) error {
-		if addr == "" {
-			return errors.New("redislimit: addr must be non-empty")
-		}
-		c.addr = addr
-		return nil
-	}
+	return contract.CheckedOption(addr != "", "redislimit: addr must be non-empty", func(c *config) { c.addr = addr })
 }
 
 // WithPrefix sets the Redis key prefix for rate-limit buckets.
 func WithPrefix(prefix string) Option {
-	return func(c *config) error {
-		c.prefix = prefix
-		return nil
-	}
+	return contract.CheckedOption(true, "", func(c *config) { c.prefix = prefix })
 }
 
 // WithRate sets the steady-state refill rate in requests per second.
 func WithRate(rps float64) Option {
-	return func(c *config) error {
-		if rps <= 0 || math.IsNaN(rps) || math.IsInf(rps, 0) {
-			return errors.New("redislimit: rate must be a positive finite number")
-		}
+	ok := rps > 0 && !math.IsNaN(rps) && !math.IsInf(rps, 0)
+	return contract.CheckedOption(ok, "redislimit: rate must be a positive finite number", func(c *config) {
 		c.rate = rps
-		return nil
-	}
+	})
 }
 
 // WithBurst sets the maximum burst capacity per key.
 func WithBurst(burst int) Option {
-	return func(c *config) error {
-		if burst <= 0 {
-			return errors.New("redislimit: burst must be positive")
-		}
+	return contract.CheckedOption(burst > 0, "redislimit: burst must be positive", func(c *config) {
 		c.burst = burst
-		return nil
-	}
+	})
 }
 
 // WithFailOpen explicitly toggles fail-open behavior on Redis errors.
 // When enabled, Allow logs the error once and returns (true, 0, nil).
 // The default is false (fail-closed).
 func WithFailOpen(failOpen bool) Option {
-	return func(c *config) error {
-		c.failOpen = failOpen
-		return nil
-	}
+	return contract.CheckedOption(true, "", func(c *config) { c.failOpen = failOpen })
 }
 
 // WithClient borrows a caller-managed Redis client. OnStop will not close it.
 func WithClient(rdb redis.UniversalClient) Option {
-	return func(c *config) error {
-		if contract.IsNil(rdb) {
-			return errors.New("redislimit: client must not be nil")
-		}
+	return contract.CheckedOption(!contract.IsNil(rdb), "redislimit: client must not be nil", func(c *config) {
 		c.client = goRedisAdapter{rdb: rdb}
-		return nil
-	}
+	})
 }
 
 func withClient(cl redisClient) Option {
-	return func(c *config) error {
-		if cl == nil {
-			return errors.New("redislimit: client must not be nil")
-		}
+	return contract.CheckedOption(cl != nil, "redislimit: client must not be nil", func(c *config) {
 		c.client = cl
-		return nil
-	}
+	})
 }
 
 // Limiter implements spi.Limiter (GCRA) and host.Component over Redis.
@@ -191,13 +164,8 @@ func New(opts ...Option) (*Limiter, error) {
 		burst:    10,
 		failOpen: false,
 	}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, errors.New("redislimit: nil option")
-		}
-		if err := opt(&cfg); err != nil {
-			return nil, err
-		}
+	if err := contract.ApplyOptions(&cfg, opts, "redislimit: nil option"); err != nil {
+		return nil, err
 	}
 	if cfg.client == nil && cfg.addr == "" {
 		return nil, errors.New("redislimit: either client or addr is required")
@@ -210,8 +178,11 @@ func New(opts ...Option) (*Limiter, error) {
 		return nil, errors.New("redislimit: rate too low (emission interval overflows int64)")
 	}
 	emission := int64(rawEmission)
-	if int64(cfg.burst) > math.MaxInt64/emission {
-		return nil, errors.New("redislimit: rate and burst overflow int64")
+	if emission > maxGCRAHorizonMicros {
+		return nil, errors.New("redislimit: rate too low (exceeds Lua 5.1 precision horizon)")
+	}
+	if int64(cfg.burst) > (maxGCRAHorizonMicros-emission)/emission {
+		return nil, errors.New("redislimit: rate and burst exceed Lua 5.1 precision horizon")
 	}
 	return &Limiter{
 		cfg:            cfg,

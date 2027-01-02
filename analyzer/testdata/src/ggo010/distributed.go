@@ -129,9 +129,15 @@ func queues(ctx context.Context, sub spi.Subscriber, ds spi.DeliverySubscriber, 
 		return nil
 	})
 	ds.SubscribeDelivery(ctx, "unsafe-deliv", func(context.Context, spi.Delivery) error { return nil }) // want "auth policy"
-	b, _ := natsbroker.New(natsbroker.WithInvokerMiddleware(struct{}{}))
+	b, _ := natsbroker.New(natsbroker.WithInvokerMiddleware(func(c context.Context) { _ = contract.ClearPrincipal(c) }))
 	b.Subscribe(ctx, "mw-ok", fn)
 	b.SubscribeDelivery(ctx, "mw-deliv-ok", func(context.Context, spi.Delivery) error { return nil })
+	bNil, _ := natsbroker.New(natsbroker.WithInvokerMiddleware(nil))
+	bNil.Subscribe(ctx, "mw-nil", fn) // want "auth policy"
+	bLit, _ := natsbroker.New(natsbroker.WithInvokerMiddleware(struct{}{}))
+	bLit.Subscribe(ctx, "mw-lit", fn) // want "auth policy"
+	bNoop, _ := natsbroker.New(natsbroker.WithInvokerMiddleware(func() {}))
+	bNoop.Subscribe(ctx, "mw-noop", fn) // want "auth policy"
 	b, _ = natsbroker.New()
 	b.Subscribe(ctx, "mw-lost", fn) // want "auth policy"
 	// ggo:allow GGO010 fixture local trusted queue
@@ -140,8 +146,17 @@ func queues(ctx context.Context, sub spi.Subscriber, ds spi.DeliverySubscriber, 
 func dynamic(reg func(*grpc.Server)) {
 	transport.New(transport.WithRegister(reg)) // want "dynamic registration"
 }
-func reassigned() {
+func reassigned(impl rpc.OrdersHandler) {
 	a, _ := adapter.New(adapter.WithProcedurePolicy("/shop.Orders/Create", adapter.ProcedurePolicy{Policy: contract.PolicyPublic}))
 	a, _ = adapter.New()
 	a.Mount(nil, "/shop.Orders/", nil) // want "auth policy"
+	var s struct{ conn *adapter.Adapter }
+	p, h := rpc.NewOrdersHandler(impl)
+	s.conn, _ = adapter.New(
+		adapter.WithProcedurePolicy("/shop.Orders/Create", adapter.ProcedurePolicy{Policy: contract.PolicyRequireAuth}),
+		adapter.WithProcedurePolicy("/shop.Orders/Cancel", adapter.ProcedurePolicy{Policy: contract.PolicyRequireAuth}),
+	)
+	s.conn.Mount(nil, p, h)
+	s.conn, _ = adapter.New()
+	s.conn.Mount(nil, p, h) // want "auth policy"
 }

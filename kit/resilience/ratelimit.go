@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,16 +98,12 @@ func WithKeyLimit(rate float64, burst int) LimiterOption {
 
 // WithMaxKeys sets the maximum number of tracked per-key buckets across all shards.
 func WithMaxKeys(n int) LimiterOption {
-	return contract.CheckedOption(n >= 1, "resilience: maxKeys < 1", func(c *limiterCfg) {
-		c.maxKeys = n
-	})
+	return contract.CheckedOption(n >= 1, "resilience: maxKeys < 1", func(c *limiterCfg) { c.maxKeys = n })
 }
 
 // WithShards sets the number of shards used to partition per-key buckets.
 func WithShards(n int) LimiterOption {
-	return contract.CheckedOption(n >= 1, "resilience: shards < 1", func(c *limiterCfg) {
-		c.shards = n
-	})
+	return contract.CheckedOption(n >= 1, "resilience: shards < 1", func(c *limiterCfg) { c.shards = n })
 }
 
 type shard struct {
@@ -262,6 +259,9 @@ func (l *localLimiter) Allow(ctx context.Context, key string) (bool, time.Durati
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if el := s.keys[key]; el != nil {
+		if s.evictCursor == el {
+			s.evictCursor = el.Prev()
+		}
 		s.lru.MoveToFront(el)
 		kb := el.Value.(*bucket)
 		kb.refill(now)
@@ -305,18 +305,37 @@ func (l *localLimiter) Allow(ctx context.Context, key string) (bool, time.Durati
 	return true, 0, nil
 }
 
+func parseAddr(raw string) (netip.Addr, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return netip.Addr{}, false
+	}
+	if addr, err := netip.ParseAddr(s); err == nil {
+		return addr.WithZone("").Unmap(), true
+	}
+	host, _, err := net.SplitHostPort(s)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.WithZone("").Unmap(), true
+}
+
 // ClientIP returns the rightmost untrusted client IP from X-Forwarded-For when
 // RemoteAddr belongs to trusted proxies, failing closed to the peer IP on malformed hops.
 func ClientIP(r *http.Request, trusted []*net.IPNet) string {
 	if r == nil {
 		return ""
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	peer := net.ParseIP(strings.TrimSpace(host))
-	if peer == nil {
+	peer, ok := parseAddr(r.RemoteAddr)
+	if !ok {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			return strings.TrimSpace(r.RemoteAddr)
+		}
 		return strings.TrimSpace(host)
 	}
 	if !inCIDRs(peer, trusted) {
@@ -324,8 +343,8 @@ func ClientIP(r *http.Request, trusted []*net.IPNet) string {
 	}
 	for _, value := range slices.Backward(r.Header.Values("X-Forwarded-For")) {
 		for _, part := range slices.Backward(strings.Split(value, ",")) {
-			ip := net.ParseIP(strings.TrimSpace(part))
-			if ip == nil {
+			ip, ok := parseAddr(part)
+			if !ok {
 				return peer.String() // Fail closed on malformed hop.
 			}
 			if !inCIDRs(ip, trusted) {
@@ -336,7 +355,8 @@ func ClientIP(r *http.Request, trusted []*net.IPNet) string {
 	return peer.String()
 }
 
-func inCIDRs(ip net.IP, nets []*net.IPNet) bool {
+func inCIDRs(addr netip.Addr, nets []*net.IPNet) bool {
+	ip := net.IP(addr.AsSlice())
 	return slices.ContainsFunc(nets, func(n *net.IPNet) bool { return n != nil && n.Contains(ip) })
 }
 
@@ -349,10 +369,21 @@ type RateLimitOption func(*rateLimitConfig) error
 
 // WithErrorCodec overrides the httpx.ErrorCodec used for rate-limit and unavailability responses.
 func WithErrorCodec(codec httpx.ErrorCodec) RateLimitOption {
-	return contract.CheckedOption(!contract.IsNil(codec), "resilience: nil error codec", func(c *rateLimitConfig) {
-		c.codec = codec
-	})
+	ok := !contract.IsNil(codec)
+	return contract.CheckedOption(ok, "resilience: nil error codec", func(c *rateLimitConfig) { c.codec = codec })
 }
+
+type committedWriter struct {
+	http.ResponseWriter
+	wrote bool
+}
+
+func (w *committedWriter) WriteHeader(code int) { w.wrote = true; w.ResponseWriter.WriteHeader(code) }
+func (w *committedWriter) Write(p []byte) (int, error) {
+	w.wrote = true
+	return w.ResponseWriter.Write(p)
+}
+func (w *committedWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func writeFailure(
 	w http.ResponseWriter,
@@ -371,8 +402,9 @@ func writeFailure(
 	}
 	ctx := r.Context()
 	ce := contract.NewError(kind, "", msg)
+	cw := &committedWriter{ResponseWriter: w}
 	err := codec.EncodeError(
-		w,
+		cw,
 		r,
 		ce,
 		ce.HTTPStatus(),
@@ -381,7 +413,9 @@ func writeFailure(
 	)
 	if err != nil {
 		slog.ErrorContext(ctx, "resilience: encode error failed", "err", err)
-		w.WriteHeader(ce.HTTPStatus())
+		if !cw.wrote {
+			w.WriteHeader(ce.HTTPStatus())
+		}
 	}
 }
 

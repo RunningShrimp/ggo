@@ -1,4 +1,4 @@
-"""Check amendment A-5 SLOC ceilings against the constitution and Go sources."""
+"""Check amendment A-6 SLOC ceilings against the constitution and Go sources."""
 from pathlib import Path
 from subprocess import check_output
 
@@ -106,8 +106,8 @@ def count_sloc(source: str) -> int:
 def main() -> int:
     root = Path(__file__).resolve().parents[1]
     constitution = (root / "docs/sdd/constitution.md").read_text(encoding="utf-8")
-    limits = {"core": 4000, "kit": 5000, "analyzer": 3100, "cmd/ggo": 3700, "testkit": 2400}
-    total_limit = 18200
+    limits = {"core": 4250, "kit": 6200, "analyzer": 3050, "cmd/ggo": 3200, "testkit": 2050}
+    total_limit = 18750
     failed = False
     total = 0
     for module, limit in limits.items():
@@ -126,10 +126,36 @@ def main() -> int:
         total += count
         print(f"{module}: {count}/{limit}")
         if f"| `{module}/` | **{limit:,}** |" not in constitution:
-            print(f"missing A-5 ceiling for {module}")
+            print(f"missing A-6 ceiling for {module}")
             failed = True
         failed |= not 0 < count <= limit
     print(f"total: {total}/{total_limit}")
+    if (root / "contrib").is_dir():
+        contrib_files = check_output(
+            ["git", "ls-files", "-co", "--exclude-standard", "-z", "--", "contrib"],
+            cwd=root,
+        ).decode().split("\0")
+        by_adapter: dict[str, int] = {}
+        for name in contrib_files:
+            if (
+                name.endswith(".go")
+                and not name.endswith("_test.go")
+                and not {"testdata", "evals"}.intersection(Path(name).parts)
+                and (root / name).is_file()
+            ):
+                parts = Path(name).parts
+                adapter = "/".join(parts[:3])
+                by_adapter[adapter] = by_adapter.get(adapter, 0) + count_sloc(
+                    (root / name).read_text(encoding="utf-8", errors="replace")
+                )
+        contrib_total = sum(by_adapter.values())
+        print(f"contrib: {contrib_total}/8300")
+        if contrib_total > 8300:
+            failed = True
+        for adapter, count in sorted(by_adapter.items()):
+            if count > 1100:
+                print(f"contrib adapter over ceiling: {adapter}: {count}/1100")
+                failed = True
     if failed or total > total_limit or f"| **五模块合计** | **{total_limit:,}** |" not in constitution:
         return 1
     return 0

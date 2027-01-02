@@ -144,6 +144,11 @@ func TestSQLInboxAtomic(t *testing.T) {
 	var winners atomic.Int32
 	for range 20 {
 		wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("inbox.MarkSeen panicked: %v", r)
+				}
+			}()
 			dup, e := inbox.MarkSeen(ctx, "parallel", "id", time.Hour)
 			if e != nil {
 				t.Error(e)

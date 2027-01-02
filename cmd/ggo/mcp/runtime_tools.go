@@ -41,7 +41,20 @@ type smokeCallOut struct {
 	Truncated      bool     `json:"truncated,omitempty"`
 }
 
-func validateLoopbackURL(raw string) (*url.URL, error) {
+func isBlockedSmokePort(port uint16) bool {
+	if port < 1024 {
+		return true
+	}
+	switch port {
+	case 2375, 2376, 2379, 2380, 4222, 5432, 6379, 6443,
+		8001, 8200, 8500, 8848, 9092, 9200, 9222, 9901,
+		10250, 10255, 11211, 18888, 18889, 18890, 27017:
+		return true
+	}
+	return false
+}
+
+func validateLoopbackURL(raw string, allowPorts map[uint16]bool) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.User != nil || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, errors.New("expected a loopback HTTP URL without credentials")
@@ -53,13 +66,22 @@ func validateLoopbackURL(raw string) (*url.URL, error) {
 			return nil, errors.New("only 127.0.0.1, ::1 and localhost are allowed")
 		}
 	}
+	portNum := uint16(80)
+	if u.Scheme == "https" {
+		portNum = 443
+	}
 	if port := u.Port(); port != "" || strings.HasSuffix(u.Host, ":") {
-		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
 			return nil, errors.New("invalid port")
 		}
+		portNum = uint16(n)
 		u.Host = net.JoinHostPort(host, port)
 	} else if host != "::1" {
 		u.Host = host
+	}
+	if isBlockedSmokePort(portNum) && !allowPorts[portNum] {
+		return nil, fmt.Errorf("port %d is blocked for smoke calls (allow via --smoke-allow-ports)", portNum)
 	}
 	return u, nil
 }
@@ -126,7 +148,7 @@ func (h *harness) toolSmoke(
 	in smokeCallIn,
 ) (*sdkmcp.CallToolResult, smokeCallOut, error) {
 	var out smokeCallOut
-	u, err := validateLoopbackURL(in.URL)
+	u, err := validateLoopbackURL(in.URL, h.opts.SmokeAllowPorts)
 	if err != nil {
 		return nil, out, err
 	}
@@ -165,7 +187,7 @@ func (h *harness) toolSmoke(
 	out.Status, out.ContentType = status, contentType
 	if doc != nil {
 		media, _, _ := mime.ParseMediaType(out.ContentType)
-		if err = doc.CheckResponse(in.Method, u.Path, out.Status, media, body); err != nil {
+		if err = doc.CheckResponse(in.Method, u.EscapedPath(), out.Status, media, body); err != nil {
 			out.ContractIssues = []string{err.Error()}
 		}
 	}

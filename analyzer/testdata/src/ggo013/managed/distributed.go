@@ -7,12 +7,12 @@ import (
 
 func managed() {
 	var wg sync.WaitGroup
-	wg.Go(func() {})
+	wg.Go(func() { defer func() { _ = recover() }() })
 	wg.Add(1)
 	go func() { defer wg.Done(); defer func() { recover() }(); println(1) }()
 	wg.Wait()
 	var g errgroup.Group
-	g.Go(func() error { return nil })
+	g.Go(func() error { defer func() { _ = recover() }(); return nil })
 	go func() {
 		defer func() {
 			if p := recover(); p != nil {

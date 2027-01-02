@@ -74,12 +74,16 @@ func TestConnectErrorSanitizesInternal(t *testing.T) {
 			t.Fatalf("leak %v", ce)
 		}
 	}
-	for _, k := range []contract.ErrorKind{contract.KindInvalidArgument, contract.KindUnauthenticated, contract.KindForbidden, contract.KindNotFound, contract.KindConflict, contract.KindRateLimited, contract.KindUnavailable} {
+	for _, k := range []contract.ErrorKind{contract.KindInvalidArgument, contract.KindUnauthenticated, contract.KindForbidden, contract.KindNotFound, contract.KindConflict, contract.KindRateLimited} {
 		e := contract.NewError(k, "X_42", "bad").WithHint("retry").WithViolations(contract.FieldViolation{Field: "name", Message: "blank", Rule: "required"})
 		got := FromConnectError(ToConnectError(e, nil))
 		if got.Kind() != k || got.Code() != e.Code() || got.Hint() != e.Hint() || got.Message() != e.Message() || !slices.Equal(got.Fields(), e.Fields()) {
 			t.Fatalf("roundtrip %+v", got)
 		}
+	}
+	unavail := ToConnectError(contract.NewError(contract.KindUnavailable, "DB_DOWN", "dial tcp 10.0.1.55").WithHint("secret"), nil)
+	if unavail.Code() != connect.CodeUnavailable || unavail.Message() != "service unavailable" || len(unavail.Details()) != 0 {
+		t.Fatalf("KindUnavailable leaked: %v", unavail)
 	}
 }
 func TestConnectSinglePort(t *testing.T) {
@@ -119,8 +123,16 @@ func TestConnectSinglePort(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	var wg sync.WaitGroup
 	done := make(chan error, 1)
-	go func() { done <- s.Serve(t.Context()) }()
+	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				done <- fmt.Errorf("serve panic: %v", r)
+			}
+		}()
+		done <- s.Serve(t.Context())
+	})
 	tr := &http.Transport{Protocols: new(http.Protocols)}
 	tr.Protocols.SetUnencryptedHTTP2(true)
 	defer func() {
@@ -133,6 +145,7 @@ func TestConnectSinglePort(t *testing.T) {
 		if e := <-done; e != nil {
 			t.Error(e)
 		}
+		wg.Wait()
 	}()
 	url := "http://" + addr.Addr
 	resp, e := http.Get(url + "/health")
@@ -511,10 +524,13 @@ func TestConnectMetadataStripsSensitiveHeaders(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"authorization", "cookie", "proxy-authorization", "x-api-key", "baggage"} {
+	for _, k := range []string{"authorization", "cookie", "proxy-authorization", "x-api-key"} {
 		if _, exists := gotMeta[k]; exists {
 			t.Fatalf("CallMeta.Metadata leaked sensitive header %q", k)
 		}
+	}
+	if gotMeta["baggage"] != "tenant=secret" {
+		t.Fatalf("expected baggage preserved: %+v", gotMeta)
 	}
 	if gotMeta["x-valid"] != "ok" {
 		t.Fatalf("missing x-valid: %+v", gotMeta)
@@ -692,5 +708,81 @@ func TestConnectStripPrefixMountAndTLSPropagation(t *testing.T) {
 	}
 	if st := ta.tls.Load(); st == nil || st.Version != tls.VersionTLS13 {
 		t.Fatalf("expected TLS 1.3 state in interceptor re-auth, got %+v", st)
+	}
+}
+
+func TestConnectMapperOverridesDirectErrorAndAuthMasksNotFound(t *testing.T) {
+	mapper := func(error) *contract.Error {
+		return contract.NewError(contract.KindInvalidArgument, "MAPPED", "mapped")
+	}
+	ce := ToConnectError(connect.NewError(connect.CodeNotFound, errors.New("raw")), mapper)
+	if ce.Code() != connect.CodeInvalidArgument {
+		t.Fatalf("expected mapper to override direct *connect.Error, got %v", ce)
+	}
+
+	a := adapter(t,
+		WithAuthenticator(failingAuth{err: contract.NewError(contract.KindNotFound, "NO_USER", "alice missing")}),
+		WithProcedurePolicy(proc, ProcedurePolicy{Policy: contract.PolicyRequireAuth}),
+	)
+	_, err := a.authorize(t.Context(), proc, http.Header{}, "127.0.0.1:1234", nil)
+	if out := ToConnectError(err, nil); out.Code() != connect.CodeUnauthenticated || strings.Contains(out.Message(), "alice") {
+		t.Fatalf("expected KindNotFound masked to Unauthenticated, got %v", out)
+	}
+
+	a2 := adapter(t,
+		WithAuthenticator(failingAuth{err: contract.NewError(contract.KindUnavailable, "JWKS_DOWN", "10.0.1.55")}),
+		WithProcedurePolicy(proc, ProcedurePolicy{Policy: contract.PolicyRequireAuth}),
+	)
+	_, err = a2.authorize(t.Context(), proc, http.Header{}, "127.0.0.1:1234", nil)
+	if out := ToConnectError(err, nil); out.Code() != connect.CodeUnavailable || out.Message() != "service unavailable" {
+		t.Fatalf("expected sanitized Unavailable, got %v", out)
+	}
+}
+
+func TestConnectMountCallerOptsCannotOverrideMandatoryAndStreamDeadlines(t *testing.T) {
+	a := adapter(t, WithProcedurePolicy(proc, ProcedurePolicy{Policy: contract.PolicyPublic}))
+	s, err := httpx.New(
+		httpx.WithAddr("127.0.0.1:0"),
+		httpx.WithReadTimeout(80*time.Millisecond),
+		httpx.WithWriteTimeout(80*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := connect.NewServerStreamHandler(proc, func(ctx context.Context, _ *connect.Request[str], stream *connect.ServerStream[str]) error {
+		time.Sleep(150 * time.Millisecond)
+		return stream.Send(wrapperspb.String("after-timeout"))
+	}, a.HandlerOptions()...)
+	// Caller attempts to inject RequireAuth and small MaxBodyBytes; mandatory options must win.
+	if err := a.Mount(s, "/demo.Echo/", h, httpx.RequireAuth(), httpx.MaxBodyBytes(1)); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s)
+	defer ts.Close()
+	// Also test real httpx socket deadlines via Bind+Serve.
+	addr, err := s.Bind(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("serve panic: %v", r)
+			}
+		}()
+		_ = s.Serve(t.Context())
+	})
+	defer func() {
+		_ = s.Drain(t.Context())
+		wg.Wait()
+	}()
+	stream, err := connect.NewClient[str, str](http.DefaultClient, "http://"+addr.Addr+proc).
+		CallServerStream(t.Context(), connect.NewRequest(wrapperspb.String("go")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stream.Receive() || stream.Msg().Value != "after-timeout" {
+		t.Fatalf("stream severed by server deadline: err=%v", stream.Err())
 	}
 }

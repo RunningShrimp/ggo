@@ -63,25 +63,26 @@ type jsonErrorCodec struct{}
 
 func redactErrorWire(ce *contract.Error) (code, msg, hint string, fields []contract.FieldViolation) {
 	kind := ce.Kind()
-	if kind.Public() && kind != contract.KindUnavailable {
+	if kind.Public() {
 		return ce.Code(), ce.Message(), ce.Hint(), ce.Fields()
 	}
 	switch ce.Code() {
 	case "SERVICE_MISCONFIGURED":
-		return "SERVICE_MISCONFIGURED", "service misconfigured", "", nil
+		return ce.Code(), "service misconfigured", "", nil
 	case "REQUEST_CANCELED":
-		return "REQUEST_CANCELED", "request canceled", "", nil
+		return ce.Code(), "request canceled", "", nil
 	case "GATEWAY_TIMEOUT":
-		return "GATEWAY_TIMEOUT", "gateway timeout", "", nil
-	default:
-		if kind == contract.KindUnavailable {
-			return kind.DefaultCode(), "service unavailable", "", nil
-		}
-		return kind.DefaultCode(), "internal server error", "", nil
+		return ce.Code(), "gateway timeout", "", nil
 	}
+	if kind == contract.KindUnavailable {
+		return kind.DefaultCode(), "service unavailable", "", nil
+	}
+	return kind.DefaultCode(), "internal server error", "", nil
 }
 
-func (jsonErrorCodec) EncodeError(w http.ResponseWriter, _ *http.Request, ce *contract.Error, status int, reqID, traceID string) error {
+func (jsonErrorCodec) EncodeError(
+	w http.ResponseWriter, _ *http.Request, ce *contract.Error, status int, reqID, traceID string,
+) error {
 	if ce == nil {
 		ce = contract.NewError(contract.KindInternal, "", "internal server error")
 	}

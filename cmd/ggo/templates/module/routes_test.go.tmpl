@@ -2,17 +2,30 @@ package httpx
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	corecontract "github.com/RunningShrimp/ggo/core/contract"
 	corehttpx "github.com/RunningShrimp/ggo/core/httpx"
 	"{{.Module}}/internal/modules/{{.Name}}/adapter/sqlrepo"
 	"{{.Module}}/internal/modules/{{.Name}}/app"
 )
 
+type testVerifier struct{}
+
+func (testVerifier) Verify(_ context.Context, r *http.Request) (corecontract.Principal, error) {
+	user := r.Header.Get("X-Test-User")
+	if user == "" {
+		return corecontract.Principal{}, corecontract.NewError(corecontract.KindUnauthenticated, "", "missing user")
+	}
+	return corecontract.Principal{Subject: user}, nil
+}
+
 func TestRoutes(t *testing.T) {
-	srv, err := corehttpx.New(corehttpx.WithName("{{.Name}}-test"))
+	srv, err := corehttpx.New(corehttpx.WithName("{{.Name}}-test"), corehttpx.WithAuthVerifier(testVerifier{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,12 +36,19 @@ func TestRoutes(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/{{.Name}}s", bytes.NewBufferString(`{"name":"demo"}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Test-User", "demo-user")
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || created.ID == "" {
+		t.Fatalf("POST decode=%v body=%s", err, rec.Body.String())
+	}
 	recGet := httptest.NewRecorder()
-	srv.ServeHTTP(recGet, httptest.NewRequest(http.MethodGet, "/v1/{{.Name}}s/{{.Name}}-1", nil))
+	srv.ServeHTTP(recGet, httptest.NewRequest(http.MethodGet, "/v1/{{.Name}}s/"+created.ID, nil))
 	if recGet.Code != http.StatusOK {
 		t.Fatalf("GET status=%d body=%s", recGet.Code, recGet.Body.String())
 	}

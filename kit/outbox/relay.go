@@ -9,7 +9,9 @@ import (
 	"log/slog"
 	randv2 "math/rand/v2"
 	"os"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RunningShrimp/ggo/core/contract"
@@ -28,138 +30,79 @@ type Relay struct {
 	now                                    func() time.Time
 	rand                                   func(int64) int64
 	log                                    *slog.Logger
+	seq                                    atomic.Uint64
 }
 
 // RelayOption configures a Relay.
 type RelayOption func(*Relay) error
 
 // WithStore sets the outbox Store polled by Relay.
-func WithStore(v Store) RelayOption {
-	return func(r *Relay) error {
-		r.store = v
-		return nil
-	}
-}
+func WithStore(v Store) RelayOption { return func(r *Relay) error { r.store = v; return nil } }
 
 // WithPublisher sets the destination spi.Publisher.
 func WithPublisher(v spi.Publisher) RelayOption {
-	return func(r *Relay) error {
-		r.pub = v
-		return nil
-	}
+	return func(r *Relay) error { r.pub = v; return nil }
 }
 
 // WithOwnerID overrides the default hostname-based lease owner ID.
 func WithOwnerID(v string) RelayOption {
-	return func(r *Relay) error {
+	return contract.CheckedOption(strings.TrimSpace(v) != "", "outbox: owner ID must be non-empty", func(r *Relay) {
 		r.owner = v
-		return nil
-	}
+	})
 }
 
 // WithPollInterval sets the idle delay between incomplete batches.
 func WithPollInterval(v time.Duration) RelayOption {
-	return func(r *Relay) error {
-		r.interval = v
-		return nil
-	}
+	return func(r *Relay) error { r.interval = v; return nil }
 }
 
 // WithBatchSize sets the maximum number of records leased per Flush.
-func WithBatchSize(v int) RelayOption {
-	return func(r *Relay) error {
-		r.batch = v
-		return nil
-	}
-}
+func WithBatchSize(v int) RelayOption { return func(r *Relay) error { r.batch = v; return nil } }
 
 // WithLeaseTTL sets how long claimed records remain leased to this relay.
-func WithLeaseTTL(v time.Duration) RelayOption {
-	return func(r *Relay) error {
-		r.ttl = v
-		return nil
-	}
-}
+func WithLeaseTTL(v time.Duration) RelayOption { return func(r *Relay) error { r.ttl = v; return nil } }
 
 // WithPublishTimeout sets the per-record publish timeout.
 func WithPublishTimeout(v time.Duration) RelayOption {
-	return func(r *Relay) error {
-		r.publish = v
-		return nil
-	}
+	return func(r *Relay) error { r.publish = v; return nil }
 }
 
 // WithAckTimeout sets the detached timeout used to settle store state.
 func WithAckTimeout(v time.Duration) RelayOption {
-	return func(r *Relay) error {
-		r.ack = v
-		return nil
-	}
+	return func(r *Relay) error { r.ack = v; return nil }
 }
 
 // WithBaseBackoff sets the initial retry backoff delay.
 func WithBaseBackoff(v time.Duration) RelayOption {
-	return func(r *Relay) error {
-		r.base = v
-		return nil
-	}
+	return func(r *Relay) error { r.base = v; return nil }
 }
 
 // WithMaxBackoff caps exponential retry backoff.
 func WithMaxBackoff(v time.Duration) RelayOption {
-	return func(r *Relay) error {
-		r.cap = v
-		return nil
-	}
+	return func(r *Relay) error { r.cap = v; return nil }
 }
 
 // WithMaxAttempts sets the fallback max attempt count when a record leaves it zero.
-func WithMaxAttempts(v int) RelayOption {
-	return func(r *Relay) error {
-		r.attempts = v
-		return nil
-	}
-}
+func WithMaxAttempts(v int) RelayOption { return func(r *Relay) error { r.attempts = v; return nil } }
 
 // WithConcurrency sets how many records in a claimed batch publish concurrently.
-func WithConcurrency(v int) RelayOption {
-	return func(r *Relay) error {
-		r.parallel = v
-		return nil
-	}
-}
+func WithConcurrency(v int) RelayOption { return func(r *Relay) error { r.parallel = v; return nil } }
 
 // WithOnDeadLetter installs a callback invoked after a record enters dead_letter.
 func WithOnDeadLetter(v func(context.Context, Record, error)) RelayOption {
-	return func(r *Relay) error {
-		r.dead = v
-		return nil
-	}
+	return func(r *Relay) error { r.dead = v; return nil }
 }
 
 // WithClock overrides the clock used for leasing, retries, and acks.
-func WithClock(v func() time.Time) RelayOption {
-	return func(r *Relay) error {
-		r.now = v
-		return nil
-	}
-}
+func WithClock(v func() time.Time) RelayOption { return func(r *Relay) error { r.now = v; return nil } }
 
 // WithRand overrides the jitter source used for retry backoff.
 func WithRand(v func(int64) int64) RelayOption {
-	return func(r *Relay) error {
-		r.rand = v
-		return nil
-	}
+	return func(r *Relay) error { r.rand = v; return nil }
 }
 
 // WithLogger sets the logger used for flush and dead-letter callback errors.
-func WithLogger(v *slog.Logger) RelayOption {
-	return func(r *Relay) error {
-		r.log = v
-		return nil
-	}
-}
+func WithLogger(v *slog.Logger) RelayOption { return func(r *Relay) error { r.log = v; return nil } }
 
 // NewRelay constructs and validates a Relay.
 func NewRelay(opts ...RelayOption) (*Relay, error) {
@@ -170,7 +113,7 @@ func NewRelay(opts ...RelayOption) (*Relay, error) {
 	var id [8]byte
 	_, _ = rand.Read(id[:])
 	r := &Relay{
-		owner:    fmt.Sprintf("%s-%x", name, id),
+		owner:    name,
 		batch:    32,
 		parallel: 1,
 		attempts: 8,
@@ -187,7 +130,11 @@ func NewRelay(opts ...RelayOption) (*Relay, error) {
 	if err := contract.ApplyOptions(r, opts, "outbox: nil option"); err != nil {
 		return nil, err
 	}
-	if contract.IsNil(r.store) || contract.IsNil(r.pub) || r.log == nil || r.owner == "" ||
+	if strings.TrimSpace(r.owner) == "" {
+		return nil, errors.New("outbox: owner ID must be non-empty")
+	}
+	r.owner = fmt.Sprintf("%s-%x", r.owner, id)
+	if contract.IsNil(r.store) || contract.IsNil(r.pub) || r.log == nil ||
 		r.now == nil || r.rand == nil || r.batch > 1000 || r.parallel > r.batch ||
 		min(r.parallel, r.attempts) <= 0 || min(r.interval, r.base, r.publish, r.ack) <= 0 ||
 		r.ttl <= r.ack || r.publish > r.ttl-r.ack || r.cap < r.base {
@@ -240,7 +187,8 @@ func (r *Relay) run(ctx context.Context, stop <-chan struct{}) error {
 // Flush isolates each record and waits for the entire claimed batch. A
 // successful retry or dead-letter transition is a settled delivery.
 func (r *Relay) Flush(ctx context.Context) (published, retried, deadLettered int, err error) {
-	rows, err := r.store.Claim(ctx, ClaimRequest{r.owner, r.batch, r.ttl, r.now()})
+	claimOwner := fmt.Sprintf("%s:%d", r.owner, r.seq.Add(1))
+	rows, err := r.store.Claim(ctx, ClaimRequest{claimOwner, r.batch, r.ttl, r.now()})
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -248,8 +196,13 @@ func (r *Relay) Flush(ctx context.Context) (published, retried, deadLettered int
 	var mu sync.Mutex
 	for i := range min(r.parallel, len(rows)) {
 		wg.Go(func() {
+			defer func() {
+				if p := recover(); p != nil {
+					r.log.ErrorContext(ctx, "outbox: relay worker panic", "panic", p)
+				}
+			}()
 			for j := i; j < len(rows); j += r.parallel {
-				status, cause := r.deliver(ctx, rows[j])
+				status, cause := r.deliver(ctx, rows[j], claimOwner)
 				mu.Lock()
 				switch status {
 				case StatusPublished:
@@ -277,7 +230,7 @@ func guarded(fn func() error) (err error) {
 	return fn()
 }
 
-func (r *Relay) deliver(ctx context.Context, m Record) (status Status, err error) {
+func (r *Relay) deliver(ctx context.Context, m Record, owner string) (status Status, err error) {
 	err = guarded(func() error {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -300,7 +253,7 @@ func (r *Relay) deliver(ctx context.Context, m Record) (status Status, err error
 		now := r.now()
 		if cause == nil {
 			status = StatusPublished
-			return r.store.MarkPublished(ack, m.ID, r.owner, now)
+			return r.store.MarkPublished(ack, m.ID, owner, now)
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -308,7 +261,7 @@ func (r *Relay) deliver(ctx context.Context, m Record) (status Status, err error
 		n := m.Attempts + 1
 		if n >= cmp.Or(m.MaxAttempts, r.attempts) {
 			status = StatusDeadLetter
-			if e := r.store.MarkDeadLetter(ack, m.ID, r.owner, n, cause.Error(), now); e != nil {
+			if e := r.store.MarkDeadLetter(ack, m.ID, owner, n, cause.Error(), now); e != nil {
 				return e
 			}
 			if r.dead != nil {
@@ -325,7 +278,7 @@ func (r *Relay) deliver(ctx context.Context, m Record) (status Status, err error
 		}
 		status = StatusPending
 		nextAt := now.Add(time.Duration(r.rand(int64(delay))))
-		return r.store.Reschedule(ack, m.ID, r.owner, n, nextAt, cause.Error())
+		return r.store.Reschedule(ack, m.ID, owner, n, nextAt, cause.Error())
 	})
 	if err != nil {
 		status = ""

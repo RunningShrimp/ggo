@@ -16,7 +16,7 @@ func Register(s *corehttpx.Server, svc *app.Service) {
 	v1 := s.Group("/v1")
 	corehttpx.Post(v1, "/{{.Name}}s", func(ctx context.Context, req contract.CreateReq) (contract.View, error) {
 		return svc.Create(ctx, req)
-	}, corehttpx.Public(), corehttpx.SuccessStatus(http.StatusCreated))
+	}, corehttpx.RequireAuth(), corehttpx.SuccessStatus(http.StatusCreated))
 	corehttpx.Get(v1, "/{{.Name}}s/{id}", func(ctx context.Context, req contract.GetReq) (contract.View, error) {
 		view, err := svc.Get(ctx, req.ID)
 		if errors.Is(err, domain.ErrNotFound) {

@@ -108,11 +108,24 @@ func TestAPIKeyZeroValueConcurrencyDuplicatesAndRBACEdges(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 16 {
 		wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("rotate panic: %v", r)
+				}
+			}()
 			k := "concurrent-rotate-key-" + strings.Repeat("a", 8) + string(rune('0'+(i%10)))
 			_ = zero.Rotate(auth.WithKey(auth.APIKeyEntry{Key: k, Subject: "svc"}))
 		})
 	}
 	wg.Wait()
+
+	// Oversized key (> 4096 bytes) rejected before SHA-256 hashing.
+	if _, err := zero.Authenticate(t.Context(), contract.Credentials{
+		Scheme: "apiKey",
+		Token:  strings.Repeat("x", 4097),
+	}); !errors.Is(err, auth.ErrUnauthenticated) {
+		t.Fatalf("oversized key err = %v, want ErrUnauthenticated", err)
+	}
 
 	// Reject whitespace-only header, both Key+Digest, and duplicate key/digest.
 	if _, err := auth.NewAPIKeyVerifier(

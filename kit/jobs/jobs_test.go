@@ -113,7 +113,10 @@ func TestPoolDrainWakesRetryBackoffPromptly(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := pool.Register("flaky", func(context.Context, jobs.Job) error {
-		started <- struct{}{}
+		select {
+		case started <- struct{}{}:
+		default:
+		}
 		return errors.New("retry me")
 	}); err != nil {
 		t.Fatal(err)
@@ -420,5 +423,93 @@ func TestPoolNilContextCancelSkipsQueuedAndPreservesPrincipalTenant(t *testing.T
 			"principal/tenant mismatch: meta=%v/%q subj=%q tenant=%q tenantOnly=%q",
 			metaHasPrincipal, metaSubj, gotSubj, gotTenant, gotTenantOnly,
 		)
+	}
+}
+
+func TestPoolDuplicateServeDrainRetryAndDroppedCallback(t *testing.T) {
+	var attempts atomic.Int32
+	var dropped atomic.Int32
+	pool, err := jobs.NewPool(
+		jobs.WithConcurrency(1),
+		jobs.WithQueueSize(4),
+		jobs.WithDrainTimeout(time.Second),
+		jobs.WithRetryBaseDelay(time.Second),
+		jobs.WithOnError(func(j jobs.Job, err error, dead bool) {
+			if j.Type == "queued_drop" && dead && errors.Is(err, context.Canceled) {
+				dropped.Add(1)
+			}
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	if err := pool.Register("retry_on_drain", func(context.Context, jobs.Job) error {
+		if attempts.Add(1) == 1 {
+			close(started)
+			return errors.New("transient")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- pool.Serve(ctx) }()
+	if err := pool.Enqueue(ctx, jobs.Job{Type: "retry_on_drain", MaxRetries: 2}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	// Duplicate Serve returns error.
+	if err := pool.Serve(ctx); err == nil {
+		t.Fatal("expected duplicate Serve error")
+	}
+	// Already-accepted job retries and succeeds within Drain budget.
+	if err := pool.Drain(t.Context()); err != nil {
+		t.Fatalf("Drain failed: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Serve failed: %v", err)
+	}
+	if attempts.Load() != 2 {
+		t.Fatalf("expected retry during Drain, attempts=%d", attempts.Load())
+	}
+
+	// Unread buffered jobs report onError(job, drainCtx.Err(), true) on Drain timeout.
+	p2, err := jobs.NewPool(
+		jobs.WithConcurrency(1),
+		jobs.WithQueueSize(4),
+		jobs.WithDrainTimeout(20*time.Millisecond),
+		jobs.WithOnError(func(j jobs.Job, err error, dead bool) {
+			if j.Type == "queued_drop" && dead && errors.Is(err, context.Canceled) {
+				dropped.Add(1)
+			}
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2 := make(chan struct{})
+	_ = p2.Register("hold", func(ctx context.Context, _ jobs.Job) error {
+		close(s2)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	_ = p2.Register("queued_drop", func(context.Context, jobs.Job) error { return nil })
+	_ = p2.Enqueue(t.Context(), jobs.Job{Type: "hold"})
+	_ = p2.Enqueue(t.Context(), jobs.Job{Type: "queued_drop"})
+	_ = p2.Enqueue(t.Context(), jobs.Job{Type: "queued_drop"})
+	ctx2, cancel2 := context.WithCancel(t.Context())
+	defer cancel2()
+	done2 := make(chan error, 1)
+	go func() { done2 <- p2.Serve(ctx2) }()
+	<-s2
+	if err := p2.Drain(t.Context()); err == nil {
+		t.Fatal("expected Drain timeout")
+	}
+	<-done2
+	if dropped.Load() != 2 {
+		t.Fatalf("expected 2 unread buffered jobs reported via onError, got %d", dropped.Load())
 	}
 }

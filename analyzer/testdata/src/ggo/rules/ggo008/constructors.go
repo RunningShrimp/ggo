@@ -7,6 +7,7 @@ type widget struct{}
 type WidgetOption func(*widget) error
 
 type BadOpt func(*widget)
+type BadOpt2 func(*widget, int) error
 
 func New(opts ...WidgetOption) (*widget, error) { return &widget{}, nil }
 
@@ -17,6 +18,10 @@ func NewGoodCtx(ctx context.Context, opts ...WidgetOption) (*widget, error) {
 }
 
 func NewBadOpt(opts ...BadOpt) (*widget, error) { // want `constructor NewBadOpt returns error without functional options`
+	return &widget{}, nil
+}
+
+func NewBadOpt2(opts ...BadOpt2) (*widget, error) { // want `constructor NewBadOpt2 returns error without functional options`
 	return &widget{}, nil
 }
 

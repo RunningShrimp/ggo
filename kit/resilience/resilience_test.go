@@ -528,11 +528,12 @@ func TestRetryNilFnCircuitOpenAndRetryStatusWithCustomPredicate(t *testing.T) {
 	var hits atomic.Int32
 	base := rtFunc(func(r *http.Request) (*http.Response, error) {
 		if hits.Add(1) == 1 {
-			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody, Header: make(http.Header), Request: r}, nil
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader("down")), Header: make(http.Header), Request: r}, nil
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: make(http.Header), Request: r}, nil
 	})
-	rt, err := resilience.OutboundRoundTripper(base, resilience.WithOutboundRetry(
+	// Custom predicate returning false for HTTPStatusError must prevent draining/retrying 503.
+	rtNoRetry, err := resilience.OutboundRoundTripper(base, resilience.WithOutboundRetry(
 		resilience.WithIdempotent(true),
 		resilience.WithMaxAttempts(2),
 		resilience.WithBaseDelay(0),
@@ -542,12 +543,37 @@ func TestRetryNilFnCircuitOpenAndRetryStatusWithCustomPredicate(t *testing.T) {
 		t.Fatal(err)
 	}
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com", nil)
-	resp, err := rt.RoundTrip(req)
+	resp, err := rtNoRetry.RoundTrip(req)
 	if resp != nil && resp.Body != nil {
+		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
+		if string(body) != "down" {
+			t.Fatalf("503 body drained despite custom predicate returning false: %q", body)
+		}
 	}
-	if err != nil || resp.StatusCode != http.StatusOK || hits.Load() != 2 {
-		t.Fatalf("503 not retried with custom predicate: hits=%d resp=%v err=%v", hits.Load(), resp, err)
+	if err != nil || resp.StatusCode != http.StatusServiceUnavailable || hits.Load() != 1 {
+		t.Fatalf("custom predicate ignored for 503: hits=%d resp=%v err=%v", hits.Load(), resp, err)
+	}
+	// Custom predicate matching HTTPStatusError retries 503.
+	hits.Store(0)
+	rtYesRetry, err := resilience.OutboundRoundTripper(base, resilience.WithOutboundRetry(
+		resilience.WithIdempotent(true),
+		resilience.WithMaxAttempts(2),
+		resilience.WithBaseDelay(0),
+		resilience.WithIsRetryable(func(e error) bool {
+			se, ok := errors.AsType[*resilience.HTTPStatusError](e)
+			return ok && se.StatusCode == http.StatusServiceUnavailable
+		}),
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2, err := rtYesRetry.RoundTrip(req)
+	if resp2 != nil && resp2.Body != nil {
+		_ = resp2.Body.Close()
+	}
+	if err != nil || resp2.StatusCode != http.StatusOK || hits.Load() != 2 {
+		t.Fatalf("503 not retried with matching custom predicate: hits=%d resp=%v err=%v", hits.Load(), resp2, err)
 	}
 }
 
@@ -620,6 +646,11 @@ func TestBreakerDefaultMinRequestsNilValidationAndOrderedNotifications(t *testin
 	for i := range 20 {
 		i := i
 		wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("breaker goroutine panic: %v", r)
+				}
+			}()
 			for range 10 {
 				time.Sleep(2 * time.Millisecond)
 				_ = ob.Execute(t.Context(), func(context.Context) error {
@@ -870,5 +901,86 @@ func TestRetryAndOutboundHardening(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type rwBody struct {
+	io.Reader
+	wrote bool
+}
+
+func (b *rwBody) Write(p []byte) (int, error) { b.wrote = true; return len(p), nil }
+func (b *rwBody) Close() error                { return nil }
+
+func TestBreakerCanceledContextAnd101ReadWriteCloserAndIPv6Zone(t *testing.T) {
+	// Canceled context must not trip closed breaker or consume half-open probe slot.
+	cb, err := resilience.NewCircuitBreaker(
+		resilience.WithFailureThreshold(1),
+		resilience.WithOpenTimeout(5*time.Millisecond),
+		resilience.WithProbeLimit(1),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1, cancel1 := context.WithCancel(t.Context())
+	if err := cb.Execute(c1, func(context.Context) error {
+		cancel1()
+		return context.Canceled
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled err, got %v", err)
+	}
+	if cb.State() != "closed" {
+		t.Fatalf("canceled call tripped breaker: %s", cb.State())
+	}
+	_ = cb.Execute(t.Context(), func(context.Context) error { return errors.New("boom") })
+	time.Sleep(10 * time.Millisecond)
+	c2, cancel2 := context.WithCancel(t.Context())
+	_ = cb.Execute(c2, func(context.Context) error {
+		cancel2()
+		return context.Canceled
+	})
+	if cb.State() != "half_open" {
+		t.Fatalf("canceled half-open probe changed state to %s, want half_open", cb.State())
+	}
+	if err := cb.Execute(t.Context(), func(context.Context) error { return nil }); err != nil {
+		t.Fatalf("canceled probe leaked probe slot: %v", err)
+	}
+
+	// 101 Switching Protocols preserves io.ReadWriteCloser when WithAttemptTimeout wraps body.
+	raw := &rwBody{Reader: strings.NewReader("")}
+	rt, err := resilience.OutboundRoundTripper(rtFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusSwitchingProtocols,
+			Body:       raw,
+			Header:     make(http.Header),
+			Request:    r,
+		}, nil
+	}), resilience.WithAttemptTimeout(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com", nil)
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	rw, ok := resp.Body.(io.ReadWriteCloser)
+	if !ok {
+		t.Fatalf("101 resp.Body lost io.ReadWriteCloser: %T", resp.Body)
+	}
+	_, _ = rw.Write([]byte("ping"))
+	_ = rw.Close()
+	if !raw.wrote {
+		t.Fatal("101 write did not reach underlying ReadWriteCloser")
+	}
+
+	// IPv6 zone identifier handled by ClientIP via netip.ParseAddr + WithZone("").
+	_, cidr, _ := net.ParseCIDR("fe80::/10")
+	xr := httptest.NewRequest("GET", "/", nil)
+	xr.RemoteAddr = "[fe80::1%eth0]:8080"
+	xr.Header.Set("X-Forwarded-For", "2001:db8::9%eth0, fe80::2%eth0")
+	if got := resilience.ClientIP(xr, []*net.IPNet{cidr}); got != "2001:db8::9" {
+		t.Fatalf("ClientIP IPv6 zone = %q, want 2001:db8::9", got)
 	}
 }

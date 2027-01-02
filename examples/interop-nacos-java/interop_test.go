@@ -1,5 +1,5 @@
 // Package interop_nacos_java implements the REQ-ECO-011 interoperability drill
-// between gGo (contrib/config/nacos, contrib/registry/nacos, contrib/obs/otel,
+// between gGo (contrib/nacos/config, contrib/nacos/registry, contrib/obs/otel,
 // kit/config.Dynamic[T], core/host, core/httpx) and a Nacos v2 HTTP + Spring Cloud
 // Alibaba wire-protocol simulator (httptest.Server).
 //
@@ -26,9 +26,9 @@ import (
 	"testing"
 	"time"
 
-	nacosconfig "github.com/RunningShrimp/ggo/contrib/config/nacos"
+	nacosconfig "github.com/RunningShrimp/ggo/contrib/nacos/config"
+	nacosregistry "github.com/RunningShrimp/ggo/contrib/nacos/registry"
 	otelobs "github.com/RunningShrimp/ggo/contrib/obs/otel"
-	nacosregistry "github.com/RunningShrimp/ggo/contrib/registry/nacos"
 	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
 	"github.com/RunningShrimp/ggo/core/httpx"
@@ -379,7 +379,7 @@ func TestNacosJavaInteropDrill(t *testing.T) {
 		Namespace: "prod",
 		Group:     "ORDER_GROUP",
 		Cluster:   "zone-go",
-		Version:   "v1.6.0",
+		Version:   "v1.8.0",
 		Weight:    2.0,
 		Ephemeral: true,
 		Metadata:  map[string]string{"protocol": "http"},

@@ -21,7 +21,7 @@ cleanup_ci() {
 }
 trap cleanup_ci EXIT
 
-ROOT_MODULE=$(GOWORK=off go list -m)
+ROOT_MODULE=$(GOWORK=off go list -C "$ROOT/core" -m | sed 's|/core$||')
 MODLIST_CI="$TMPDIR_CI/modules.txt"
 go list -m -f '{{.Dir}}' > "$MODLIST_CI"
 MODULE_DIRS=()
@@ -59,9 +59,6 @@ main() {
   mkdir -p "$TMPDIR_CI/build"
   for dir in "${MODULE_DIRS[@]}"; do
     echo "--- build $(rel_dir "$dir") ---"
-    # Passing -o <dir>/ when a module contains main packages prevents
-    # `go build ./...` from writing ./loadgen into the repo root when the
-    # root module holds only a single main package.
     if (cd "$dir" && go list -f '{{.Name}}' ./...) | grep -qx main; then
       (cd "$dir" && go build -o "$TMPDIR_CI/build/" ./...)
     else
@@ -126,11 +123,67 @@ main() {
   echo; echo "=== dep: harness not in core ==="
   test -z "$(go list -deps "${ROOT_MODULE}/core/..." | grep -E "^${ROOT_MODULE}/(testkit|analyzer|cmd)(/|$)")"
 
-  echo; echo "=== dep: core zero unsafe ==="
-  go list -f '{{range .Imports}}{{println .}}{{end}}{{range .TestImports}}{{println .}}{{end}}{{range .XTestImports}}{{println .}}{{end}}' ./core/... > "$TMPDIR_CI/imports"
-  if grep -x unsafe "$TMPDIR_CI/imports"; then return 1; fi
+  echo; echo "=== dep: core unsafe confined to httpx/bind.go ==="
+  go list -f '{{range .Imports}}{{println .}}{{end}}' ./core/contract ./core/spi ./core/host > "$TMPDIR_CI/core_non_httpx_imports"
+  if grep -x unsafe "$TMPDIR_CI/core_non_httpx_imports"; then return 1; fi
+  go list -f '{{range .TestImports}}{{println .}}{{end}}{{range .XTestImports}}{{println .}}{{end}}' ./core/... > "$TMPDIR_CI/core_test_imports"
+  if grep -x unsafe "$TMPDIR_CI/core_test_imports"; then return 1; fi
+  python3 - "$ROOT" <<'PY'
+import re, sys
+from pathlib import Path
 
-  echo; echo "=== LOC: amendment A-5 ==="
+root = Path(sys.argv[1])
+allowed = root / "core/httpx/bind.go"
+def strip_comments(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            while i < n and src[i] != "\n":
+                i += 1
+        elif c == "/" and i + 1 < n and src[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (src[i] == "*" and src[i + 1] == "/"):
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            i += 2
+        elif c == "`":
+            out.append(c); i += 1
+            while i < n and src[i] != "`":
+                out.append(src[i]); i += 1
+            if i < n:
+                out.append(src[i]); i += 1
+        elif c == '"':
+            out.append(c); i += 1
+            while i < n and src[i] != '"':
+                if src[i] == "\\" and i + 1 < n:
+                    out.append(src[i:i+2]); i += 2
+                else:
+                    out.append(src[i]); i += 1
+            if i < n:
+                out.append(src[i]); i += 1
+        else:
+            out.append(c); i += 1
+    return "".join(out)
+
+bad = []
+for path in sorted((root / "core").rglob("*.go")):
+    if path == allowed:
+        continue
+    code = strip_comments(path.read_text(encoding="utf-8"))
+    if re.search(r'(?m)^\s*import\s+(?:[A-Za-z_.]\w*\s+)?"unsafe"\s*(?:;|$)', code):
+        bad.append(str(path.relative_to(root)))
+        continue
+    for blk in re.finditer(r'(?ms)^\s*import\s*\((.*?)\)', code):
+        if re.search(r'(?m)^\s*(?:[A-Za-z_.]\w*\s+)?"unsafe"\s*(?:;|$)', blk.group(1)):
+            bad.append(str(path.relative_to(root)))
+            break
+if bad:
+    raise SystemExit("unexpected unsafe import outside core/httpx/bind.go: " + ", ".join(bad))
+PY
+
+  echo; echo "=== LOC: amendment A-6 ==="
   python3 scripts/check_loc.py
   echo; echo "=== dep: GOWORK=off per-module ==="
   python3 scripts/check_modules.py --standalone

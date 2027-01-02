@@ -318,12 +318,17 @@ func (s *Service) emit(ctx context.Context, topic string, o *domain.Order, now t
 	if err != nil {
 		return fmt.Errorf("order/app: marshal outbox: %w", err)
 	}
+	evtID := fmt.Sprintf("evt-%s-%s", o.ID, topic)
+	idemKey := evtID
+	if o.IdempotencyKey != "" {
+		idemKey = o.IdempotencyKey + ":" + topic
+	}
 	return s.outbox.Write(ctx, domain.OutboxEvent{
-		ID:             fmt.Sprintf("evt-%s-%s", o.ID, topic),
+		ID:             evtID,
 		AggregateID:    o.ID,
 		Tenant:         o.Tenant,
 		Topic:          topic,
-		IdempotencyKey: o.IdempotencyKey,
+		IdempotencyKey: idemKey,
 		Payload:        payload,
 		CreatedAt:      now,
 	})

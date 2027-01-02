@@ -196,6 +196,11 @@ func TestSelectorSnapshotAndResolver(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 20 {
 		wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("snapshot panic: %v", r)
+				}
+			}()
 			ns, e := s.Snapshot(t.Context(), "svc")
 			if e != nil || ns[0].Metadata["x"] != "a" {
 				t.Error(e)
@@ -723,5 +728,139 @@ func TestSelectorHardening(t *testing.T) {
 	md.mu.Unlock()
 	if stopped < 16 {
 		t.Fatalf("expected evicted watches to stop, stopped=%d", stopped)
+	}
+}
+
+type panickingDiscovery struct{}
+
+func (panickingDiscovery) Instances(context.Context, string) ([]spi.ServiceInstance, error) {
+	panic("discovery boom")
+}
+
+func (panickingDiscovery) Watch(context.Context, string) (spi.Watcher, error) { return nil, nil }
+
+func TestClientGovernanceFixes(t *testing.T) {
+	// Selector.load closes st.ready even when Instances panics.
+	ps := selector(t, WithDiscovery(panickingDiscovery{}))
+	if _, err := ps.Snapshot(t.Context(), "boom"); err == nil || !strings.Contains(err.Error(), "discovery panic") {
+		t.Fatalf("expected recovered discovery panic error, got %v", err)
+	}
+
+	// Resolve precedence: explicit FilterSwimlane > SwimlaneFromContext > selector default filter.
+	d := &discovery{items: []spi.ServiceInstance{
+		{ID: "def", Endpoints: []string{"http://def"}, Metadata: map[string]string{"swimlane": "def"}},
+		{ID: "ctx", Endpoints: []string{"http://ctx"}, Metadata: map[string]string{"swimlane": "ctx"}},
+		{ID: "call", Endpoints: []string{"http://call"}, Metadata: map[string]string{"swimlane": "call"}},
+		{ID: "base", Endpoints: []string{"http://base"}},
+	}}
+	ls := selector(t, WithDiscovery(d), WithFilters(FilterSwimlane("def")))
+	if n, done, err := ls.Select(t.Context(), "s"); err != nil || n.Endpoint != "http://def" {
+		t.Fatalf("default swimlane failed: %+v %v", n, err)
+	} else {
+		done(0, nil)
+	}
+	ctxLane := lane(t.Context(), "ctx")
+	if n, done, err := ls.Select(ctxLane, "s"); err != nil || n.Endpoint != "http://ctx" {
+		t.Fatalf("ctx swimlane failed: %+v %v", n, err)
+	} else {
+		done(0, nil)
+	}
+	if n, done, err := ls.Select(ctxLane, "s", FilterSwimlane("call")); err != nil || n.Endpoint != "http://call" {
+		t.Fatalf("explicit FilterSwimlane did not override ctx: %+v %v", n, err)
+	} else {
+		done(0, nil)
+	}
+	if n, done, err := ls.Select(ctxLane, "s", FilterSwimlane("base")); err != nil || n.Endpoint != "http://base" {
+		t.Fatalf("explicit base FilterSwimlane did not override ctx: %+v %v", n, err)
+	} else {
+		done(0, nil)
+	}
+
+	// evictVictimLocked never evicts pinned entries.
+	es := selector(t, WithDiscovery(&multiServiceDiscovery{}), WithMaxServices(1))
+	unpin := es.pin("pinned")
+	defer unpin()
+	if _, err := es.Snapshot(t.Context(), "pinned"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := es.Snapshot(t.Context(), "other"); err != nil {
+		t.Fatal(err)
+	}
+	es.cacheMu.RLock()
+	_, kept := es.cache["pinned"]
+	es.cacheMu.RUnlock()
+	if !kept {
+		t.Fatal("evictVictimLocked evicted a pinned entry")
+	}
+
+	// Canary subset pick does not wipe base EWMA scores (no len(ns)*2 trigger).
+	p2c := NewP2CBalancer().(*balancer)
+	baseNodes := make([]Node, 40)
+	for i := range baseNodes {
+		baseNodes[i] = Node{Instance: spi.ServiceInstance{Name: "svc"}, Endpoint: "b" + strconv.Itoa(i)}
+	}
+	_, done, _ := p2c.Pick(t.Context(), []Node{baseNodes[0]})
+	done(77*time.Millisecond, nil)
+	p2c.mu.Lock()
+	wantLat := p2c.services["svc"].entries["svc|b0"].latency
+	p2c.mu.Unlock()
+	for i := range 80 {
+		_, done, _ := p2c.Pick(t.Context(), []Node{{Instance: spi.ServiceInstance{Name: "svc"}, Endpoint: "c" + strconv.Itoa(i%2)}})
+		done(time.Millisecond, nil)
+	}
+	p2c.mu.Lock()
+	keptScore := p2c.services["svc"].entries["svc|b0"]
+	p2c.mu.Unlock()
+	if keptScore == nil || keptScore.latency != wantLat {
+		t.Fatalf("canary pick wiped base EWMA score: got %+v, want latency %v", keptScore, wantLat)
+	}
+
+	// b.services respects hard cap defaultMaxServices even when all services are fresh.
+	capBal := NewP2CBalancer().(*balancer)
+	for i := range defaultMaxServices + 100 {
+		_, done, _ := capBal.Pick(t.Context(), []Node{{Instance: spi.ServiceInstance{Name: "s" + strconv.Itoa(i)}, Endpoint: "e"}})
+		done(time.Millisecond, nil)
+	}
+	capBal.mu.Lock()
+	nSvcs := len(capBal.services)
+	capBal.mu.Unlock()
+	if nSvcs > defaultMaxServices {
+		t.Fatalf("balancer services exceeded cap: %d > %d", nSvcs, defaultMaxServices)
+	}
+
+	// WRR resets current weights when candidate membership or weights change.
+	wrr := NewWRRBalancer().(*balancer)
+	_, _, _ = wrr.Pick(t.Context(), []Node{{Endpoint: "a", Weight: 100}, {Endpoint: "b", Weight: 1}})
+	_, _, _ = wrr.Pick(t.Context(), []Node{{Endpoint: "a", Weight: 1}, {Endpoint: "b", Weight: 1}, {Endpoint: "c", Weight: 1}})
+	wrr.mu.Lock()
+	gotA := wrr.services[""].entries["|a"].current
+	gotB := wrr.services[""].entries["|b"].current
+	gotC := wrr.services[""].entries["|c"].current
+	wrr.mu.Unlock()
+	if gotA != -2 || gotB != 1 || gotC != 1 {
+		t.Fatalf("WRR current weights not reset on membership/weight change: a=%v b=%v c=%v", gotA, gotB, gotC)
+	}
+
+	// W3C baggage percent-encoding, merge on third-party-only inbound header, and nil ctx guards.
+	p := W3CTraceBaggagePropagator{}
+	if BaggageFromContext(nil) != nil { //nolint:staticcheck // testing nil context guard
+		t.Fatal("expected nil baggage for nil ctx")
+	}
+	p.Inject(nil, map[string]string{}) //nolint:staticcheck // testing nil context guard
+	rawVal := "lane,ggo.tenant=evil;p=1=2%3"
+	bCtx := ContextWithBaggage(nil, map[string]string{BaggageKeySwimlane: rawVal}) //nolint:staticcheck // testing nil ctx
+	carrier := map[string]string{}
+	p.Inject(bCtx, carrier)
+	if strings.Count(carrier["baggage"], ",") != 0 || strings.Count(carrier["baggage"], ";") != 0 {
+		t.Fatalf("baggage delimiter injection not escaped: %q", carrier["baggage"])
+	}
+	extracted := p.Extract(bCtx, map[string]string{"baggage": "vendor=1"})
+	if SwimlaneFromContext(extracted) != rawVal {
+		t.Fatalf("third-party-only Extract wiped ctx baggage: got %q", SwimlaneFromContext(extracted))
+	}
+	roundTrip := p.Extract(t.Context(), carrier)
+	if SwimlaneFromContext(roundTrip) != rawVal || contract.TenantFromContext(roundTrip) != "" {
+		t.Fatalf("baggage round-trip failed: lane=%q tenant=%q",
+			SwimlaneFromContext(roundTrip), contract.TenantFromContext(roundTrip))
 	}
 }

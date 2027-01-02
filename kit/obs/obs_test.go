@@ -209,6 +209,26 @@ type strVal string
 
 func (s strVal) String() string { return string(s) }
 
+type jsonSecret struct{ val string }
+
+func (s *jsonSecret) MarshalJSON() ([]byte, error) {
+	return []byte(`{"token":"` + s.val + `"}`), nil
+}
+
+func TestLoggerScrubDoublePointerJSONMarshaler(t *testing.T) {
+	var buf bytes.Buffer
+	l, err := obs.NewLogger(obs.WithServiceName("svc"), obs.WithWriter(&buf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ptr := &jsonSecret{val: "double-ptr-secret"}
+	l.Info("msg", slog.Any("s", &ptr))
+	out := buf.String()
+	if strings.Contains(out, "double-ptr-secret") || !strings.Contains(out, "[REDACTED]") {
+		t.Fatalf("double-pointer json.Marshaler secret not redacted: %s", out)
+	}
+}
+
 func TestLoggerScrubTypesDSNsLevelAndTraceIDs(t *testing.T) {
 	var buf bytes.Buffer
 	l, err := obs.NewLogger(obs.WithServiceName("svc"), obs.WithWriter(&buf))
@@ -364,5 +384,68 @@ func TestLoggerReflectScrubQuotedCredsNormalizationAndTypedNilWriter(t *testing.
 	}
 	if !strings.Contains(out, `"Next":"<cycle>"`) {
 		t.Fatalf("missing cycle marker on self-pointer: %s", out)
+	}
+}
+
+type logValuerGroup struct{}
+
+func (logValuerGroup) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("password", "lv-pw-secret"),
+		slog.String("note", "lv-safe"),
+		slog.String("conn", "mysqluser:mysqlpw@tcp(127.0.0.1:3306)/app"),
+	)
+}
+
+type sneakyStringer struct {
+	Password string
+	User     string
+}
+
+func (sneakyStringer) String() string { return "harmless" }
+
+type opaqueStringer struct {
+	secret string
+}
+
+func (opaqueStringer) String() string { return "safe-opaque" }
+
+type jsonMarshalerErr struct{ token string }
+
+func (j jsonMarshalerErr) Error() string { return "benign error" }
+func (j jsonMarshalerErr) MarshalJSON() ([]byte, error) {
+	return json.Marshal(map[string]string{"token": j.token, "ok": "yes"})
+}
+
+func TestLoggerLogValuerStringerJSONMarshalerAndNewPatterns(t *testing.T) {
+	var buf bytes.Buffer
+	l, err := obs.NewLogger(obs.WithServiceName("svc"), obs.WithWriter(&buf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Info("patterns",
+		slog.Any("lv", logValuerGroup{}),
+		slog.Any("sneaky", sneakyStringer{Password: "sneaky-pw", User: "alice"}),
+		slog.Any("opaque", opaqueStringer{secret: "never-shown"}),
+		slog.Any("jerr", jsonMarshalerErr{token: "jm-tok-secret"}),
+		slog.String("dsn", "postgres://u:p@db/app"),
+		slog.String("mysql", "app:mysecret@tcp(10.0.0.1:3306)/orders"),
+		slog.String("pk", "private_key=abc123"),
+		slog.String("pem", "-----BEGIN RSA PRIVATE KEY-----\nMII..."),
+		slog.String("clean", "plain-public-text"),
+	)
+	out := buf.String()
+	for _, leak := range []string{
+		"lv-pw-secret", "mysqlpw", "sneaky-pw", "never-shown", "jm-tok-secret",
+		"postgres://u:p@db/app", "mysecret", "abc123", "BEGIN RSA PRIVATE KEY",
+	} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("secret %q leaked: %s", leak, out)
+		}
+	}
+	for _, keep := range []string{"lv-safe", "alice", "safe-opaque", "plain-public-text", `"ok":"yes"`} {
+		if !strings.Contains(out, keep) {
+			t.Fatalf("expected %q preserved: %s", keep, out)
+		}
 	}
 }

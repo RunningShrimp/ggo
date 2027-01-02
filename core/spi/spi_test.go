@@ -2,7 +2,6 @@ package spi_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -61,21 +60,6 @@ func TestSPICloudEventsAndLeaseContracts(t *testing.T) {
 	addr := host.EndpointAddr{Protocol: "grpc", Addr: "localhost:9090", Metadata: map[string]string{"zone": "a"}}
 	if addr.Metadata["zone"] != "a" {
 		t.Fatal("metadata lost")
-	}
-}
-
-func TestIdempotencyAndFlagPorts(t *testing.T) {
-	var _ func(spi.IdempotencyStore, context.Context, string, string, string, time.Duration) (*spi.IdempotencyRecord, string, bool, error) = spi.IdempotencyStore.Begin
-	var _ func(spi.IdempotencyStore, context.Context, string, string, string, spi.IdempotencyRecord, time.Duration) error = spi.IdempotencyStore.Complete
-	var _ func(spi.IdempotencyStore, context.Context, string, string, string) error = spi.IdempotencyStore.Release
-	var _ func(spi.FlagEvaluator, context.Context, string, bool, spi.EvalContext) bool = spi.FlagEvaluator.BoolValue
-	var _ func(spi.FlagEvaluator, context.Context, string, string, spi.EvalContext) string = spi.FlagEvaluator.StringValue
-	var _ func(spi.FlagEvaluator, context.Context, string, int64, spi.EvalContext) int64 = spi.FlagEvaluator.IntValue
-	if spi.ErrIdempotencyInFlight == nil || spi.ErrIdempotencyConflict == nil || spi.ErrIdempotencyStaleToken == nil ||
-		errors.Is(spi.ErrIdempotencyInFlight, spi.ErrIdempotencyConflict) ||
-		errors.Is(spi.ErrIdempotencyStaleToken, spi.ErrIdempotencyConflict) ||
-		errors.Is(spi.ErrIdempotencyStaleToken, spi.ErrIdempotencyInFlight) {
-		t.Fatal("callers must be able to distinguish conflict, in-flight, and stale-token errors")
 	}
 }
 

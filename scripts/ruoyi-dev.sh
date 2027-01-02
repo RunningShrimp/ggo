@@ -7,7 +7,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-export GOCACHE="$ROOT/.gocache" GOMODCACHE="$ROOT/.gomodcache" GOSUMDB=off
+export GOCACHE="$ROOT/.gocache" GOMODCACHE="$ROOT/.gomodcache"
+if [ "${GGO_OFFLINE:-0}" = "1" ] && [ -z "${GOSUMDB+x}" ]; then
+  export GOSUMDB=off
+fi
 
 STATE_FILE="$ROOT/.cache/ruoyi-dev.dir"
 UI_DIR="$ROOT/.cache/ruoyi-ui/ruoyi-ui"

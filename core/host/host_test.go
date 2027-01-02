@@ -52,6 +52,7 @@ type fakeComponent struct {
 	name     string
 	log      *eventLog
 	startErr error
+	startFn  func(ctx context.Context) error
 	stopErr  error
 	stopFn   func(ctx context.Context) error
 	healthFn func(ctx context.Context) error
@@ -60,7 +61,12 @@ type fakeComponent struct {
 }
 
 func (c *fakeComponent) Name() string { return c.name }
-func (c *fakeComponent) OnStart(context.Context) error {
+func (c *fakeComponent) OnStart(ctx context.Context) error {
+	if c.startFn != nil {
+		if err := c.startFn(ctx); err != nil {
+			return err
+		}
+	}
 	if c.startTag != "" {
 		c.log.add(c.startTag)
 	}

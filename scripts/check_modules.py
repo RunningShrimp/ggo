@@ -16,7 +16,7 @@ def prepare(modules, workspace, version):
     pins = {}
     for name, (path, info) in modules.items():
         siblings = {r["Path"] for r in info.get("Require") or [] if r["Path"] in modules}
-        if (path / "spitest_test.go").exists():
+        if any(path.rglob("spitest_test.go")) and name != GGO + "/testkit":
             siblings.add(GGO + "/testkit")
         if not siblings:
             continue
@@ -50,7 +50,7 @@ def validate(modules, version):
         for dep, actual in deps.items():
             if dep in modules and actual != version:
                 problems.append(f"{name}: {dep} {actual}")
-        if (path / "spitest_test.go").exists() and GGO + "/testkit" not in deps:
+        if any(path.rglob("spitest_test.go")) and name != GGO + "/testkit" and GGO + "/testkit" not in deps:
             problems.append(f"{name}: missing testkit")
     if problems:
         raise SystemExit("\n".join(problems))

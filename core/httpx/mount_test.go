@@ -150,7 +150,13 @@ type stalledSSEWriter struct {
 	expired chan struct{}
 }
 
-func (w stalledSSEWriter) SetWriteDeadline(_ time.Time) error { close(w.expired); return nil }
+func (w stalledSSEWriter) SetWriteDeadline(t time.Time) error {
+	if t.IsZero() {
+		return nil
+	}
+	close(w.expired)
+	return nil
+}
 func (w stalledSSEWriter) Write(p []byte) (int, error) {
 	w.cancel()
 	select {

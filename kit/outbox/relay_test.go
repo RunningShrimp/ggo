@@ -218,3 +218,53 @@ func TestOutboxRelay_FullBatchLoopsImmediately(t *testing.T) {
 		t.Fatalf("Run returned %v", err)
 	}
 }
+
+type ownerCaptureRepo struct {
+	outbox.Store
+	owners []string
+	acks   []string
+}
+
+func (o *ownerCaptureRepo) Claim(_ context.Context, req outbox.ClaimRequest) ([]outbox.Record, error) {
+	o.owners = append(o.owners, req.OwnerID)
+	return []outbox.Record{{ID: "r1"}}, nil
+}
+
+func (o *ownerCaptureRepo) MarkPublished(_ context.Context, _, owner string, _ time.Time) error {
+	o.acks = append(o.acks, owner)
+	return nil
+}
+
+func TestOutboxRelay_UniqueOwnerPerClaim(t *testing.T) {
+	repo := &ownerCaptureRepo{}
+	r, err := outbox.NewRelay(
+		outbox.WithStore(repo),
+		outbox.WithOwnerID("relay-a"),
+		outbox.WithPublisher(publishFunc(func(context.Context, spi.Message) error { return nil })),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := r.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := r.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.owners) != 2 || repo.owners[0] == repo.owners[1] || repo.owners[0] != repo.acks[0] || repo.owners[1] != repo.acks[1] {
+		t.Fatalf("per-claim fencing owners invalid: owners=%v acks=%v", repo.owners, repo.acks)
+	}
+}
+
+func TestOutboxRelay_RejectsEmptyOrWhitespaceOwnerID(t *testing.T) {
+	pub := publishFunc(func(context.Context, spi.Message) error { return nil })
+	for _, owner := range []string{"", "   ", "\t\n"} {
+		if _, err := outbox.NewRelay(
+			outbox.WithStore(&repository{}),
+			outbox.WithPublisher(pub),
+			outbox.WithOwnerID(owner),
+		); err == nil {
+			t.Fatalf("expected error for owner ID %q", owner)
+		}
+	}
+}

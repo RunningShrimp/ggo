@@ -487,3 +487,181 @@ func TestRoleAndMenuPrivilegeEscalationBlocked(t *testing.T) {
 		"perms": "system:user:list", "status": "0",
 	}).Do().AssertStatus(200)
 }
+
+type failingHealthComp struct {
+	name string
+	err  error
+}
+
+func (f failingHealthComp) Name() string                 { return f.name }
+func (f failingHealthComp) Health(context.Context) error { return f.err }
+
+// TestRuoYiRemediationGuards verifies target-admin protection, non-id-1 admin role guards,
+// menu perms wipe/delete protection, tree non-promotion, dept constraints, positive-ID/404 edits,
+// and sanitized public /readyz responses.
+func TestRuoYiRemediationGuards(t *testing.T) {
+	ta, db, _ := newRuoYiAppWithOperLog(t)
+	adminToken := login(t, ta, "admin", "admin123")
+
+	// Create a non-superadmin manager (user 3) with user/role/menu management permissions.
+	ta.Post("/system/role").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"roleName": "委派管", "roleKey": "mgrsub", "roleSort": 5, "status": "0",
+		"menuIds": []int64{100, 1001, 1002, 1003, 1004, 1007, 101, 1101, 1102, 1103, 1104, 102, 1111, 1112, 1113, 1114},
+	}).Do().AssertStatus(200)
+	ta.Post("/system/user").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"userName": "mgrsub", "nickName": "委派管", "password": "Test@123456",
+		"deptId": 100, "roleIds": []int64{3}, "status": "0",
+	}).Do().AssertStatus(200)
+	subToken := login(t, ta, "mgrsub", "Test@123456")
+
+	// Create a second admin user (user 4) holding role_id=1.
+	ta.Post("/system/user").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"userName": "admin2", "nickName": "副超管", "password": "Test@123456",
+		"deptId": 100, "roleIds": []int64{1}, "status": "0",
+	}).Do().AssertStatus(200)
+
+	// Non-superadmin cannot resetPwd, changeStatus, editUser, delUser, or insertUserAuthRole on user 4.
+	ta.Put("/system/user/resetPwd").Header("Authorization", "Bearer "+subToken).
+		JSON(map[string]any{"userId": 4, "password": "hacked123"}).Do().AssertStatus(403)
+	ta.Put("/system/user/changeStatus").Header("Authorization", "Bearer "+subToken).
+		JSON(map[string]any{"userId": 4, "status": "1"}).Do().AssertStatus(403)
+	ta.Put("/system/user").Header("Authorization", "Bearer "+subToken).
+		JSON(map[string]any{"userId": 4, "nickName": "pwned", "roleIds": []int64{3}, "status": "0"}).Do().AssertStatus(403)
+	ta.Delete("/system/user/4").Header("Authorization", "Bearer "+subToken).Do().AssertStatus(403)
+	ta.Put("/system/user/authRole?userId=4&roleIds=3").Header("Authorization", "Bearer "+subToken).Do().AssertStatus(403)
+
+	// Non-superadmin cannot edit or delete a non-id-1 role whose existing role_key is 'admin'.
+	if _, err := db.Exec(`UPDATE sys_role SET role_key = 'admin-orig' WHERE role_id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO sys_role (role_id, role_name, role_key, role_sort, data_scope, status, del_flag)
+		VALUES (9, '影子管理员', 'admin', 9, '1', '0', '0')`); err != nil {
+		t.Fatal(err)
+	}
+	ta.Put("/system/role").Header("Authorization", "Bearer "+subToken).JSON(map[string]any{
+		"roleId": 9, "roleName": "降权", "roleKey": "notadmin", "roleSort": 9, "status": "0", "menuIds": []int64{},
+	}).Do().AssertStatus(403)
+	ta.Delete("/system/role/9").Header("Authorization", "Bearer "+subToken).Do().AssertStatus(403)
+	if _, err := db.Exec(`DELETE FROM sys_role WHERE role_id = 9`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE sys_role SET role_key = 'admin' WHERE role_id = 1`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-superadmin cannot wipe perms="" on restricted menu 1044 (system:post:remove) or delete system/restricted menus.
+	ta.Put("/system/menu").Header("Authorization", "Bearer "+subToken).JSON(map[string]any{
+		"menuId": 1044, "menuName": "岗位删除", "parentId": 104, "orderNum": 4, "menuType": "F", "perms": "", "status": "0",
+	}).Do().AssertStatus(403)
+	ta.Delete("/system/menu/1044").Header("Authorization", "Bearer "+subToken).Do().AssertStatus(403)
+	ta.Delete("/system/menu/1").Header("Authorization", "Bearer "+subToken).Do().AssertStatus(403)
+
+	// Dept and menu trees must NOT promote children of disabled parents to roots.
+	if _, err := db.Exec(`UPDATE sys_dept SET status = '1' WHERE dept_id = 101`); err != nil {
+		t.Fatal(err)
+	}
+	var deptTree []*TreeNode
+	ta.Get("/system/dept/treeselect").Header("Authorization", "Bearer "+adminToken).
+		Do().AssertStatus(200).DecodeEnvelope("data", &deptTree)
+	for _, root := range deptTree {
+		if root.ID == 103 || root.ID == 104 {
+			t.Fatalf("child dept %d promoted to root when parent 101 is disabled: %+v", root.ID, deptTree)
+		}
+	}
+	// addDept rejects disabled parent 101 and deleted parent.
+	ta.Post("/system/dept").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"parentId": 101, "deptName": "禁用下级", "orderNum": 1, "status": "0",
+	}).Do().AssertStatus(409)
+	if _, err := db.Exec(`UPDATE sys_dept SET del_flag = '2' WHERE dept_id = 102`); err != nil {
+		t.Fatal(err)
+	}
+	ta.Post("/system/dept").Header("Authorization", "Bearer "+adminToken).JSON(map[string]any{
+		"parentId": 102, "deptName": "已删下级", "orderNum": 1, "status": "0",
+	}).Do().AssertStatus(404)
+	// delDept rejects deleting dept 103 which has active user admin.
+	ta.Delete("/system/dept/103").Header("Authorization", "Bearer "+adminToken).Do().AssertStatus(409)
+
+	// Menu tree does NOT promote child menu 1001 when parent 100 is disabled.
+	if _, err := db.Exec(`UPDATE sys_menu SET status = '1' WHERE menu_id = 100`); err != nil {
+		t.Fatal(err)
+	}
+	var roleMenu MenuTreeResp
+	ta.Get("/system/menu/roleMenuTreeselect/1").Header("Authorization", "Bearer "+adminToken).
+		Do().AssertStatus(200).Decode(&roleMenu)
+	for _, root := range roleMenu.Menus {
+		if root.ID == 1001 {
+			t.Fatalf("child menu 1001 promoted to root when parent 100 is disabled")
+		}
+	}
+
+	// editUser, editRole, editMenu, editConfig require positive ID (400) and return 404 when missing.
+	ta.Put("/system/user").Header("Authorization", "Bearer "+adminToken).
+		JSON(map[string]any{"userId": 0, "nickName": "x"}).Do().AssertStatus(400)
+	ta.Put("/system/user").Header("Authorization", "Bearer "+adminToken).
+		JSON(map[string]any{"userId": 99999, "nickName": "x"}).Do().AssertStatus(404)
+	ta.Put("/system/role").Header("Authorization", "Bearer "+adminToken).
+		JSON(map[string]any{"roleId": 0, "roleName": "x", "roleKey": "x", "roleSort": 1}).Do().AssertStatus(400)
+	ta.Put("/system/role").Header("Authorization", "Bearer "+adminToken).
+		JSON(map[string]any{"roleId": 99999, "roleName": "x", "roleKey": "x", "roleSort": 1}).Do().AssertStatus(404)
+	ta.Put("/system/menu").Header("Authorization", "Bearer "+adminToken).
+		JSON(map[string]any{"menuId": 0, "menuName": "x", "menuType": "F"}).Do().AssertStatus(400)
+	ta.Put("/system/menu").Header("Authorization", "Bearer "+adminToken).
+		JSON(map[string]any{"menuId": 99999, "menuName": "x", "menuType": "F"}).Do().AssertStatus(404)
+	ta.Put("/system/config").Header("Authorization", "Bearer "+adminToken).
+		JSON(map[string]any{"configId": 0, "configName": "x", "configKey": "x", "configValue": "v"}).Do().AssertStatus(400)
+	ta.Put("/system/config").Header("Authorization", "Bearer "+adminToken).
+		JSON(map[string]any{"configId": 99999, "configName": "x", "configKey": "x", "configValue": "v"}).Do().AssertStatus(404)
+
+	// /readyz returns minimal status/ready JSON without leaking internal component error maps.
+	okBody := string(ta.Get("/readyz").Do().AssertStatus(200).Body())
+	if okBody != "{\"status\":\"ok\",\"ready\":true}\n" {
+		t.Fatalf("unexpected /readyz ok body: %q", okBody)
+	}
+	badHR, err := host.NewHealthRunner(host.WithHealthComponents(failingHealthComp{name: "secret-db", err: sql.ErrConnDone}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badApp := testkit.NewApp(t, func(s *httpx.Server) { registerReadyz(s, badHR) })
+	badBody := string(badApp.Get("/readyz").Do().AssertStatus(503).Body())
+	if badBody != "{\"status\":\"degraded\",\"ready\":false}\n" {
+		t.Fatalf("unexpected /readyz degraded body: %q", badBody)
+	}
+
+	// Non-superadmin cannot cancelAuthUser/cancelAuthUserAll/changeRoleStatus/roleDataScope on admin role or admin user.
+	if _, err := db.Exec(`INSERT OR IGNORE INTO sys_user_role (user_id, role_id) VALUES (4, 3)`); err != nil {
+		t.Fatal(err)
+	}
+	ta.Put("/system/role/authUser/cancel").Header("Authorization", "Bearer "+subToken).
+		JSON(map[string]any{"userId": 4, "roleId": 3}).Do().AssertStatus(403)
+	ta.Put("/system/role/authUser/cancelAll?roleId=3&userIds=2,4").
+		Header("Authorization", "Bearer "+subToken).Do().AssertStatus(403)
+	// Shadow non-id-1 admin role (role_id=9, role_key='admin').
+	if _, err := db.Exec(`UPDATE sys_role SET role_key = 'admin-orig' WHERE role_id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO sys_role (role_id, role_name, role_key, role_sort, data_scope, status, del_flag)
+		VALUES (9, '影子超管2', 'admin', 9, '1', '0', '0')`); err != nil {
+		t.Fatal(err)
+	}
+	ta.Put("/system/role/authUser/cancel").Header("Authorization", "Bearer "+subToken).
+		JSON(map[string]any{"userId": 2, "roleId": 9}).Do().AssertStatus(403)
+	ta.Put("/system/role/authUser/cancelAll?roleId=9&userIds=2").
+		Header("Authorization", "Bearer "+subToken).Do().AssertStatus(403)
+	ta.Put("/system/role/changeStatus?roleId=9&status=1").
+		Header("Authorization", "Bearer "+subToken).Do().AssertStatus(403)
+	ta.Put("/system/role/dataScope").Header("Authorization", "Bearer "+subToken).
+		JSON(map[string]any{"roleId": 9, "dataScope": "2", "deptIds": []int64{100}}).Do().AssertStatus(403)
+	if _, err := db.Exec(`DELETE FROM sys_role WHERE role_id = 9`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE sys_role SET role_key = 'admin' WHERE role_id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	// checkAssignRolesAllowed rejects soft-deleted role (del_flag='2') with 404.
+	if _, err := db.Exec(`INSERT INTO sys_role (role_id, role_name, role_key, role_sort, data_scope, status, del_flag)
+		VALUES (10, '已删角色', 'gone', 10, '1', '0', '2')`); err != nil {
+		t.Fatal(err)
+	}
+	ta.Put("/system/user/authRole?userId=2&roleIds=10").
+		Header("Authorization", "Bearer "+subToken).Do().AssertStatus(404)
+}

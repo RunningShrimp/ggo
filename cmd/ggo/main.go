@@ -9,20 +9,19 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/RunningShrimp/ggo/analyzer"
-	"github.com/RunningShrimp/ggo/cmd/ggo/internal/dev"
 	"github.com/RunningShrimp/ggo/cmd/ggo/mcp"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const version = "1.7.0"
+const version = "1.8.0"
 
 func main() { os.Exit(run(os.Args[1:])) }
 
@@ -32,7 +31,7 @@ func run(args []string) int {
 		return 2
 	}
 	commands := map[string]func([]string) int{
-		"dev": cmdDev, "add": cmdAdd, "new": cmdNew, "gen": cmdGen,
+		"add": cmdAdd, "new": cmdNew, "gen": cmdGen,
 		"check": cmdCheck, "map": cmdMap, "docs": cmdDocs,
 		"delta": cmdDelta, "baseline": cmdBaseline, "mcp": cmdMCP,
 	}
@@ -51,75 +50,6 @@ func run(args []string) int {
 		usage()
 		return 2
 	}
-}
-
-func cmdDev(args []string) int {
-	op := "up"
-	if len(args) > 0 && slices.Contains([]string{"compose", "up", "down", "status"}, args[0]) {
-		op, args = args[0], args[1:]
-	}
-	fs := newFlags("ggo dev")
-	config := fs.String("config", "ggo.dev.yaml", "project configuration")
-	format := fs.String("format", "text", "text|json")
-	if fs.Parse(args) != nil || fs.NArg() != 0 || (*format != "text" && *format != "json") {
-		return 2
-	}
-	if op == "compose" {
-		r, err := dev.Load(dev.WithConfigPath(*config))
-		if err != nil {
-			return failMsg("ggo dev", err)
-		}
-		data, err := r.WriteCompose()
-		if err != nil {
-			return failMsg("ggo dev", err)
-		}
-		if *format == "json" {
-			return writeJSON(map[string]any{
-				"project": r.Project(),
-				"file":    dev.ComposeFile,
-				"compose": string(data),
-			}, false)
-		}
-		_, err = os.Stdout.Write(data)
-		if err != nil {
-			return failMsg("ggo dev", err)
-		}
-		return 0
-	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	r, err := dev.New(ctx, dev.WithConfigPath(*config))
-	if errors.Is(err, exec.ErrNotFound) {
-		return missingTool(*format, "ggo-dev", "podman")
-	}
-	var status dev.StatusReport
-	if err == nil {
-		switch op {
-		case "status":
-			status, err = r.Status(ctx)
-		case "down":
-			err = r.Down(ctx)
-		case "up":
-			err = r.Up(ctx)
-		}
-	}
-	if err != nil && !errors.Is(err, context.Canceled) {
-		fmt.Fprintln(os.Stderr, "ggo dev:", err)
-		return 1
-	}
-	if op == "status" {
-		if *format == "json" {
-			return writeJSON(status, false)
-		}
-		fmt.Printf("%s containers=%v\n", status.Project, status.Containers)
-	} else if *format == "json" {
-		key := "started"
-		if op == "down" {
-			key = "stopped"
-		}
-		return writeJSON(map[string]bool{key: true}, false)
-	}
-	return 0
 }
 
 func cmdCheck(args []string) int {
@@ -210,9 +140,38 @@ func cmdBaseline(args []string) int {
 		return failMsg("ggo baseline prune", err)
 	}
 	cfgDir := filepath.Dir(cfgPath)
-	base, err := analyzer.LoadBaseline(cfgDir, cfg.BaselinePath)
+	cfgRoot, err := os.OpenRoot(cfgDir)
 	if err != nil {
 		return failMsg("ggo baseline prune", err)
+	}
+	defer func() { _ = cfgRoot.Close() }()
+	baseRel := ""
+	if cfg.BaselinePath != "" {
+		baseRel = filepath.Clean(cfg.BaselinePath)
+		if filepath.IsAbs(cfg.BaselinePath) || !filepath.IsLocal(baseRel) {
+			return failMsg("ggo baseline prune", fmt.Errorf("baseline path %q must stay within config dir", cfg.BaselinePath))
+		}
+		if fi, err := cfgRoot.Lstat(baseRel); err == nil && !fi.Mode().IsRegular() {
+			return failMsg("ggo baseline prune", fmt.Errorf("baseline %q must be a regular file", baseRel))
+		}
+	}
+	var base analyzer.Baseline
+	if baseRel != "" {
+		bf, berr := cfgRoot.OpenFile(baseRel, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+		if berr != nil && !errors.Is(berr, os.ErrNotExist) {
+			return failMsg("ggo baseline prune", berr)
+		}
+		if berr == nil {
+			fi, serr := bf.Stat()
+			_ = bf.Close()
+			if serr != nil || !fi.Mode().IsRegular() {
+				return failMsg("ggo baseline prune", fmt.Errorf("baseline %q must be a regular file", baseRel))
+			}
+			base, err = analyzer.LoadBaseline(cfgDir, baseRel)
+			if err != nil {
+				return failMsg("ggo baseline prune", err)
+			}
+		}
 	}
 	rep, err := analyzer.Run(analyzer.Options{
 		Root: rootAbs, Mode: analyzer.ModeAudit, ConfigPath: cfgPath, MaxItems: 100000,
@@ -238,12 +197,8 @@ func cmdBaseline(args []string) int {
 		}
 		kept = append(kept, e)
 	}
-	if removed > 0 && base.Path != "" {
-		target := base.Path
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(cfgDir, target)
-		}
-		if err := os.WriteFile(target, analyzer.BaselineJSON(kept), 0o644); err != nil {
+	if removed > 0 && baseRel != "" {
+		if err := replaceFile(cfgRoot, baseRel, analyzer.BaselineJSON(kept)); err != nil {
 			return failMsg("ggo baseline prune", err)
 		}
 	}
@@ -259,10 +214,23 @@ func cmdMCP(args []string) int {
 	root := fs.String("root", ".", "project root")
 	maxChars := fs.Int("max-chars", 12000, "max chars")
 	timeout := fs.Int("test-timeout", 120, "test timeout seconds")
+	allowPorts := fs.String("smoke-allow-ports", "", "comma-separated privileged or local ports permitted for smoke calls")
 	if fs.Parse(args) != nil || fs.NArg() > 0 {
 		return 2
 	}
-	srv, err := mcp.NewServer(mcp.WithRoot(*root), mcp.WithMaxChars(*maxChars), mcp.WithTestTimeout(*timeout))
+	opts := []mcp.Option{mcp.WithRoot(*root), mcp.WithMaxChars(*maxChars), mcp.WithTestTimeout(*timeout)}
+	if strings.TrimSpace(*allowPorts) != "" {
+		var ports []int
+		for part := range strings.SplitSeq(*allowPorts, ",") {
+			p, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil {
+				return failMsg("ggo mcp", fmt.Errorf("invalid --smoke-allow-ports entry %q", part))
+			}
+			ports = append(ports, p)
+		}
+		opts = append(opts, mcp.WithSmokeAllowPorts(ports...))
+	}
+	srv, err := mcp.NewServer(opts...)
 	if err != nil {
 		return failMsg("ggo mcp", err)
 	}
@@ -297,7 +265,6 @@ func failMsg(cmd string, err error) int {
 func usage() {
 	fmt.Print(`ggo — gGo framework harness CLI
 Usage:
-  ggo dev [compose|up|down|status]  generate compose.yaml and manage local deps (--config=ggo.dev.yaml)
   ggo new <app> [flags]             scaffold Clean Arch starter project
   ggo add <contrib> [flags]         add a catalog adapter (--root=DIR, --dry-run)
   ggo gen adapter <port> <name>     scaffold an independent adapter (--root=DIR)

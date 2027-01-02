@@ -1,0 +1,23 @@
+services:
+  postgres:
+    image: docker.io/library/postgres:17-alpine
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_USER: ggo
+      POSTGRES_DB: ggo_dev
+      POSTGRES_PASSWORD: ${GGO_DEV_PG_PASSWORD:?set GGO_DEV_PG_PASSWORD}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "ggo", "-d", "ggo_dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  dashboard:
+    image: mcr.microsoft.com/dotnet/aspire-dashboard:9.5
+    ports:
+      - "127.0.0.1:18888:18888"
+      - "127.0.0.1:18889:18889"
+      - "127.0.0.1:18890:18890"
+    environment:
+      DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"

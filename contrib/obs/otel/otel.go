@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RunningShrimp/ggo/contrib/obs/internal/obshttp"
 	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/httpx"
 	"github.com/RunningShrimp/ggo/core/spi"
@@ -26,112 +27,90 @@ const (
 	defaultServiceName     = "ggo-service"
 	defaultShutdownTimeout = 5 * time.Second
 	instrumentationName    = "github.com/RunningShrimp/ggo/contrib/obs/otel"
-	otherMethod            = "OTHER"
 )
 
 // Option configures an OpenTelemetry tracing Provider.
 type Option func(*config) error
 
 type config struct {
-	name            string
-	serviceName     string
-	serviceVersion  string
-	shutdownTimeout time.Duration
-	sampler         sdktrace.Sampler
-	res             *resource.Resource
-	exporters       []sdktrace.SpanExporter
-	processors      []sdktrace.SpanProcessor
+	name             string
+	serviceName      string
+	serviceVersion   string
+	shutdownTimeout  time.Duration
+	propagateBaggage bool
+	sampler          sdktrace.Sampler
+	res              *resource.Resource
+	exporters        []sdktrace.SpanExporter
+	processors       []sdktrace.SpanProcessor
 }
 
+// WithName sets the component name reported to host.Host.
 func WithName(name string) Option {
-	return func(c *config) error {
-		if name == "" {
-			return errors.New("otelobs: name must be non-empty")
-		}
-		c.name = name
-		return nil
-	}
+	return contract.CheckedOption(name != "", "otelobs: name must be non-empty", func(c *config) { c.name = name })
 }
 
+// WithServiceName sets the service.name resource attribute.
 func WithServiceName(name string) Option {
-	return func(c *config) error {
-		if name == "" {
-			return errors.New("otelobs: service name must be non-empty")
-		}
+	return contract.CheckedOption(name != "", "otelobs: service name must be non-empty", func(c *config) {
 		c.serviceName = name
-		return nil
-	}
+	})
 }
 
+// WithServiceVersion sets the service.version resource attribute.
 func WithServiceVersion(version string) Option {
-	return func(c *config) error {
-		if version == "" {
-			return errors.New("otelobs: service version must be non-empty")
-		}
+	return contract.CheckedOption(version != "", "otelobs: service version must be non-empty", func(c *config) {
 		c.serviceVersion = version
-		return nil
-	}
+	})
 }
 
+// WithShutdownTimeout sets the bounded flush timeout used during OnStop.
 func WithShutdownTimeout(d time.Duration) Option {
-	return func(c *config) error {
-		if d <= 0 {
-			return errors.New("otelobs: shutdown timeout must be positive")
-		}
+	return contract.CheckedOption(d > 0, "otelobs: shutdown timeout must be positive", func(c *config) {
 		c.shutdownTimeout = d
-		return nil
-	}
+	})
 }
 
+// WithBaggagePropagation opts egress WrapRoundTripper calls into propagating W3C Baggage headers.
+func WithBaggagePropagation(enabled bool) Option {
+	return contract.CheckedOption(true, "", func(c *config) { c.propagateBaggage = enabled })
+}
+
+// WithSampler sets the OpenTelemetry trace sampler.
 func WithSampler(s sdktrace.Sampler) Option {
-	return func(c *config) error {
-		if contract.IsNil(s) {
-			return errors.New("otelobs: sampler must not be nil")
-		}
+	return contract.CheckedOption(!contract.IsNil(s), "otelobs: sampler must not be nil", func(c *config) {
 		c.sampler = s
-		return nil
-	}
+	})
 }
 
+// WithResource sets a custom OpenTelemetry resource.
 func WithResource(r *resource.Resource) Option {
-	return func(c *config) error {
-		if r == nil {
-			return errors.New("otelobs: resource must not be nil")
-		}
-		c.res = r
-		return nil
-	}
+	return contract.CheckedOption(r != nil, "otelobs: resource must not be nil", func(c *config) { c.res = r })
 }
 
+// WithExporter appends a batch span exporter to the isolated TracerProvider.
 func WithExporter(exp sdktrace.SpanExporter) Option {
-	return func(c *config) error {
-		if contract.IsNil(exp) {
-			return errors.New("otelobs: exporter must not be nil")
-		}
+	return contract.CheckedOption(!contract.IsNil(exp), "otelobs: exporter must not be nil", func(c *config) {
 		c.exporters = append(c.exporters, exp)
-		return nil
-	}
+	})
 }
 
+// WithSpanProcessor appends a span processor to the isolated TracerProvider.
 func WithSpanProcessor(sp sdktrace.SpanProcessor) Option {
-	return func(c *config) error {
-		if contract.IsNil(sp) {
-			return errors.New("otelobs: span processor must not be nil")
-		}
+	return contract.CheckedOption(!contract.IsNil(sp), "otelobs: span processor must not be nil", func(c *config) {
 		c.processors = append(c.processors, sp)
-		return nil
-	}
+	})
 }
 
 // Provider manages an isolated OpenTelemetry TracerProvider and composite W3C propagator.
 type Provider struct {
-	name            string
-	shutdownTimeout time.Duration
-	tp              *sdktrace.TracerProvider
-	tracer          trace.Tracer
-	propagator      propagation.TextMapPropagator
-	stopOnce        sync.Once
-	stopErr         error
+	name             string
+	shutdownTimeout  time.Duration
+	tp               *sdktrace.TracerProvider
+	tracer           trace.Tracer
+	propagator       propagation.TextMapPropagator
+	egressPropagator propagation.TextMapPropagator
+	stopOnce         sync.Once
+	stopErr          error
 }
 
 // NewProvider builds an isolated OpenTelemetry tracing Provider implementing host.Component.
@@ -175,17 +154,25 @@ func NewProvider(ctx context.Context, opts ...Option) (*Provider, error) {
 		tpOpts = append(tpOpts, sdktrace.WithSpanProcessor(sp))
 	}
 	tp := sdktrace.NewTracerProvider(tpOpts...)
+	composite := propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{})
+	var egress propagation.TextMapPropagator = propagation.TraceContext{}
+	if cfg.propagateBaggage {
+		egress = composite
+	}
 	return &Provider{
-		name:            cfg.name,
-		shutdownTimeout: cfg.shutdownTimeout,
-		tp:              tp,
-		tracer:          tp.Tracer(instrumentationName),
-		propagator:      propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}),
+		name:             cfg.name,
+		shutdownTimeout:  cfg.shutdownTimeout,
+		tp:               tp,
+		tracer:           tp.Tracer(instrumentationName),
+		propagator:       composite,
+		egressPropagator: egress,
 	}, nil
 }
 
+// Name returns the configured component name.
 func (p *Provider) Name() string { return p.name }
 
+// OnStart validates ctx before starting traffic.
 func (p *Provider) OnStart(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("otelobs: OnStart requires non-nil context")
@@ -206,7 +193,10 @@ func (p *Provider) OnStop(ctx context.Context) error {
 	return p.stopErr
 }
 
-func (p *Provider) TracerProvider() *sdktrace.TracerProvider  { return p.tp }
+// TracerProvider returns the isolated SDK TracerProvider.
+func (p *Provider) TracerProvider() *sdktrace.TracerProvider { return p.tp }
+
+// Propagator returns the composite W3C propagator used for ingress extraction.
 func (p *Provider) Propagator() propagation.TextMapPropagator { return p.propagator }
 
 // TraceExtractor returns a core/spi.TraceExtractor bound to this provider's spans.
@@ -223,57 +213,26 @@ func (p *Provider) TraceExtractor() spi.TraceExtractor {
 	}
 }
 
-type statusRecorder struct {
-	http.ResponseWriter
-	status int
-}
-
-func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
-func (r *statusRecorder) WriteHeader(code int) {
-	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
-		r.ResponseWriter.WriteHeader(code)
-		return
-	}
-	if r.status == 0 {
-		r.status = code
-	}
-	r.ResponseWriter.WriteHeader(code)
-}
-func (r *statusRecorder) Write(b []byte) (int, error) {
-	if r.status == 0 {
-		r.status = http.StatusOK
-	}
-	return r.ResponseWriter.Write(b)
-}
-
-func normalizeMethod(method string) string {
-	switch method {
-	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch,
-		http.MethodDelete, http.MethodHead, http.MethodOptions:
-		return method
-	default:
-		return otherMethod
-	}
-}
-
 // Middleware propagates W3C tracecontext and baggage headers and records a server span.
 func (p *Provider) Middleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			method := normalizeMethod(r.Method)
+			method := obshttp.NormalizeMethod(r.Method)
 			ctx := p.propagator.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
 			ctx, span := p.tracer.Start(ctx, method,
 				trace.WithSpanKind(trace.SpanKindServer),
 				trace.WithAttributes(attribute.String("http.request.method", method)),
 			)
 
-			rec := &statusRecorder{ResponseWriter: w}
+			rec := obshttp.NewStatusRecorder(w)
 			req := r.WithContext(ctx)
 			panicked := true
 			defer func() {
-				status := rec.status
+				status := rec.Status()
 				if panicked {
-					status = http.StatusInternalServerError
+					if status == 0 {
+						status = http.StatusInternalServerError
+					}
 					span.SetStatus(codes.Error, "panic")
 				} else if status == 0 {
 					status = http.StatusOK
@@ -300,12 +259,13 @@ type roundTripper struct {
 	propagator propagation.TextMapPropagator
 }
 
-// WrapRoundTripper wraps base to inject W3C traceparent/tracestate headers and emit client spans.
+// WrapRoundTripper wraps base to inject egress W3C headers and emit client spans.
+// Baggage is omitted by default unless WithBaggagePropagation(true) is configured.
 func (p *Provider) WrapRoundTripper(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return &roundTripper{base: base, tracer: p.tracer, propagator: p.propagator}
+	return &roundTripper{base: base, tracer: p.tracer, propagator: p.egressPropagator}
 }
 
 func sanitizeRoundTripError(err error) error {
@@ -322,8 +282,9 @@ func sanitizeRoundTripError(err error) error {
 	}
 }
 
+// RoundTrip records a client span and injects configured W3C headers into a cloned request.
 func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	method := normalizeMethod(req.Method)
+	method := obshttp.NormalizeMethod(req.Method)
 	ctx, span := rt.tracer.Start(req.Context(), method,
 		trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.String("http.request.method", method)),

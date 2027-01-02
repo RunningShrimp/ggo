@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -38,6 +39,7 @@ type loader struct {
 	srcs                                []spi.ConfigSource
 	layers                              []spi.ConfigEvent
 	validator                           func(any) error
+	onChange                            []func(prev, next any) error
 }
 
 // WithFile sets the base JSON config file path.
@@ -87,6 +89,28 @@ func WithSources(srcs ...spi.ConfigSource) Option {
 // WithValidator registers a post-load validation hook executed after Validate().
 func WithValidator(fn func(any) error) Option {
 	return contract.CheckedOption(fn != nil, "config: nil validator", func(l *loader) { l.validator = fn })
+}
+
+// WithOnChange registers an initial reversible transition callback before Watch starts.
+func WithOnChange[T any](fn OnChangeFunc[T]) Option {
+	return contract.CheckedOption(fn != nil, "config: nil OnChange callback", func(l *loader) {
+		l.onChange = append(l.onChange, func(prev, next any) error {
+			p, okP := asPtr[T](prev)
+			n, okN := asPtr[T](next)
+			if !okP || !okN {
+				return fmt.Errorf("config: OnChange type mismatch: (%T, %T)", prev, next)
+			}
+			return fn.call(p, n)
+		})
+	})
+}
+
+func asPtr[T any](v any) (*T, bool) {
+	if v == nil {
+		return nil, true
+	}
+	p, ok := v.(*T)
+	return p, ok
 }
 
 // Load populates a struct of type T using the configured defaults, files,
@@ -220,7 +244,20 @@ type Dynamic[T any] struct {
 	version   string // owned by the single watch loop
 	registry  sync.Mutex
 	callbacks []*OnChangeFunc[T]
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
 }
+
+// Close cancels the watch loop and waits for it to exit.
+func (d *Dynamic[T]) Close() {
+	if d.cancel != nil {
+		d.cancel()
+	}
+	d.wg.Wait()
+}
+
+// Wait blocks until the watch loop exits.
+func (d *Dynamic[T]) Wait() { d.wg.Wait() }
 
 // Get returns the current configuration snapshot.
 func (d *Dynamic[T]) Get() *T { return d.cur.Load() }
@@ -279,35 +316,45 @@ func Watch[T any](ctx context.Context, src spi.ConfigSource, onErr func(error), 
 	if err := contract.ApplyOptions(l, opts, "config: nil option"); err != nil {
 		return nil, err
 	}
-	if err := l.loadLayers(ctx); err != nil {
+	watchCtx, cancel := context.WithCancel(ctx)
+	if err := l.loadLayers(watchCtx); err != nil {
+		cancel()
 		return nil, err
 	}
-	ev, err := src.Load(ctx)
+	ev, err := src.Load(watchCtx)
 	if err != nil {
+		cancel()
 		return nil, fmt.Errorf("config: load %s: %w", src.Name(), err)
 	}
 	initCfg, err := build[T](l, ev)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
-	d := &Dynamic[T]{version: ev.Version}
+	d := &Dynamic[T]{version: ev.Version, cancel: cancel}
+	for _, cb := range l.onChange {
+		d.OnChange(func(prev, next *T) error { return cb(prev, next) })
+	}
 	d.cur.Store(initCfg)
-	ch, err := src.Watch(ctx)
+	ch, err := src.Watch(watchCtx)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	if ch != nil {
-		go d.loop(ctx, ch, l, onErr)
+		d.wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("config: watch loop panic", "panic", r)
+				}
+			}()
+			d.loop(watchCtx, ch, l, onErr)
+		})
 	}
 	return d, nil
 }
 
 func (d *Dynamic[T]) loop(ctx context.Context, ch <-chan spi.ConfigEvent, l *loader, onErr func(error)) {
-	defer func() {
-		if r := recover(); r != nil {
-			slog.Error("config: watch loop panic", "panic", r)
-		}
-	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -352,8 +399,6 @@ func (d *Dynamic[T]) handle(ev spi.ConfigEvent, l *loader, onErr func(error)) {
 	}
 }
 
-var contentID = regexp.MustCompile("^[[:xdigit:]]{64}$")
-
 type parsedVer struct {
 	core []uint64
 	pre  []string
@@ -368,23 +413,24 @@ func versionNewer(next, cur string) bool {
 			return compareVer(a, b) > 0
 		}
 	}
-	// SHA-256 content IDs from mounted and Koanf sources have no ordering.
-	if contentID.MatchString(next) && contentID.MatchString(cur) {
-		return next != cur
-	}
-	return next > cur
+	return next != cur
 }
 
 func parseVer(s string) (parsedVer, bool) {
-	s = strings.TrimPrefix(s, "v")
-	s, _, _ = strings.Cut(s, "+") // build metadata does not affect precedence
+	s, _, _ = strings.Cut(strings.TrimPrefix(s, "v"), "+")
 	coreStr, preStr, hasPre := strings.Cut(s, "-")
 	if coreStr == "" {
 		return parsedVer{}, false
 	}
 	parts := strings.Split(coreStr, ".")
+	if hasPre && len(parts) < 2 {
+		return parsedVer{}, false
+	}
 	core := make([]uint64, len(parts))
 	for i, p := range parts {
+		if len(p) > 1 && p[0] == '0' {
+			return parsedVer{}, false
+		}
 		n, err := strconv.ParseUint(p, 10, 64)
 		if err != nil {
 			return parsedVer{}, false
@@ -394,15 +440,12 @@ func parseVer(s string) (parsedVer, bool) {
 	for len(core) > 1 && core[len(core)-1] == 0 {
 		core = core[:len(core)-1]
 	}
-	var pre []string
-	if hasPre {
-		if preStr == "" {
-			return parsedVer{}, false
-		}
-		pre = strings.Split(preStr, ".")
-		if slices.Contains(pre, "") {
-			return parsedVer{}, false
-		}
+	if !hasPre {
+		return parsedVer{core: core}, true
+	}
+	pre := strings.Split(preStr, ".")
+	if preStr == "" || slices.Contains(pre, "") {
+		return parsedVer{}, false
 	}
 	return parsedVer{core: core, pre: pre}, true
 }
@@ -458,39 +501,27 @@ func Redact[T any](v *T) map[string]any {
 	if rv.Kind() != reflect.Struct {
 		return nil
 	}
-	if out, ok := redact(rv, map[visitKey]bool{}).(map[string]any); ok {
-		return out
+	if out, _ := redact(rv, map[visitKey]bool{}); out != nil {
+		if m, ok := out.(map[string]any); ok {
+			return m
+		}
 	}
 	return map[string]any{}
 }
 
-func hasTextMarshaler(v reflect.Value) bool {
-	tm := reflect.TypeFor[encoding.TextMarshaler]()
-	return v.Type().Implements(tm) || (v.CanAddr() && v.Addr().Type().Implements(tm))
-}
-
-func isSecretTag(f reflect.StructField) bool {
-	return f.Tag.Get("secret") == "true" || f.Tag.Get("mask") == "true" || f.Tag.Get("secretfile") != ""
-}
-
-func isJSONIgnored(f reflect.StructField) bool {
-	return f.Tag.Get("json") == "-"
-}
-
-func redact(v reflect.Value, seen map[visitKey]bool) any {
+func redact(v reflect.Value, seen map[visitKey]bool) (any, bool) {
 	kind := v.Kind()
 	if kind == reflect.Invalid ||
 		(kind == reflect.Pointer || kind == reflect.Interface || kind == reflect.Map) && v.IsNil() {
-		return nil
+		return nil, false
 	}
 	if kind == reflect.Pointer || kind == reflect.Map || (kind == reflect.Slice && v.Len() > 0) {
 		key := visitKey{ptr: v.Pointer(), typ: v.Type()}
 		if kind == reflect.Slice {
-			key.size = v.Len()
-			key.cap = v.Cap()
+			key.size, key.cap = v.Len(), v.Cap()
 		}
 		if seen[key] {
-			return "<cycle>"
+			return "<cycle>", false
 		}
 		seen[key] = true
 		defer delete(seen, key)
@@ -499,29 +530,30 @@ func redact(v reflect.Value, seen map[visitKey]bool) any {
 	case reflect.Pointer, reflect.Interface:
 		return redact(v.Elem(), seen)
 	case reflect.Struct:
-		if hasTextMarshaler(v) {
-			return v.Interface()
-		}
 		type fieldVal struct {
 			name string
 			val  any
 		}
-		out, exported := map[string]any{}, 0
+		out, exported, hasSecret := map[string]any{}, 0, false
 		var outer []fieldVal
 		for f, fv := range v.Fields() {
 			if !f.IsExported() {
 				continue
 			}
 			exported++
-			if isJSONIgnored(f) {
+			if f.Tag.Get("json") == "-" {
+				hasSecret = true
 				continue
 			}
-			if isSecretTag(f) {
+			if f.Tag.Get("secret") == "true" || f.Tag.Get("mask") == "true" || f.Tag.Get("secretfile") != "" {
+				hasSecret = true
 				outer = append(outer, fieldVal{name: jsonName(f), val: "***REDACTED***"})
 				continue
 			}
+			val, sec := redact(fv, seen)
+			hasSecret = hasSecret || sec
 			if f.Anonymous {
-				if sub, ok := redact(fv, seen).(map[string]any); ok {
+				if sub, ok := val.(map[string]any); ok {
 					maps.Copy(out, sub)
 					continue
 				}
@@ -529,30 +561,42 @@ func redact(v reflect.Value, seen map[visitKey]bool) any {
 					continue
 				}
 			}
-			outer = append(outer, fieldVal{name: jsonName(f), val: redact(fv, seen)})
+			outer = append(outer, fieldVal{name: jsonName(f), val: val})
 		}
-		// Apply direct outer fields after embedded structs so outer fields shadow embedded ones.
 		for _, item := range outer {
 			out[item.name] = item.val
 		}
 		if exported == 0 {
-			return v.Interface()
+			if v.Type() == reflect.TypeFor[url.Userinfo]() {
+				ui := v.Interface().(url.Userinfo)
+				if _, hasPwd := ui.Password(); hasPwd {
+					return map[string]any{"username": ui.Username(), "password": "***REDACTED***"}, true
+				}
+				return map[string]any{"username": ui.Username()}, false
+			}
+			return v.Interface(), false
 		}
-		return out
+		tm := reflect.TypeFor[encoding.TextMarshaler]()
+		if !hasSecret && (v.Type().Implements(tm) || reflect.PointerTo(v.Type()).Implements(tm)) {
+			return v.Interface(), false
+		}
+		return out, hasSecret
 	case reflect.Slice, reflect.Array:
-		out := make([]any, v.Len())
+		out, hasSecret := make([]any, v.Len()), false
 		for i := range v.Len() {
-			out[i] = redact(v.Index(i), seen)
+			val, sec := redact(v.Index(i), seen)
+			out[i], hasSecret = val, hasSecret || sec
 		}
-		return out
+		return out, hasSecret
 	case reflect.Map:
-		out := make(map[string]any, v.Len())
+		out, hasSecret := make(map[string]any, v.Len()), false
 		for it := v.MapRange(); it.Next(); {
-			out[fmt.Sprint(it.Key().Interface())] = redact(it.Value(), seen)
+			val, sec := redact(it.Value(), seen)
+			out[fmt.Sprint(it.Key().Interface())], hasSecret = val, hasSecret || sec
 		}
-		return out
+		return out, hasSecret
 	default:
-		return v.Interface()
+		return v.Interface(), false
 	}
 }
 
@@ -569,7 +613,7 @@ func applyJSON(v reflect.Value, data []byte) error {
 		}
 		return fmt.Errorf("config: trailing json data: %w", err)
 	}
-	fixDurations(v, tree)
+	fixDurations(v, tree, map[reflect.Type]bool{})
 	b, err := json.Marshal(tree)
 	if err != nil {
 		return err
@@ -601,33 +645,67 @@ func lookupCaseInsensitive(node map[string]any, name string) (string, any, bool)
 	return "", nil, false
 }
 
-func fixDurations(v reflect.Value, node map[string]any) {
+func fixDurations(v reflect.Value, node map[string]any, seen map[reflect.Type]bool) {
+	if seen[v.Type()] {
+		return
+	}
+	seen[v.Type()] = true
+	defer delete(seen, v.Type())
 	for f, fv := range v.Fields() {
 		if !f.IsExported() {
 			continue
 		}
 		target, _ := structTarget(fv)
 		if f.Anonymous && target.Kind() == reflect.Struct && !isText(target) {
-			fixDurations(target, node)
+			fixDurations(target, node, seen)
 			continue
 		}
 		key, raw, ok := lookupCaseInsensitive(node, jsonName(f))
 		if !ok {
 			continue
 		}
-		ft := fv.Type()
-		if ft == reflect.TypeFor[time.Duration]() || ft == reflect.TypeFor[*time.Duration]() {
-			if s, ok := raw.(string); ok {
-				if d, err := time.ParseDuration(s); err == nil {
-					node[key] = int64(d)
-				}
-			}
-			continue
-		}
-		if sub, ok := raw.(map[string]any); ok && target.Kind() == reflect.Struct && !isText(target) {
-			fixDurations(target, sub)
+		if next, changed := fixDurationVal(fv, raw, seen); changed {
+			node[key] = next
 		}
 	}
+}
+
+func fixDurationVal(fv reflect.Value, raw any, seen map[reflect.Type]bool) (any, bool) {
+	ft := fv.Type()
+	if ft == reflect.TypeFor[time.Duration]() || ft == reflect.TypeFor[*time.Duration]() {
+		if s, ok := raw.(string); ok {
+			if d, err := time.ParseDuration(s); err == nil {
+				return int64(d), true
+			}
+		}
+		return raw, false
+	}
+	target, _ := structTarget(fv)
+	if sub, ok := raw.(map[string]any); ok && target.Kind() == reflect.Struct && !isText(target) {
+		fixDurations(target, sub, seen)
+		return raw, false
+	}
+	switch fv.Kind() {
+	case reflect.Slice, reflect.Array:
+		if arr, ok := raw.([]any); ok {
+			elem := reflect.New(ft.Elem()).Elem()
+			for i, item := range arr {
+				if next, ch := fixDurationVal(elem, item, seen); ch {
+					arr[i] = next
+				}
+			}
+		}
+	case reflect.Map:
+		if m, ok := raw.(map[string]any); ok {
+			elem := reflect.New(ft.Elem()).Elem()
+			for k, item := range m {
+				if next, ch := fixDurationVal(elem, item, seen); ch {
+					m[k] = next
+				}
+			}
+		}
+	}
+	return raw, false
 }
 
 func readSecret(rootDir, path string) ([]byte, error) {

@@ -78,4 +78,21 @@ func TestLocalLimiterGlobalCheckBeforeAllocAndBoundedEviction(t *testing.T) {
 	if w := safeWaitDuration(1, 1e-300); w != math.MaxInt64 {
 		t.Fatalf("1e-300 wait=%v, want MaxInt64", w)
 	}
+
+	// Accessing the element pointed to by evictCursor advances cursor to Prev before MoveToFront.
+	limAny3, err := NewLocalLimiter(WithShards(1), WithMaxKeys(3), WithKeyLimit(100, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s3 := &limAny3.(*localLimiter).shards[0]
+	for _, k := range []string{"front", "mid", "back"} {
+		s3.keys[k] = s3.lru.PushBack(&bucket{key: k, tokens: 1, rate: 1, burst: 1, last: now})
+	}
+	s3.evictCursor = s3.keys["mid"]
+	if ok, _, err := limAny3.Allow(t.Context(), "mid"); err != nil || !ok {
+		t.Fatalf("mid Allow failed: ok=%v err=%v", ok, err)
+	}
+	if s3.evictCursor != s3.keys["front"] {
+		t.Fatalf("evictCursor did not advance to Prev before MoveToFront: got %v, want %v", s3.evictCursor, s3.keys["front"])
+	}
 }

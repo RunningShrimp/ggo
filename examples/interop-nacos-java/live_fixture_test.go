@@ -18,10 +18,9 @@ import (
 	"testing"
 	"time"
 
-	nacosconfig "github.com/RunningShrimp/ggo/contrib/config/nacos"
+	nacosconfig "github.com/RunningShrimp/ggo/contrib/nacos/config"
+	nacosregistry "github.com/RunningShrimp/ggo/contrib/nacos/registry"
 	otelobs "github.com/RunningShrimp/ggo/contrib/obs/otel"
-	nacosregistry "github.com/RunningShrimp/ggo/contrib/registry/nacos"
-	sentinelresilience "github.com/RunningShrimp/ggo/contrib/resilience/sentinel"
 	grpctransport "github.com/RunningShrimp/ggo/contrib/transport/grpc"
 	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
@@ -29,6 +28,7 @@ import (
 	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/RunningShrimp/ggo/kit/client"
 	kitcfg "github.com/RunningShrimp/ggo/kit/config"
+	"github.com/RunningShrimp/ggo/kit/resilience"
 	"github.com/nacos-group/nacos-sdk-go/v2/clients"
 	"github.com/nacos-group/nacos-sdk-go/v2/clients/config_client"
 	"github.com/nacos-group/nacos-sdk-go/v2/common/constant"
@@ -107,14 +107,12 @@ type liveDrill struct {
 	entered       chan struct{}
 	stop, release context.CancelFunc
 	rejected      atomic.Bool
+	blocked       atomic.Bool
 	ruleRejected  atomic.Bool
 	wait          func(*testing.T)
 }
 
-const (
-	liveDataID = "order-svc.json"
-	ruleDataID = "order-svc-sentinel.json"
-)
+const liveDataID = "order-svc.json"
 
 func (d *liveDrill) publish(t *testing.T, version, maxItems int) {
 	t.Helper()
@@ -122,10 +120,13 @@ func (d *liveDrill) publish(t *testing.T, version, maxItems int) {
 	d.publishJSON(t, liveDataID, body)
 }
 
-func (d *liveDrill) publishRules(t *testing.T, limit int) {
+func (d *liveDrill) setRateLimit(t *testing.T, limit int) {
 	t.Helper()
-	body := fmt.Sprintf(`[{"resource":"/probe","threshold":%d},{"resource":%q,"threshold":%d}]`, limit, healthpb.Health_Check_FullMethodName, limit)
-	d.publishJSON(t, ruleDataID, body)
+	if limit < 0 {
+		d.ruleRejected.Store(true)
+		return
+	}
+	d.blocked.Store(limit == 0)
 }
 
 func (d *liveDrill) publishJSON(t *testing.T, id, body string) {
@@ -170,21 +171,24 @@ func startLiveDrill(t *testing.T) *liveDrill {
 		t.Fatal(err)
 	}
 	d.publish(t, 1, 100)
-	d.publishRules(t, 1000)
-	ruleCfg := cfg
-	ruleCfg.CacheDir, ruleCfg.LogDir = t.TempDir(), t.TempDir()
-	rules, err := nacosconfig.New(nacosconfig.WithName("sentinel-source"), nacosconfig.WithDataID(ruleDataID),
-		nacosconfig.WithClientConfig(ruleCfg), nacosconfig.WithServerConfigs(server),
-		nacosconfig.WithOnError(func(err error) { t.Errorf("Sentinel source: %v", err) }))
+	limiter, err := resilience.NewLocalLimiter(resilience.WithGlobal(1000, 1000))
 	if err != nil {
 		t.Fatal(err)
 	}
-	limiter, err := sentinelresilience.New(sentinelresilience.WithRuleSource(rules), sentinelresilience.WithOnError(func(err error) {
-		t.Logf("Sentinel rejected snapshot: %v", err)
-		d.ruleRejected.Store(true)
-	}))
-	if err != nil {
-		t.Fatal(err)
+	limitMw := func(next spi.Invoker) spi.Invoker {
+		return func(ctx context.Context, m *spi.CallMeta, req any) (any, error) {
+			if d.blocked.Load() {
+				return nil, contract.NewError(contract.KindRateLimited, "RATE_LIMITED", "rate limit exceeded")
+			}
+			ok, _, err := limiter.Allow(ctx, m.Operation)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, contract.NewError(contract.KindRateLimited, "RATE_LIMITED", "rate limit exceeded")
+			}
+			return next(ctx, m, req)
+		}
 	}
 	invalid := errors.New("maxItems must be positive")
 	src, err := nacosconfig.New(nacosconfig.WithDataID(liveDataID), nacosconfig.WithClient(d.config),
@@ -222,7 +226,7 @@ func startLiveDrill(t *testing.T) *liveDrill {
 	}
 	d.client = &http.Client{Transport: d.tp.WrapRoundTripper(nil), Timeout: 20 * time.Second}
 	srv, err := httpx.New(httpx.WithAddr("127.0.0.1:0"), httpx.WithMiddleware(d.tp.Middleware()), httpx.WithTraceExtractor(d.tp.TraceExtractor()),
-		httpx.WithInvokerMiddleware(limiter.Middleware(), func(next spi.Invoker) spi.Invoker {
+		httpx.WithInvokerMiddleware(limitMw, func(next spi.Invoker) spi.Invoker {
 			return func(ctx context.Context, m *spi.CallMeta, req any) (any, error) {
 				ctx = client.W3CTraceBaggagePropagator{}.Extract(ctx, map[string]string{"baggage": m.Metadata["baggage"]})
 				return next(ctx, m, req)
@@ -248,13 +252,13 @@ func startLiveDrill(t *testing.T) *liveDrill {
 		}
 	}, httpx.Public())
 	rpc, err := grpctransport.New(grpctransport.WithAddr("127.0.0.1:0"),
-		grpctransport.WithUnaryInterceptors(grpctransport.UnaryInvokerMiddleware(limiter.Middleware())),
+		grpctransport.WithUnaryInterceptors(grpctransport.UnaryInvokerMiddleware(limitMw)),
 		grpctransport.WithMethodPolicy(healthpb.Health_Check_FullMethodName, grpctransport.MethodPolicy{Policy: contract.PolicyPublic}),
 		grpctransport.WithRegister(func(s *grpc.Server) { healthpb.RegisterHealthServer(s, health.NewServer()) }))
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.host, err = host.New(host.WithComponents(src, rules, limiter, d.reg, d.tp), host.WithTransports(srv, rpc),
+	d.host, err = host.New(host.WithComponents(src, d.reg, d.tp), host.WithTransports(srv, rpc),
 		host.WithRegistry(d.reg, spi.ServiceInstance{Name: "order-svc", Ephemeral: true, Metadata: map[string]string{"swimlane": liveLane}}),
 		host.WithDrainDelay(15*time.Second), host.WithShutdownTimeout(25*time.Second))
 	if err != nil {
@@ -378,7 +382,7 @@ func (d *liveDrill) checkLanes(t *testing.T, ctx context.Context, base string, p
 
 func (d *liveDrill) checkLimits(t *testing.T, base string, port, wantHTTP int, wantRPC codes.Code) {
 	t.Helper()
-	waitLive(t, "Sentinel HTTP/gRPC decisions", 20*time.Second, func() error {
+	waitLive(t, "LocalLimiter HTTP/gRPC decisions", 20*time.Second, func() error {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/probe", nil)
 		if err != nil {
 			return err

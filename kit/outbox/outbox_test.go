@@ -154,4 +154,49 @@ func TestOutboxSQLStore_SQLiteTimestampFormatFencingAndInbox(t *testing.T) {
 	if dup, err := s.MarkSeen(t.Context(), "c", "k", time.Minute); err == nil || dup {
 		t.Fatalf("MarkSeen RowsAffected error returned dup=%v err=%v", dup, err)
 	}
+
+	// WithSQLClock controls Enqueue/Reschedule/MarkSeen timestamps; PostgresSchema and PurgePublished work.
+	fixed := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	cc2 := &captureConn{}
+	db2 := sql.OpenDB(cc2)
+	defer db2.Close()
+	s2, err := outbox.NewSQLStore(
+		outbox.WithDB(db2),
+		outbox.WithDialect(outbox.DialectSQLite),
+		outbox.WithSQLClock(func() time.Time { return fixed }),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.Enqueue(t.Context(), outbox.Record{ID: "c1", Topic: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.Reschedule(t.Context(), "c1", "o1", 1, fixed.Add(time.Minute), "err"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s2.MarkSeen(t.Context(), "c", "k", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s2.PurgePublished(t.Context(), time.Time{}); err == nil {
+		t.Fatal("zero PurgePublished time accepted")
+	}
+	if n, err := s2.PurgePublished(t.Context(), fixed); err != nil || n != 1 {
+		t.Fatalf("PurgePublished = (%d, %v), want (1, nil)", n, err)
+	}
+	wantFixed := fixed.Format("2006-01-02T15:04:05.000000000Z")
+	cc2.mu.Lock()
+	enqCreated, _ := cc2.args[0][15].Value.(string)
+	rsFence, _ := cc2.args[1][6].Value.(string)
+	seenNow, _ := cc2.args[2][3].Value.(string)
+	purgeQ := cc2.queries[3]
+	cc2.mu.Unlock()
+	if enqCreated != wantFixed || rsFence != wantFixed || seenNow != wantFixed {
+		t.Fatalf("WithSQLClock mismatch: enq=%q rs=%q seen=%q want=%q", enqCreated, rsFence, seenNow, wantFixed)
+	}
+	if !strings.Contains(purgeQ, "status='published'") || !strings.Contains(purgeQ, "LIMIT 500") {
+		t.Fatalf("unexpected PurgePublished query: %q", purgeQ)
+	}
+	if !strings.Contains(outbox.PostgresSchema(), "CREATE TABLE IF NOT EXISTS ggo_outbox") {
+		t.Fatal("PostgresSchema missing ggo_outbox DDL")
+	}
 }

@@ -40,6 +40,9 @@ type traceparent struct{}
 // ContextWithBaggage returns a child context carrying a cloned copy of kv.
 // BaggageKeyTenant is always dropped so untrusted baggage can never affect tenant state.
 func ContextWithBaggage(ctx context.Context, kv map[string]string) context.Context {
+	if ctx == nil {
+		ctx = context.Background() // ggo:allow GGO005 nil-ctx fallback guard
+	}
 	cloned := maps.Clone(kv)
 	delete(cloned, BaggageKeyTenant)
 	return context.WithValue(ctx, baggage{}, cloned)
@@ -47,6 +50,9 @@ func ContextWithBaggage(ctx context.Context, kv map[string]string) context.Conte
 
 // BaggageFromContext returns a cloned map of baggage entries stored in ctx.
 func BaggageFromContext(ctx context.Context) map[string]string {
+	if ctx == nil {
+		return nil
+	}
 	v, _ := ctx.Value(baggage{}).(map[string]string)
 	return maps.Clone(v)
 }
@@ -76,9 +82,16 @@ func headerValue(h map[string]string, name string) string {
 	return ""
 }
 
+func encodeBaggageValue(v string) string {
+	return strings.ReplaceAll(url.QueryEscape(v), "+", "%20")
+}
+
 // Extract reads W3C traceparent and trusted ggo baggage keys (canary, swimlane)
 // from h into ctx. Inbound ggo.tenant is always discarded.
 func (W3CTraceBaggagePropagator) Extract(ctx context.Context, h map[string]string) context.Context {
+	if ctx == nil {
+		ctx = context.Background() // ggo:allow GGO005 nil-ctx fallback guard
+	}
 	t := headerValue(h, "traceparent")
 	if isValidTraceParent(t) {
 		ctx = context.WithValue(contract.ContextWithTraceID(ctx, t[3:35]), traceparent{}, t)
@@ -87,14 +100,22 @@ func (W3CTraceBaggagePropagator) Extract(ctx context.Context, h map[string]strin
 	if raw == "" || len(raw) > 1024 || strings.Count(raw, ",") >= 16 {
 		return ctx
 	}
-	kv := map[string]string{}
+	kv := BaggageFromContext(ctx)
+	changed := false
 	for part := range strings.SplitSeq(raw, ",") {
 		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
 		k = strings.TrimSpace(k)
 		v, _, _ = strings.Cut(strings.TrimSpace(v), ";")
 		if val, e := url.PathUnescape(v); ok && isInboundBaggageKey(k) && e == nil && !strings.ContainsAny(val, "\r\n") {
+			if kv == nil {
+				kv = map[string]string{}
+			}
 			kv[k] = val
+			changed = true
 		}
+	}
+	if !changed {
+		return ctx
 	}
 	return ContextWithBaggage(ctx, kv)
 }
@@ -114,7 +135,7 @@ func isValidTraceParent(t string) bool {
 // from contract.TenantFromContext is emitted as ggo.tenant; non-reserved third-party
 // baggage entries already present in h are preserved.
 func (W3CTraceBaggagePropagator) Inject(ctx context.Context, h map[string]string) {
-	if h == nil {
+	if ctx == nil || h == nil {
 		return
 	}
 	if t, ok := ctx.Value(traceparent{}).(string); ok {
@@ -138,7 +159,7 @@ func (W3CTraceBaggagePropagator) Inject(ctx context.Context, h map[string]string
 			v = contract.TenantFromContext(ctx)
 		}
 		if v != "" && len(v) <= 1024 {
-			add(k + "=" + url.PathEscape(v))
+			add(k + "=" + encodeBaggageValue(v))
 		}
 	}
 	if len(raw) <= 1024 && strings.Count(raw, ",") < 16 {
@@ -159,7 +180,7 @@ func (W3CTraceBaggagePropagator) Inject(ctx context.Context, h map[string]string
 // InjectHTTP writes W3C traceparent and baggage headers into h, preserving
 // non-reserved third-party baggage entries consistently with Inject.
 func InjectHTTP(ctx context.Context, h http.Header) {
-	if h == nil {
+	if ctx == nil || h == nil {
 		return
 	}
 	inject(ctx, h, W3CTraceBaggagePropagator{})
@@ -180,6 +201,9 @@ func inject(ctx context.Context, h http.Header, p Propagator) {
 // ExtractHTTP extracts W3C traceparent and baggage headers from h into ctx,
 // joining multiple Baggage header lines.
 func ExtractHTTP(ctx context.Context, h http.Header) context.Context {
+	if ctx == nil {
+		ctx = context.Background() // ggo:allow GGO005 nil-ctx fallback guard
+	}
 	if h == nil {
 		return ctx
 	}
@@ -191,7 +215,7 @@ func ExtractHTTP(ctx context.Context, h http.Header) context.Context {
 
 // InjectMessage writes W3C traceparent and baggage metadata into m.
 func InjectMessage(ctx context.Context, m *spi.Message) {
-	if m == nil {
+	if ctx == nil || m == nil {
 		return
 	}
 	if m.Headers == nil {

@@ -13,7 +13,13 @@ func RecordedSpans(rec *tracetest.SpanRecorder) []testkit.RecordedSpan {
 	out := make([]testkit.RecordedSpan, 0, len(ended))
 	for _, s := range ended {
 		sc := s.SpanContext()
-		span := testkit.RecordedSpan{Name: s.Name(), TraceID: sc.TraceID().String(), SpanID: sc.SpanID().String(), Attributes: map[string]string{}, Error: s.Status().Code == codes.Error}
+		span := testkit.RecordedSpan{
+			Name:       s.Name(),
+			TraceID:    sc.TraceID().String(),
+			SpanID:     sc.SpanID().String(),
+			Attributes: map[string]string{},
+			Error:      s.Status().Code == codes.Error,
+		}
 		if parent := s.Parent(); parent.IsValid() {
 			span.ParentID = parent.SpanID().String()
 		}

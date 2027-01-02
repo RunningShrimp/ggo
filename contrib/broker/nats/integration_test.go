@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -45,7 +46,13 @@ func TestNATSIntegration(t *testing.T) {
 	var got atomic.Int32
 	var gotTrace atomic.Value
 	subDone := make(chan error, 1)
-	go func() {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("subscribe panic: %v", r)
+			}
+		}()
 		subDone <- b.Subscribe(ctx, "ggo.test.orders", func(_ context.Context, msg spi.Message) error {
 			if msg.IdempotencyKey == "boom" {
 				panic("real nats poison")
@@ -54,7 +61,7 @@ func TestNATSIntegration(t *testing.T) {
 			gotTrace.Store(msg.Headers["traceparent"])
 			return nil
 		})
-	}()
+	})
 	time.Sleep(100 * time.Millisecond)
 
 	const tp = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
@@ -96,6 +103,7 @@ func TestNATSIntegration(t *testing.T) {
 
 	cancel()
 	<-subDone
+	wg.Wait()
 	if err := b.Drain(context.Background()); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
@@ -207,7 +215,8 @@ func TestNATSJetStreamPoisonMessageTerminatedToDLQIntegration(t *testing.T) {
 	var attempts atomic.Int32
 	subCtx, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() {
+	var wg sync.WaitGroup
+	wg.Go(func() {
 		defer func() {
 			if v := recover(); v != nil {
 				done <- fmt.Errorf("subscriber panic: %v", v)
@@ -223,7 +232,7 @@ func TestNATSJetStreamPoisonMessageTerminatedToDLQIntegration(t *testing.T) {
 			}
 			return nil
 		})
-	}()
+	})
 	defer func() {
 		stop()
 		select {
@@ -234,6 +243,7 @@ func TestNATSJetStreamPoisonMessageTerminatedToDLQIntegration(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Error("subscriber did not stop")
 		}
+		wg.Wait()
 	}()
 	s, err := b.JetStream().Stream(ctx, stream)
 	if err != nil {

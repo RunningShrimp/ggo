@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/spi"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -31,13 +32,7 @@ type config struct {
 type Option func(*config) error
 
 func option(valid bool, field string, apply func(*config)) Option {
-	return func(c *config) error {
-		if !valid {
-			return fmt.Errorf("etcdregistry: invalid %s", field)
-		}
-		apply(c)
-		return nil
-	}
+	return contract.CheckedOption(valid, "etcdregistry: invalid "+field, apply)
 }
 
 func segment(s string) bool {
@@ -96,6 +91,7 @@ type Registry struct {
 	stop      context.CancelFunc
 	mu        sync.Mutex
 	entries   map[string]*registration
+	leaseWG   sync.WaitGroup
 	watchWG   sync.WaitGroup
 	closeOnce sync.Once
 	closeErr  error
@@ -118,13 +114,8 @@ func New(opts ...Option) (*Registry, error) {
 		timeout: 5 * time.Second,
 		logger:  slog.Default(),
 	}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, errors.New("etcdregistry: nil option")
-		}
-		if err := opt(&cfg); err != nil {
-			return nil, err
-		}
+	if err := contract.ApplyOptions(&cfg, opts, "etcdregistry: nil option"); err != nil {
+		return nil, err
 	}
 	if cfg.client != nil && len(cfg.sdk.Endpoints) > 0 {
 		return nil, errors.New("etcdregistry: injected client conflicts with endpoints")
@@ -224,7 +215,14 @@ func (r *Registry) Register(ctx context.Context, inst spi.ServiceInstance) error
 		r.finish(key, e, id)
 		return errors.Join(err, e.err)
 	}
-	go r.maintain(run, key, string(data), e, id, ch)
+	r.leaseWG.Go(func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				r.cfg.logger.ErrorContext(run, "etcd lease supervisor panic", "key", key, "panic", rec)
+			}
+		}()
+		r.maintain(run, key, string(data), e, id, ch)
+	})
 	return nil
 }
 
@@ -348,7 +346,8 @@ func (e *registration) wait(ctx context.Context) error {
 	}
 }
 
-// Deregister cancels maintenance for inst and revokes its lease.
+// Deregister cancels local maintenance for inst and revokes its lease, or
+// deletes the stale key directly when inst is not owned by this handle.
 func (r *Registry) Deregister(ctx context.Context, inst spi.ServiceInstance) error {
 	if ctx == nil {
 		return errors.New("etcdregistry: nil context")
@@ -359,14 +358,23 @@ func (r *Registry) Deregister(ctx context.Context, inst spi.ServiceInstance) err
 	if !segment(inst.Name) || !segment(inst.ID) {
 		return errors.New("etcdregistry: service and ID required")
 	}
+	key := r.prefix(inst.Name) + inst.ID
 	r.mu.Lock()
-	e := r.entries[r.prefix(inst.Name)+inst.ID]
+	e := r.entries[key]
 	if e != nil {
 		e.shutdown = ctx
 		e.cancel()
 	}
 	r.mu.Unlock()
-	return e.wait(ctx)
+	if e != nil {
+		return e.wait(ctx)
+	}
+	delCtx, cancel := context.WithTimeout(ctx, r.cfg.timeout)
+	defer cancel()
+	if _, err := r.Client().Delete(delCtx, key); err != nil {
+		return fmt.Errorf("etcdregistry: delete %s: %w", key, err)
+	}
+	return nil
 }
 
 // OnStop revokes active registrations, waits for watchers, and closes owned clients.
@@ -388,10 +396,16 @@ func (r *Registry) OnStop(ctx context.Context) error {
 			r.closeErr = errors.Join(r.closeErr, e.wait(ctx))
 		}
 		watchDone := make(chan struct{})
-		go func() {
+		var doneWG sync.WaitGroup
+		doneWG.Go(func() {
+			defer close(watchDone)
+			defer func() {
+				if rec := recover(); rec != nil {
+					r.cfg.logger.ErrorContext(context.WithoutCancel(ctx), "etcd watch wait panic", "panic", rec)
+				}
+			}()
 			r.watchWG.Wait()
-			close(watchDone)
-		}()
+		})
 		select {
 		case <-watchDone:
 		case <-ctx.Done():

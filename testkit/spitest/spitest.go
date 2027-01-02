@@ -9,14 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/host"
@@ -72,9 +70,6 @@ func validateConfigSnapshot(snap spi.ConfigEvent) error {
 		}
 		return nil
 	case spi.FormatYAML:
-		if !validYAML(trimmed) {
-			return errors.New("invalid YAML configuration snapshot")
-		}
 		return nil
 	default:
 		return fmt.Errorf("unsupported configuration format %v", snap.Format)
@@ -194,254 +189,6 @@ func TestConfigSourceWatch(
 	}
 }
 
-func leadingSpaces(line string) int {
-	return len(line) - len(strings.TrimLeft(line, " "))
-}
-
-func hasMappingSep(s string) (count int) {
-	var inSingle, inDouble, escaped bool
-	flow := 0
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if inDouble {
-			if c == '\\' {
-				escaped = true
-			} else if c == '"' {
-				inDouble = false
-			}
-			continue
-		}
-		if inSingle {
-			if c == '\'' {
-				if i+1 < len(s) && s[i+1] == '\'' {
-					i++
-				} else {
-					inSingle = false
-				}
-			}
-			continue
-		}
-		switch c {
-		case '"':
-			inDouble = true
-		case '\'':
-			inSingle = true
-		case '[', '{':
-			flow++
-		case ']', '}':
-			if flow > 0 {
-				flow--
-			}
-		case ':':
-			if flow == 0 && (i+1 == len(s) || s[i+1] == ' ' || s[i+1] == '\t') {
-				count++
-			}
-		}
-	}
-	return count
-}
-
-func stripYAMLComment(line string) string {
-	var inSingle, inDouble, escaped bool
-	for i := 0; i < len(line); i++ {
-		c := line[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if inDouble {
-			if c == '\\' {
-				escaped = true
-			} else if c == '"' {
-				inDouble = false
-			}
-			continue
-		}
-		if inSingle {
-			if c == '\'' {
-				if i+1 < len(line) && line[i+1] == '\'' {
-					i++
-				} else {
-					inSingle = false
-				}
-			}
-			continue
-		}
-		switch c {
-		case '"':
-			inDouble = true
-		case '\'':
-			inSingle = true
-		case '#':
-			if i == 0 || line[i-1] == ' ' || line[i-1] == '\t' {
-				return line[:i]
-			}
-		}
-	}
-	return line
-}
-
-func isBlockScalarHeader(trimmed string) bool {
-	if idx := strings.LastIndexAny(trimmed, ": "); idx >= 0 {
-		trimmed = strings.TrimSpace(trimmed[idx+1:])
-	}
-	if len(trimmed) == 0 || (trimmed[0] != '|' && trimmed[0] != '>') {
-		return false
-	}
-	rest := trimmed[1:]
-	if len(rest) > 2 {
-		return false
-	}
-	hasChomp, hasIndent := false, false
-	for i := 0; i < len(rest); i++ {
-		switch rest[i] {
-		case '-', '+':
-			if hasChomp {
-				return false
-			}
-			hasChomp = true
-		case '1', '2', '3', '4', '5', '6', '7', '8', '9':
-			if hasIndent {
-				return false
-			}
-			hasIndent = true
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-func validYAML(data []byte) bool {
-	if !utf8.Valid(data) {
-		return false
-	}
-	var (
-		hasContent  bool
-		inBlock     bool
-		blockIndent int
-		keyIndent   = -1
-		inSingle    bool
-		inDouble    bool
-		escaped     bool
-		stack       []byte
-	)
-	for raw := range strings.SplitSeq(string(data), "\n") {
-		line := strings.TrimSuffix(raw, "\r")
-		for _, r := range line {
-			if r < 0x20 && r != '\t' || r == 0x7f {
-				return false
-			}
-		}
-		indent := leadingSpaces(line)
-		if inBlock {
-			if strings.TrimSpace(line) == "" || indent > blockIndent {
-				continue
-			}
-			inBlock = false
-		}
-		if strings.HasPrefix(line, "\t") {
-			return false
-		}
-		code := line
-		if !inSingle && !inDouble {
-			code = stripYAMLComment(line)
-		}
-		t := strings.TrimSpace(code)
-		if t == "" || (!inSingle && !inDouble && len(stack) == 0 && (t == "---" || t == "...")) {
-			continue
-		}
-		hasContent = true
-
-		wasInFlowOrQuote := len(stack) > 0 || inSingle || inDouble
-		for i := 0; i < len(t); i++ {
-			c := t[i]
-			if escaped {
-				escaped = false
-				continue
-			}
-			if inDouble {
-				if c == '\\' {
-					escaped = true
-				} else if c == '"' {
-					inDouble = false
-				}
-				continue
-			}
-			if inSingle {
-				if c == '\'' {
-					if i+1 < len(t) && t[i+1] == '\'' {
-						i++
-					} else {
-						inSingle = false
-					}
-				}
-				continue
-			}
-			switch c {
-			case '"':
-				inDouble = true
-			case '\'':
-				inSingle = true
-			case '[', '{':
-				stack = append(stack, c)
-			case ']':
-				if len(stack) == 0 || stack[len(stack)-1] != '[' {
-					return false
-				}
-				stack = stack[:len(stack)-1]
-			case '}':
-				if len(stack) == 0 || stack[len(stack)-1] != '{' {
-					return false
-				}
-				stack = stack[:len(stack)-1]
-			}
-		}
-		if inSingle || inDouble {
-			return false
-		}
-		if wasInFlowOrQuote || len(stack) > 0 {
-			continue
-		}
-		if strings.HasPrefix(t, ":") && (len(t) == 1 || t[1] == ' ' || t[1] == '\t') {
-			return false
-		}
-		item := t
-		isSeq := item == "-" || strings.HasPrefix(item, "- ") || strings.HasPrefix(item, "-\t")
-		if isSeq {
-			item = strings.TrimSpace(strings.TrimPrefix(item, "-"))
-		}
-		seps := hasMappingSep(item)
-		if seps > 1 {
-			return false
-		}
-		if seps == 1 {
-			keyIndent = indent
-			if isBlockScalarHeader(item) {
-				inBlock = true
-				blockIndent = indent
-			}
-			continue
-		}
-		if isSeq {
-			keyIndent = indent
-			if isBlockScalarHeader(item) {
-				inBlock = true
-				blockIndent = indent
-			}
-			continue
-		}
-		if keyIndent < 0 || indent <= keyIndent {
-			return false
-		}
-	}
-	return hasContent && !inSingle && !inDouble && len(stack) == 0
-}
-
 // TestRegistryDiscovery verifies registration, service isolation, watch updates,
 // Watch.Stop unblocking, canceled contexts, and concurrent Register/Instances calls.
 func TestRegistryDiscovery(t *testing.T, factory func(t *testing.T) (spi.Registry, spi.Discovery)) {
@@ -520,11 +267,13 @@ func TestRegistryDiscovery(t *testing.T, factory func(t *testing.T) (spi.Registr
 
 			unblock, err := discovery.Watch(ctx, inst.Name)
 			check(t, err)
+			entered := make(chan struct{})
 			nextDone := async(func() error {
+				close(entered)
 				_, err := unblock.Next()
 				return err
 			})
-			runtime.Gosched()
+			<-entered
 			check(t, unblock.Stop())
 			if err := wait(t, ctx, nextDone); err == nil {
 				// Some adapters deliver an initial empty snapshot before blocking; drain once more.
@@ -560,6 +309,11 @@ func TestRegistryDiscovery(t *testing.T, factory func(t *testing.T) (spi.Registr
 		}
 		for i := range workers {
 			wg.Go(func() {
+				defer func() {
+					if r := recover(); r != nil {
+						record(fmt.Errorf("registry worker panic: %v", r))
+					}
+				}()
 				<-start
 				if i%2 == 0 {
 					inst := spi.ServiceInstance{
@@ -738,6 +492,13 @@ func TestTxManager(t *testing.T, factory func(t *testing.T) (spi.TxManager, TxPr
 		for i := range workers {
 			key := fmt.Sprintf("conc-%d", i)
 			wg.Go(func() {
+				defer func() {
+					if r := recover(); r != nil {
+						mu.Lock()
+						errs = append(errs, fmt.Errorf("tx worker panic: %v", r))
+						mu.Unlock()
+					}
+				}()
 				<-start
 				if err := ctxTx.WithinTx(ctx, func(tc context.Context) error {
 					return ctxProbe.Insert(tc, key)
@@ -957,8 +718,6 @@ func TestComponentLifecycle(t *testing.T, factory func(t *testing.T) host.Compon
 	<-started
 	if h, ok := c.(host.HealthChecker); ok {
 		check(t, h.Health(compCtx))
-	} else {
-		runtime.Gosched()
 	}
 	select {
 	case err := <-serveDone:

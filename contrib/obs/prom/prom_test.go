@@ -251,3 +251,35 @@ func TestMaxRoutesOverflowInvalidUTF8RoutePanicAndPreAuth(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusRecorderFlushAndPostWritePanicPreserves200(t *testing.T) {
+	m, err := promobs.NewMetrics(promobs.WithGoCollectors(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := m.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fl, ok := w.(http.Flusher)
+		if !ok {
+			t.Error("expected statusRecorder to implement http.Flusher")
+		}
+		w.WriteHeader(http.StatusOK)
+		fl.Flush()
+		panic("post-write boom")
+	}))
+	func() {
+		defer func() { _ = recover() }()
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/stream", nil))
+	}()
+	scrape := httptest.NewRecorder()
+	m.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := scrape.Body.String()
+	if !strings.Contains(body, `http_requests_total{method="GET",route="UNMATCHED",status="200"} 1`) {
+		t.Fatalf("post-write panic overwrote status 200:\n%s", body)
+	}
+	if strings.Contains(body, `status="500"`) {
+		t.Fatalf("post-write panic recorded bogus 500:\n%s", body)
+	}
+	if !strings.Contains(body, `http_requests_in_flight 0`) {
+		t.Fatalf("in_flight not decremented:\n%s", body)
+	}
+}

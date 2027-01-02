@@ -41,51 +41,38 @@ func WithBreakerName(v string) BreakerOption {
 
 // WithFailureThreshold sets the consecutive failure count that trips the breaker.
 func WithFailureThreshold(n int) BreakerOption {
-	return contract.CheckedOption(n >= 1, "resilience: failThreshold < 1", func(b *CircuitBreaker) {
-		b.failThreshold = n
-	})
+	return contract.CheckedOption(n >= 1, "resilience: failThreshold < 1", func(b *CircuitBreaker) { b.failThreshold = n })
 }
 
 // WithWindowSize sets the rolling outcome window size for failure-rate tripping.
 func WithWindowSize(n int) BreakerOption {
-	return contract.CheckedOption(n >= 1, "resilience: windowSize < 1", func(b *CircuitBreaker) {
-		b.windowSize = n
-	})
+	return contract.CheckedOption(n >= 1, "resilience: windowSize < 1", func(b *CircuitBreaker) { b.windowSize = n })
 }
 
 // WithMinRequests sets the minimum recorded calls before failure-rate tripping evaluates.
 func WithMinRequests(n int) BreakerOption {
-	return contract.CheckedOption(n >= 1, "resilience: minRequests < 1", func(b *CircuitBreaker) {
-		b.minRequests = n
-	})
+	return contract.CheckedOption(n >= 1, "resilience: minRequests < 1", func(b *CircuitBreaker) { b.minRequests = n })
 }
 
 // WithProbeLimit sets the maximum concurrent probes allowed in the half-open state.
 func WithProbeLimit(n int) BreakerOption {
-	return contract.CheckedOption(n >= 1, "resilience: probeLimit < 1", func(b *CircuitBreaker) {
-		b.probeLimit = n
-	})
+	return contract.CheckedOption(n >= 1, "resilience: probeLimit < 1", func(b *CircuitBreaker) { b.probeLimit = n })
 }
 
 // WithProbeSuccesses sets the consecutive successful probes required to close the breaker.
 func WithProbeSuccesses(n int) BreakerOption {
-	return contract.CheckedOption(n >= 1, "resilience: probeSuccesses < 1", func(b *CircuitBreaker) {
-		b.probeOKNeed = n
-	})
+	return contract.CheckedOption(n >= 1, "resilience: probeSuccesses < 1", func(b *CircuitBreaker) { b.probeOKNeed = n })
 }
 
 // WithFailureRate sets the rolling-window failure ratio in (0, 1] that trips the breaker.
 func WithFailureRate(r float64) BreakerOption {
-	return contract.CheckedOption(r > 0 && r <= 1, "resilience: failRate invalid", func(b *CircuitBreaker) {
-		b.failRate = r
-	})
+	ok := r > 0 && r <= 1
+	return contract.CheckedOption(ok, "resilience: failRate invalid", func(b *CircuitBreaker) { b.failRate = r })
 }
 
 // WithOpenTimeout sets how long the breaker stays open before entering half-open.
 func WithOpenTimeout(d time.Duration) BreakerOption {
-	return contract.CheckedOption(d > 0, "resilience: openTimeout <= 0", func(b *CircuitBreaker) {
-		b.openTimeout = d
-	})
+	return contract.CheckedOption(d > 0, "resilience: openTimeout <= 0", func(b *CircuitBreaker) { b.openTimeout = d })
 }
 
 // WithIsFailure customizes which non-nil errors count as breaker failures.
@@ -144,11 +131,7 @@ func NewCircuitBreaker(opts ...BreakerOption) (*CircuitBreaker, error) {
 		return nil, errors.New("resilience: invalid failure rate window configuration")
 	}
 	if b.failRate > 0 && b.minRequests == 0 {
-		if b.windowSize > 0 {
-			b.minRequests = b.windowSize
-		} else {
-			b.minRequests = max(1, b.failThreshold)
-		}
+		b.minRequests = b.windowSize
 	}
 	b.ring = make([]bool, b.windowSize)
 	return b, nil
@@ -194,7 +177,12 @@ func (b *CircuitBreaker) Execute(ctx context.Context, fn func(context.Context) e
 	b.mu.Unlock()
 
 	failed := true
+	canceled := false
 	defer func() {
+		if canceled {
+			b.releaseProbe(gen, probe)
+			return
+		}
 		if b.record(gen, probe, failed) {
 			b.flushNotifications()
 		}
@@ -203,8 +191,24 @@ func (b *CircuitBreaker) Execute(ctx context.Context, fn func(context.Context) e
 		b.flushNotifications()
 	}
 	err := fn(ctx)
+	if b.isFailure == nil && ctx.Err() != nil && errors.Is(err, context.Canceled) {
+		canceled = true
+		failed = false
+		return err
+	}
 	failed = err != nil && (b.isFailure == nil || b.isFailure(err))
 	return err
+}
+
+func (b *CircuitBreaker) releaseProbe(gen uint64, probe bool) {
+	if !probe {
+		return
+	}
+	b.mu.Lock()
+	if gen == b.gen && b.probes > 0 {
+		b.probes--
+	}
+	b.mu.Unlock()
 }
 
 func (b *CircuitBreaker) flushNotifications() {

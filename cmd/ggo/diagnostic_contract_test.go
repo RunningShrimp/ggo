@@ -21,7 +21,7 @@ func repoRoot(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, "go.work")); err != nil {
 		t.Fatalf("repo root lookup: %v", err)
 	}
 	return root

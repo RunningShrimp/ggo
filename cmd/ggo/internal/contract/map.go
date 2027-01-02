@@ -186,56 +186,62 @@ func groupPrefix(info *types.Info, e ast.Expr, groups map[*types.Var]string, dyn
 	return "", false
 }
 
-func collectGroups(files []*ast.File, info *types.Info) (map[*types.Var]string, map[*types.Var]bool) {
-	groups, dyn := map[*types.Var]string{}, map[*types.Var]bool{}
-	for range 3 {
-		for _, f := range files {
-			for n := range ast.Preorder(f) {
-				as, ok := n.(*ast.AssignStmt)
-				if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
-					continue
+func forEachSingleBinding(files []*ast.File, info *types.Info, fn func(lhs *types.Var, rhs ast.Expr)) {
+	for _, f := range files {
+		for n := range ast.Preorder(f) {
+			switch s := n.(type) {
+			case *ast.AssignStmt:
+				if len(s.Lhs) == 1 && len(s.Rhs) == 1 {
+					if lhs := varObj(info, s.Lhs[0]); lhs != nil {
+						fn(lhs, s.Rhs[0])
+					}
 				}
-				c, _ := as.Rhs[0].(*ast.CallExpr)
-				lhs := varObj(info, as.Lhs[0])
-				sel, ok := isGroupCall(info, c)
-				if lhs == nil || !ok {
-					continue
-				}
-				pfx, ok := strConst(info, c.Args[0])
-				base, baseDyn := groupPrefix(info, sel.X, groups, dyn)
-				if !ok || baseDyn {
-					dyn[lhs] = true
-				} else {
-					groups[lhs] = joinRoute(base, pfx)
+			case *ast.ValueSpec:
+				for i, nm := range s.Names {
+					if i < len(s.Values) {
+						if lhs := varObj(info, nm); lhs != nil {
+							fn(lhs, s.Values[i])
+						}
+					}
 				}
 			}
 		}
+	}
+}
+
+func collectGroups(files []*ast.File, info *types.Info) (map[*types.Var]string, map[*types.Var]bool) {
+	groups, dyn := map[*types.Var]string{}, map[*types.Var]bool{}
+	for range 3 {
+		forEachSingleBinding(files, info, func(lhs *types.Var, rhs ast.Expr) {
+			c, _ := ast.Unparen(rhs).(*ast.CallExpr)
+			sel, ok := isGroupCall(info, c)
+			if !ok {
+				return
+			}
+			pfx, ok := strConst(info, c.Args[0])
+			base, baseDyn := groupPrefix(info, sel.X, groups, dyn)
+			if !ok || baseDyn {
+				dyn[lhs] = true
+			} else {
+				groups[lhs] = joinRoute(base, pfx)
+			}
+		})
 	}
 	return groups, dyn
 }
 
 func collectOptVars(files []*ast.File, info *types.Info) map[*types.Var][]ast.Expr {
 	vars := map[*types.Var][]ast.Expr{}
-	for _, f := range files {
-		for n := range ast.Preorder(f) {
-			as, ok := n.(*ast.AssignStmt)
-			if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
-				continue
-			}
-			lhs := varObj(info, as.Lhs[0])
-			if lhs == nil {
-				continue
-			}
-			switch rhs := ast.Unparen(as.Rhs[0]).(type) {
-			case *ast.CompositeLit:
-				vars[lhs] = rhs.Elts
-			case *ast.CallExpr:
-				if isAppendCall(info, rhs) {
-					vars[lhs] = rhs.Args
-				}
+	forEachSingleBinding(files, info, func(lhs *types.Var, rhs ast.Expr) {
+		switch expr := ast.Unparen(rhs).(type) {
+		case *ast.CompositeLit:
+			vars[lhs] = expr.Elts
+		case *ast.CallExpr:
+			if isAppendCall(info, expr) {
+				vars[lhs] = expr.Args
 			}
 		}
-	}
+	})
 	return vars
 }
 

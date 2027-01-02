@@ -1,7 +1,7 @@
 GO ?= go
 MODULES = $(shell $(GO) list -m -f '{{.Dir}}')
 
-.PHONY: test test-race vet lint bench check audit cover build
+.PHONY: test test-race vet lint bench check audit cover build dev-up dev-down
 
 ## test: run all unit tests across go.work modules
 test:
@@ -46,3 +46,11 @@ build:
 	else \
 		(cd "$$d" && $(GO) build ./...); \
 	fi; done
+
+## dev-up: start local postgres and aspire dashboard via podman compose
+dev-up:
+	podman compose -f compose.yaml up -d
+
+## dev-down: stop local postgres and aspire dashboard
+dev-down:
+	podman compose -f compose.yaml down

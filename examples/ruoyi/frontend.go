@@ -162,11 +162,15 @@ type menuRow struct {
 
 const menuCols = `menu_id, menu_name, parent_id, order_num, path, component, menu_type, visible, icon, is_cache`
 
-const menuColsM = `m.menu_id, m.menu_name, m.parent_id, m.order_num, m.path, m.component, m.menu_type, m.visible, m.icon, m.is_cache`
+const menuColsM = `m.menu_id, m.menu_name, m.parent_id, m.order_num, m.path,
+	m.component, m.menu_type, m.visible, m.icon, m.is_cache`
 
 func scanMenuRow(rows *sql.Rows) (menuRow, error) {
 	var m menuRow
-	err := rows.Scan(&m.ID, &m.Name, &m.ParentID, &m.OrderNum, &m.Path, &m.Component, &m.Type, &m.Visible, &m.Icon, &m.IsCache)
+	err := rows.Scan(
+		&m.ID, &m.Name, &m.ParentID, &m.OrderNum, &m.Path,
+		&m.Component, &m.Type, &m.Visible, &m.Icon, &m.IsCache,
+	)
 	return m, err
 }
 
@@ -305,7 +309,8 @@ func (s *Store) userBlank(ctx context.Context, _ *struct{}) (*UserGetResp, error
 
 func (s *Store) deptTreeSelect(ctx context.Context, _ *struct{}) (*TreeSelectResp, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT dept_id, dept_name, parent_id FROM sys_dept WHERE del_flag = '0' AND status = '0' ORDER BY parent_id, order_num`)
+		`SELECT dept_id, dept_name, parent_id FROM sys_dept
+		 WHERE del_flag = '0' AND status = '0' ORDER BY parent_id, order_num`)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: dept tree: %w", err)
 	}
@@ -319,7 +324,8 @@ func (s *Store) deptTreeSelect(ctx context.Context, _ *struct{}) (*TreeSelectRes
 
 func (s *Store) menuTreeSelect(ctx context.Context, _ *struct{}) (*TreeSelectResp, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT menu_id, menu_name, parent_id FROM sys_menu WHERE status = '0' AND menu_type IN ('M','C') ORDER BY parent_id, order_num`)
+		`SELECT menu_id, menu_name, parent_id FROM sys_menu
+		 WHERE status = '0' AND menu_type IN ('M','C') ORDER BY parent_id, order_num`)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: menu tree: %w", err)
 	}
@@ -360,10 +366,11 @@ func collectMenuTree(rows *sql.Rows) ([]*TreeNode, error) {
 	}
 	roots := []*TreeNode{}
 	for _, n := range nodes {
-		if p, ok := byID[parents[n.ID]]; ok && p != n {
-			p.Children = append(p.Children, n)
-		} else {
+		parentID := parents[n.ID]
+		if parentID == 0 {
 			roots = append(roots, n)
+		} else if p, ok := byID[parentID]; ok && p != n {
+			p.Children = append(p.Children, n)
 		}
 	}
 	return roots, nil
@@ -376,7 +383,8 @@ type RoleIDPathReq struct {
 
 func (s *Store) roleMenuTreeSelect(ctx context.Context, req *RoleIDPathReq) (*MenuTreeResp, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT menu_id, menu_name, parent_id FROM sys_menu WHERE status = '0' AND menu_type IN ('M','C','F') ORDER BY parent_id, order_num`)
+		`SELECT menu_id, menu_name, parent_id FROM sys_menu
+		 WHERE status = '0' AND menu_type IN ('M','C','F') ORDER BY parent_id, order_num`)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: role menu tree: %w", err)
 	}
@@ -447,7 +455,8 @@ func parentOfMenu(tree []*TreeNode, id int64) int64 {
 
 func (s *Store) roleDeptTree(ctx context.Context, req *RoleIDPathReq) (*MenuTreeResp, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT dept_id, dept_name, parent_id FROM sys_dept WHERE del_flag = '0' AND status = '0' ORDER BY parent_id, order_num`)
+		`SELECT dept_id, dept_name, parent_id FROM sys_dept
+		 WHERE del_flag = '0' AND status = '0' ORDER BY parent_id, order_num`)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: role dept tree: %w", err)
 	}
@@ -513,10 +522,11 @@ func collectDeptTree(rows *sql.Rows) ([]*TreeNode, error) {
 	}
 	roots := []*TreeNode{}
 	for _, n := range nodes {
-		if p, ok := byID[parents[n.ID]]; ok && p != n {
-			p.Children = append(p.Children, n)
-		} else {
+		parentID := parents[n.ID]
+		if parentID == 0 {
 			roots = append(roots, n)
+		} else if p, ok := byID[parentID]; ok && p != n {
+			p.Children = append(p.Children, n)
 		}
 	}
 	return roots, nil
@@ -539,7 +549,10 @@ func (s *Store) listDeptsExclude(ctx context.Context, req *struct {
 	list := []DeptR{}
 	for rows.Next() {
 		var d DeptR
-		if err := rows.Scan(&d.DeptID, &d.ParentID, &d.Ancestors, &d.DeptName, &d.OrderNum, &d.Leader, &d.Status, &d.CreateTime); err != nil {
+		if err := rows.Scan(
+			&d.DeptID, &d.ParentID, &d.Ancestors, &d.DeptName,
+			&d.OrderNum, &d.Leader, &d.Status, &d.CreateTime,
+		); err != nil {
 			return nil, fmt.Errorf("ruoyi: scan exclude dept: %w", err)
 		}
 		list = append(list, d)
@@ -559,10 +572,25 @@ func (s *Store) changeUserStatus(ctx context.Context, req *UserStatusReq) (*R, e
 	if req.UserID == 1 {
 		return nil, errAdminProtected
 	}
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE sys_user SET status = ?, update_by = ?, update_time = ? WHERE user_id = ? AND del_flag = '0'`,
-		req.Status, userName(ctx), nowSeconds(), req.UserID); err != nil {
-		return nil, fmt.Errorf("ruoyi: change user status: %w", err)
+	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		if !isSuperAdmin(txCtx) {
+			isAdmin, err := s.isTargetAdminUser(txCtx, exec, req.UserID)
+			if err != nil {
+				return err
+			}
+			if isAdmin {
+				return errAdminProtected
+			}
+		}
+		if _, err := exec.ExecContext(txCtx,
+			`UPDATE sys_user SET status = ?, update_by = ?, update_time = ? WHERE user_id = ? AND del_flag = '0'`,
+			req.Status, userName(txCtx), nowSeconds(), req.UserID); err != nil {
+			return fmt.Errorf("ruoyi: change user status: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return rc(), nil
 }
@@ -577,14 +605,30 @@ func (s *Store) resetUserPwd(ctx context.Context, req *UserResetPwdReq) (*R, err
 	if req.UserID == 1 {
 		return nil, errAdminProtected
 	}
+	// Hash password outside the DB transaction to avoid holding locks during bcrypt.
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: hash password: %w", err)
 	}
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE sys_user SET password = ?, update_by = ?, update_time = ? WHERE user_id = ? AND del_flag = '0'`,
-		string(hash), userName(ctx), nowSeconds(), req.UserID); err != nil {
-		return nil, fmt.Errorf("ruoyi: reset password: %w", err)
+	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		if !isSuperAdmin(txCtx) {
+			isAdmin, err := s.isTargetAdminUser(txCtx, exec, req.UserID)
+			if err != nil {
+				return err
+			}
+			if isAdmin {
+				return errAdminProtected
+			}
+		}
+		if _, err := exec.ExecContext(txCtx,
+			`UPDATE sys_user SET password = ?, update_by = ?, update_time = ? WHERE user_id = ? AND del_flag = '0'`,
+			string(hash), userName(txCtx), nowSeconds(), req.UserID); err != nil {
+			return fmt.Errorf("ruoyi: reset password: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return rc(), nil
 }
@@ -613,7 +657,10 @@ func (s *Store) userAuthRole(ctx context.Context, req *struct {
 	err := s.db.QueryRowContext(ctx,
 		`SELECT user_id, dept_id, user_name, nick_name, email, phonenumber, sex, status, create_time, remark
 		 FROM sys_user WHERE user_id = ? AND del_flag = '0'`, req.UserID).
-		Scan(&u.UserID, &u.DeptID, &u.UserName, &u.NickName, &u.Email, &u.Phonenumber, &u.Sex, &u.Status, &u.CreateTime, &u.Remark)
+		Scan(
+			&u.UserID, &u.DeptID, &u.UserName, &u.NickName, &u.Email,
+			&u.Phonenumber, &u.Sex, &u.Status, &u.CreateTime, &u.Remark,
+		)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errUserNotFound
 	}
@@ -657,6 +704,21 @@ func isSuperAdmin(ctx context.Context) bool {
 	return p.Subject == "1" || p.HasRole("admin")
 }
 
+// isTargetAdminUser 判断目标用户是否为内置超管或持有未删除的 admin 角色。
+func (s *Store) isTargetAdminUser(ctx context.Context, exec sqltx.DBTX, targetUserID int64) (bool, error) {
+	if targetUserID == 1 {
+		return true, nil
+	}
+	var n int64
+	if err := exec.QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM sys_user_role ur JOIN sys_role r ON r.role_id = ur.role_id
+		 WHERE ur.user_id = ? AND r.role_key = 'admin' AND r.del_flag = '0'`,
+		targetUserID).Scan(&n); err != nil {
+		return false, fmt.Errorf("ruoyi: check target admin user: %w", err)
+	}
+	return n > 0, nil
+}
+
 func (s *Store) insertUserAuthRole(ctx context.Context, req *InsertAuthRoleReq) (*R, error) {
 	if req.UserID == 1 {
 		return nil, errAdminProtected
@@ -670,6 +732,15 @@ func (s *Store) insertUserAuthRole(ctx context.Context, req *InsertAuthRoleReq) 
 	}
 	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
 		exec := sqltx.Executor(txCtx, s.db)
+		if !isSuperAdmin(txCtx) {
+			isAdmin, err := s.isTargetAdminUser(txCtx, exec, req.UserID)
+			if err != nil {
+				return err
+			}
+			if isAdmin {
+				return errAdminProtected
+			}
+		}
 		if _, err := exec.ExecContext(txCtx, `DELETE FROM sys_user_role WHERE user_id = ?`, req.UserID); err != nil {
 			return fmt.Errorf("ruoyi: clear user roles: %w", err)
 		}
@@ -706,7 +777,10 @@ func (s *Store) getProfile(ctx context.Context, _ *struct{}) (*ProfileResp, erro
 	err = s.db.QueryRowContext(ctx,
 		`SELECT user_id, dept_id, user_name, nick_name, email, phonenumber, sex, status, create_time, remark
 		 FROM sys_user WHERE user_id = ? AND del_flag = '0'`, userID).
-		Scan(&u.UserID, &u.DeptID, &u.UserName, &u.NickName, &u.Email, &u.Phonenumber, &u.Sex, &u.Status, &u.CreateTime, &u.Remark)
+		Scan(
+			&u.UserID, &u.DeptID, &u.UserName, &u.NickName, &u.Email,
+			&u.Phonenumber, &u.Sex, &u.Status, &u.CreateTime, &u.Remark,
+		)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errUserNotFound
 	}
@@ -749,7 +823,9 @@ func (s *Store) loadProfileRoles(ctx context.Context, userID int64) (map[string]
 
 func (s *Store) loadProfilePosts(ctx context.Context, userID int64) ([]string, error) {
 	prows, err := s.db.QueryContext(ctx,
-		`SELECT p.post_name FROM sys_post p JOIN sys_user_post up ON p.post_id = up.post_id WHERE up.user_id = ? ORDER BY p.post_sort`, userID)
+		`SELECT p.post_name FROM sys_post p
+		 JOIN sys_user_post up ON p.post_id = up.post_id
+		 WHERE up.user_id = ? ORDER BY p.post_sort`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: profile posts: %w", err)
 	}
@@ -847,7 +923,9 @@ type AuthUserListReq struct {
 
 func (s *Store) queryAuthUsers(ctx context.Context, req *AuthUserListReq, allocated bool) (*TableR[AuthUserR], error) {
 	args := []any{req.RoleID}
-	where := " WHERE u.del_flag = '0'" + clause("u.user_name", req.UserName, &args) + clause("u.phonenumber", req.Phonenumber, &args)
+	where := " WHERE u.del_flag = '0'" +
+		clause("u.user_name", req.UserName, &args) +
+		clause("u.phonenumber", req.Phonenumber, &args)
 	join := "JOIN sys_user_role ur ON u.user_id = ur.user_id AND ur.role_id = ?"
 	if !allocated {
 		join = "LEFT JOIN sys_user_role ur ON u.user_id = ur.user_id AND ur.role_id = ?"
@@ -869,7 +947,10 @@ func (s *Store) queryAuthUsers(ctx context.Context, req *AuthUserListReq, alloca
 	list := []AuthUserR{}
 	for rows.Next() {
 		var u AuthUserR
-		if err := rows.Scan(&u.UserID, &u.UserName, &u.NickName, &u.Email, &u.Phonenumber, &u.Status, &u.CreateTime); err != nil {
+		if err := rows.Scan(
+			&u.UserID, &u.UserName, &u.NickName, &u.Email,
+			&u.Phonenumber, &u.Status, &u.CreateTime,
+		); err != nil {
 			return nil, fmt.Errorf("ruoyi: scan auth user: %w", err)
 		}
 		list = append(list, u)
@@ -892,14 +973,41 @@ type CancelAuthUserReq struct {
 }
 
 func (s *Store) cancelAuthUser(ctx context.Context, req *CancelAuthUserReq) (*R, error) {
-	if req.UserID == 1 || (req.RoleID == 1 && !isSuperAdmin(ctx)) {
+	if req.UserID == 1 {
 		return nil, errAdminProtected
 	}
-	if _, err := s.db.ExecContext(ctx,
-		`DELETE FROM sys_user_role WHERE user_id = ? AND role_id = ?`, req.UserID, req.RoleID); err != nil {
-		return nil, fmt.Errorf("ruoyi: cancel auth user: %w", err)
+	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		if !isSuperAdmin(txCtx) {
+			if err := s.guardNonAdminManage(txCtx, exec, req.RoleID, []int64{req.UserID}); err != nil {
+				return err
+			}
+		}
+		if _, err := exec.ExecContext(txCtx,
+			`DELETE FROM sys_user_role WHERE user_id = ? AND role_id = ?`, req.UserID, req.RoleID); err != nil {
+			return fmt.Errorf("ruoyi: cancel auth user: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return rc(), nil
+}
+
+func (s *Store) guardNonAdminManage(ctx context.Context, exec sqltx.DBTX, roleID int64, userIDs []int64) error {
+	if adminRole, err := s.isRoleAdmin(ctx, exec, roleID); err != nil {
+		return err
+	} else if adminRole {
+		return errAdminProtected
+	}
+	for _, uid := range userIDs {
+		if adminUser, err := s.isTargetAdminUser(ctx, exec, uid); err != nil {
+			return err
+		} else if adminUser {
+			return errAdminProtected
+		}
+	}
+	return nil
 }
 
 // BatchAuthUserReq PUT /system/role/authUser/{cancelAll,selectAll}?roleId=&userIds=1,2
@@ -913,11 +1021,16 @@ func (s *Store) cancelAuthUserAll(ctx context.Context, req *BatchAuthUserReq) (*
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: parse userIds: %w", err)
 	}
-	if slices.Contains(ids, 1) || (req.RoleID == 1 && !isSuperAdmin(ctx)) {
+	if slices.Contains(ids, 1) {
 		return nil, errAdminProtected
 	}
 	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
 		exec := sqltx.Executor(txCtx, s.db)
+		if !isSuperAdmin(txCtx) {
+			if err := s.guardNonAdminManage(txCtx, exec, req.RoleID, ids); err != nil {
+				return err
+			}
+		}
 		for _, id := range ids {
 			if _, err := exec.ExecContext(txCtx,
 				`DELETE FROM sys_user_role WHERE user_id = ? AND role_id = ?`, id, req.RoleID); err != nil {
@@ -967,10 +1080,21 @@ func (s *Store) changeRoleStatus(ctx context.Context, req *RoleStatusReq) (*R, e
 	if req.RoleID == 1 {
 		return nil, errAdminProtected
 	}
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE sys_role SET status = ?, update_by = ?, update_time = ? WHERE role_id = ? AND del_flag = '0'`,
-		req.Status, userName(ctx), nowSeconds(), req.RoleID); err != nil {
-		return nil, fmt.Errorf("ruoyi: change role status: %w", err)
+	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
+		exec := sqltx.Executor(txCtx, s.db)
+		if !isSuperAdmin(txCtx) {
+			if err := s.guardNonAdminManage(txCtx, exec, req.RoleID, nil); err != nil {
+				return err
+			}
+		}
+		if _, err := exec.ExecContext(txCtx,
+			`UPDATE sys_role SET status = ?, update_by = ?, update_time = ? WHERE role_id = ? AND del_flag = '0'`,
+			req.Status, userName(txCtx), nowSeconds(), req.RoleID); err != nil {
+			return fmt.Errorf("ruoyi: change role status: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return rc(), nil
 }
@@ -983,11 +1107,13 @@ type RoleDataScopeReq struct {
 }
 
 func (s *Store) roleDataScope(ctx context.Context, req *RoleDataScopeReq) (*R, error) {
-	if req.RoleID == 1 && !isSuperAdmin(ctx) {
-		return nil, errAdminProtected
-	}
 	if err := s.tx.WithinTx(ctx, func(txCtx context.Context) error {
 		exec := sqltx.Executor(txCtx, s.db)
+		if !isSuperAdmin(txCtx) {
+			if err := s.guardNonAdminManage(txCtx, exec, req.RoleID, nil); err != nil {
+				return err
+			}
+		}
 		if _, err := exec.ExecContext(txCtx,
 			`UPDATE sys_role SET data_scope = ?, update_by = ?, update_time = ? WHERE role_id = ? AND del_flag = '0'`,
 			req.DataScope, userName(txCtx), nowSeconds(), req.RoleID); err != nil {
@@ -1020,7 +1146,8 @@ type MenuSortReq struct {
 }
 
 func (s *Store) updateMenuSort(ctx context.Context, req *MenuSortReq) (*R, error) {
-	if err := s.applySort(ctx, req.MenuIDs, req.OrderNums, `UPDATE sys_menu SET order_num = ? WHERE menu_id = ?`); err != nil {
+	const q = `UPDATE sys_menu SET order_num = ? WHERE menu_id = ?`
+	if err := s.applySort(ctx, req.MenuIDs, req.OrderNums, q); err != nil {
 		return nil, err
 	}
 	return rc(), nil
@@ -1033,7 +1160,8 @@ type DeptSortReq struct {
 }
 
 func (s *Store) updateDeptSort(ctx context.Context, req *DeptSortReq) (*R, error) {
-	if err := s.applySort(ctx, req.DeptIDs, req.OrderNums, `UPDATE sys_dept SET order_num = ? WHERE dept_id = ?`); err != nil {
+	const q = `UPDATE sys_dept SET order_num = ? WHERE dept_id = ?`
+	if err := s.applySort(ctx, req.DeptIDs, req.OrderNums, q); err != nil {
 		return nil, err
 	}
 	return rc(), nil
@@ -1092,7 +1220,10 @@ type DictDataPagedReq struct {
 
 func (s *Store) listDictDataPaged(ctx context.Context, req *DictDataPagedReq) (*TableR[DictDataR], error) {
 	args := []any{}
-	where := " WHERE 1=1" + clauseEq("dict_type", req.DictType, &args) + clause("dict_label", req.DictLabel, &args) + clauseEq("status", req.Status, &args)
+	where := " WHERE 1=1" +
+		clauseEq("dict_type", req.DictType, &args) +
+		clause("dict_label", req.DictLabel, &args) +
+		clauseEq("status", req.Status, &args)
 	var total int64
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM sys_dict_data`+where, args...).Scan(&total); err != nil {
@@ -1109,7 +1240,10 @@ func (s *Store) listDictDataPaged(ctx context.Context, req *DictDataPagedReq) (*
 	list := []DictDataR{}
 	for rows.Next() {
 		var d DictDataR
-		if err := rows.Scan(&d.DictCode, &d.DictSort, &d.DictLabel, &d.DictValue, &d.DictType, &d.ListClass, &d.IsDefault, &d.Status, &d.CreateTime); err != nil {
+		if err := rows.Scan(
+			&d.DictCode, &d.DictSort, &d.DictLabel, &d.DictValue, &d.DictType,
+			&d.ListClass, &d.IsDefault, &d.Status, &d.CreateTime,
+		); err != nil {
 			return nil, fmt.Errorf("ruoyi: scan dict data: %w", err)
 		}
 		list = append(list, d)
@@ -1127,7 +1261,10 @@ func (s *Store) getDictData(ctx context.Context, req *DictDataCodeReq) (*DataR[D
 	err := s.db.QueryRowContext(ctx,
 		`SELECT dict_code, dict_sort, dict_label, dict_value, dict_type, list_class, is_default, status, create_time
 		 FROM sys_dict_data WHERE dict_code = ?`, req.DictCode).
-		Scan(&d.DictCode, &d.DictSort, &d.DictLabel, &d.DictValue, &d.DictType, &d.ListClass, &d.IsDefault, &d.Status, &d.CreateTime)
+		Scan(
+			&d.DictCode, &d.DictSort, &d.DictLabel, &d.DictValue, &d.DictType,
+			&d.ListClass, &d.IsDefault, &d.Status, &d.CreateTime,
+		)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errDictDataNotFound
 	}
@@ -1153,9 +1290,13 @@ type DictDataBody struct {
 
 func (s *Store) addDictData(ctx context.Context, req *DictDataBody) (*R, error) {
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO sys_dict_data (dict_sort, dict_label, dict_value, dict_type, css_class, list_class, is_default, status, create_by, create_time, remark)
+		`INSERT INTO sys_dict_data (
+			dict_sort, dict_label, dict_value, dict_type, css_class,
+			list_class, is_default, status, create_by, create_time, remark)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		req.DictSort, req.DictLabel, req.DictValue, req.DictType, req.CSSClass, req.ListClass, defaultStr(req.IsDefault, "N"), defaultStr(req.Status, "0"), userName(ctx), nowSeconds(), req.Remark)
+		req.DictSort, req.DictLabel, req.DictValue, req.DictType, req.CSSClass, req.ListClass,
+		defaultStr(req.IsDefault, "N"), defaultStr(req.Status, "0"),
+		userName(ctx), nowSeconds(), req.Remark)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: add dict data: %w", err)
 	}
@@ -1170,9 +1311,13 @@ func (s *Store) editDictData(ctx context.Context, req *DictDataBody) (*R, error)
 		return nil, contract.NewError(contract.KindInvalidArgument, "", "dictCode 不能为空")
 	}
 	if _, err := s.db.ExecContext(ctx,
-		`UPDATE sys_dict_data SET dict_sort = ?, dict_label = ?, dict_value = ?, dict_type = ?, css_class = ?, list_class = ?, is_default = ?, status = ?, update_by = ?, update_time = ?, remark = ?
+		`UPDATE sys_dict_data SET dict_sort = ?, dict_label = ?, dict_value = ?, dict_type = ?,
+			css_class = ?, list_class = ?, is_default = ?, status = ?,
+			update_by = ?, update_time = ?, remark = ?
 		 WHERE dict_code = ?`,
-		req.DictSort, req.DictLabel, req.DictValue, req.DictType, req.CSSClass, req.ListClass, defaultStr(req.IsDefault, "N"), defaultStr(req.Status, "0"), userName(ctx), nowSeconds(), req.Remark, req.DictCode); err != nil {
+		req.DictSort, req.DictLabel, req.DictValue, req.DictType, req.CSSClass, req.ListClass,
+		defaultStr(req.IsDefault, "N"), defaultStr(req.Status, "0"),
+		userName(ctx), nowSeconds(), req.Remark, req.DictCode); err != nil {
 		return nil, fmt.Errorf("ruoyi: edit dict data: %w", err)
 	}
 	return rc(), nil
@@ -1220,7 +1365,10 @@ type PostListReq struct {
 
 func (s *Store) listPosts(ctx context.Context, req *PostListReq) (*TableR[PostR], error) {
 	args := []any{}
-	where := " WHERE 1=1" + clause("post_code", req.PostCode, &args) + clause("post_name", req.PostName, &args) + clauseEq("status", req.Status, &args)
+	where := " WHERE 1=1" +
+		clause("post_code", req.PostCode, &args) +
+		clause("post_name", req.PostName, &args) +
+		clauseEq("status", req.Status, &args)
 	var total int64
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM sys_post`+where, args...).Scan(&total); err != nil {
@@ -1228,7 +1376,8 @@ func (s *Store) listPosts(ctx context.Context, req *PostListReq) (*TableR[PostR]
 	}
 	listArgs := append(args, req.PageSize, req.offset())
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT post_id, post_code, post_name, post_sort, status, remark, create_time FROM sys_post`+where+` ORDER BY post_sort LIMIT ? OFFSET ?`, listArgs...)
+		`SELECT post_id, post_code, post_name, post_sort, status, remark, create_time
+		 FROM sys_post`+where+` ORDER BY post_sort LIMIT ? OFFSET ?`, listArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("ruoyi: list posts paged: %w", err)
 	}
@@ -1236,7 +1385,10 @@ func (s *Store) listPosts(ctx context.Context, req *PostListReq) (*TableR[PostR]
 	list := []PostR{}
 	for rows.Next() {
 		var p PostR
-		if err := rows.Scan(&p.PostID, &p.PostCode, &p.PostName, &p.PostSort, &p.Status, &p.Remark, &p.CreateTime); err != nil {
+		if err := rows.Scan(
+			&p.PostID, &p.PostCode, &p.PostName, &p.PostSort,
+			&p.Status, &p.Remark, &p.CreateTime,
+		); err != nil {
 			return nil, fmt.Errorf("ruoyi: scan post row: %w", err)
 		}
 		list = append(list, p)
@@ -1252,7 +1404,8 @@ type PostIDReq struct {
 func (s *Store) getPost(ctx context.Context, req *PostIDReq) (*DataR[PostR], error) {
 	var p PostR
 	err := s.db.QueryRowContext(ctx,
-		`SELECT post_id, post_code, post_name, post_sort, status, remark, create_time FROM sys_post WHERE post_id = ?`, req.PostID).
+		`SELECT post_id, post_code, post_name, post_sort, status, remark, create_time
+		 FROM sys_post WHERE post_id = ?`, req.PostID).
 		Scan(&p.PostID, &p.PostCode, &p.PostName, &p.PostSort, &p.Status, &p.Remark, &p.CreateTime)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, contract.NewError(contract.KindNotFound, "", "岗位不存在")
@@ -1277,7 +1430,8 @@ func (s *Store) addPost(ctx context.Context, req *PostBody) (*R, error) {
 	if _, err := s.db.ExecContext(ctx,
 		`INSERT INTO sys_post (post_code, post_name, post_sort, status, create_by, create_time, remark)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		req.PostCode, req.PostName, req.PostSort, defaultStr(req.Status, "0"), userName(ctx), nowSeconds(), req.Remark); err != nil {
+		req.PostCode, req.PostName, req.PostSort, defaultStr(req.Status, "0"),
+		userName(ctx), nowSeconds(), req.Remark); err != nil {
 		return nil, fmt.Errorf("ruoyi: add post: %w", err)
 	}
 	return rc(), nil
@@ -1288,9 +1442,11 @@ func (s *Store) editPost(ctx context.Context, req *PostBody) (*R, error) {
 		return nil, contract.NewError(contract.KindInvalidArgument, "", "postId 不能为空")
 	}
 	if _, err := s.db.ExecContext(ctx,
-		`UPDATE sys_post SET post_code = ?, post_name = ?, post_sort = ?, status = ?, update_by = ?, update_time = ?, remark = ?
+		`UPDATE sys_post SET post_code = ?, post_name = ?, post_sort = ?, status = ?,
+			update_by = ?, update_time = ?, remark = ?
 		 WHERE post_id = ?`,
-		req.PostCode, req.PostName, req.PostSort, defaultStr(req.Status, "0"), userName(ctx), nowSeconds(), req.Remark, req.PostID); err != nil {
+		req.PostCode, req.PostName, req.PostSort, defaultStr(req.Status, "0"),
+		userName(ctx), nowSeconds(), req.Remark, req.PostID); err != nil {
 		return nil, fmt.Errorf("ruoyi: edit post: %w", err)
 	}
 	return rc(), nil
@@ -1329,7 +1485,10 @@ type NoticeListReq struct {
 
 func (s *Store) listNotices(ctx context.Context, req *NoticeListReq) (*TableR[NoticeR], error) {
 	args := []any{}
-	where := " WHERE 1=1" + clause("notice_title", req.NoticeTitle, &args) + clause("create_by", req.CreateBy, &args) + clauseEq("notice_type", req.NoticeType, &args)
+	where := " WHERE 1=1" +
+		clause("notice_title", req.NoticeTitle, &args) +
+		clause("create_by", req.CreateBy, &args) +
+		clauseEq("notice_type", req.NoticeType, &args)
 	var total int64
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM sys_notice`+where, args...).Scan(&total); err != nil {
@@ -1347,7 +1506,10 @@ func (s *Store) listNotices(ctx context.Context, req *NoticeListReq) (*TableR[No
 	for rows.Next() {
 		var created int64
 		var n NoticeR
-		if err := rows.Scan(&n.NoticeID, &n.NoticeTitle, &n.NoticeType, &n.NoticeContent, &n.Status, &n.CreateBy, &created, &n.Remark); err != nil {
+		if err := rows.Scan(
+			&n.NoticeID, &n.NoticeTitle, &n.NoticeType, &n.NoticeContent,
+			&n.Status, &n.CreateBy, &created, &n.Remark,
+		); err != nil {
 			return nil, fmt.Errorf("ruoyi: scan notice: %w", err)
 		}
 		n.CreateTime = noticeTime(created)
@@ -1392,7 +1554,8 @@ func (s *Store) addNotice(ctx context.Context, req *NoticeBody) (*R, error) {
 	if _, err := s.db.ExecContext(ctx,
 		`INSERT INTO sys_notice (notice_title, notice_type, notice_content, status, create_by, create_time, remark)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		req.NoticeTitle, req.NoticeType, req.NoticeContent, defaultStr(req.Status, "0"), userName(ctx), nowSeconds(), req.Remark); err != nil {
+		req.NoticeTitle, req.NoticeType, req.NoticeContent, defaultStr(req.Status, "0"),
+		userName(ctx), nowSeconds(), req.Remark); err != nil {
 		return nil, fmt.Errorf("ruoyi: add notice: %w", err)
 	}
 	return rc(), nil
@@ -1403,9 +1566,11 @@ func (s *Store) editNotice(ctx context.Context, req *NoticeBody) (*R, error) {
 		return nil, contract.NewError(contract.KindInvalidArgument, "", "noticeId 不能为空")
 	}
 	if _, err := s.db.ExecContext(ctx,
-		`UPDATE sys_notice SET notice_title = ?, notice_type = ?, notice_content = ?, status = ?, update_by = ?, update_time = ?, remark = ?
+		`UPDATE sys_notice SET notice_title = ?, notice_type = ?, notice_content = ?, status = ?,
+			update_by = ?, update_time = ?, remark = ?
 		 WHERE notice_id = ?`,
-		req.NoticeTitle, req.NoticeType, req.NoticeContent, defaultStr(req.Status, "0"), userName(ctx), nowSeconds(), req.Remark, req.NoticeID); err != nil {
+		req.NoticeTitle, req.NoticeType, req.NoticeContent, defaultStr(req.Status, "0"),
+		userName(ctx), nowSeconds(), req.Remark, req.NoticeID); err != nil {
 		return nil, fmt.Errorf("ruoyi: edit notice: %w", err)
 	}
 	return rc(), nil

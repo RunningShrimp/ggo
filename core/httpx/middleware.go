@@ -94,15 +94,13 @@ func causeChain(err error) string {
 }
 
 func (s *Server) basePipeline(next http.Handler) http.Handler {
-	var pre http.Handler
+	pre := chainMiddleware(s.syncTraceMw(next), s.preAuthMws)
 	if s.traceExtractor != nil && len(s.preAuthMws) > 0 {
 		mws := make([]Middleware, 0, len(s.preAuthMws)*2)
 		for _, mw := range s.preAuthMws {
 			mws = append(mws, mw, s.syncTraceMw)
 		}
 		pre = chainMiddleware(next, mws)
-	} else {
-		pre = chainMiddleware(s.syncTraceMw(next), s.preAuthMws)
 	}
 	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -126,13 +124,18 @@ func (s *Server) basePipeline(next http.Handler) http.Handler {
 	return s.requestIDMw(s.accessLogMw(s.recoverMw(guarded)))
 }
 
+func (s *Server) extractTrace(ctx context.Context) string {
+	if s.traceExtractor != nil {
+		if tid, _ := s.traceExtractor(ctx); tid != "" {
+			return tid
+		}
+	}
+	return ""
+}
+
 func (s *Server) requestIDMw(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := newRequestID()
-		var tid string
-		if s.traceExtractor != nil {
-			tid, _ = s.traceExtractor(r.Context())
-		}
+		id, tid := newRequestID(), s.extractTrace(r.Context())
 		if tid == "" {
 			tid, _, _ = ParseTraceparent(r.Header.Get("Traceparent"))
 		}
@@ -163,7 +166,7 @@ func (s *Server) syncTraceMw(next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		st := reqStateFromContext(r.Context())
-		if tid, _ := s.traceExtractor(r.Context()); tid != "" && st != nil {
+		if tid := s.extractTrace(r.Context()); tid != "" && st != nil {
 			st.mu.Lock()
 			changed := st.traceID != tid
 			st.traceID = tid
@@ -185,10 +188,8 @@ func (s *Server) resolveTraceID(r *http.Request) string {
 			return tid
 		}
 	}
-	if s.traceExtractor != nil {
-		if tid, _ := s.traceExtractor(r.Context()); tid != "" {
-			return tid
-		}
+	if tid := s.extractTrace(r.Context()); tid != "" {
+		return tid
 	}
 	tid, _, _ := ParseTraceparent(r.Header.Get("Traceparent"))
 	return tid
@@ -245,7 +246,7 @@ func (s *Server) recoverMw(next http.Handler) http.Handler {
 				"request_id", RequestIDFromContext(r.Context()), "trace_id", s.resolveTraceID(r), "method", r.Method,
 				"path", r.URL.Path, "panic", fmt.Sprintf("%v", rec), "stack", string(debug.Stack()))
 			if !isCommitted(w) {
-				s.writeError(w, r, contract.NewError(contract.KindInternal, "", "internal server error"), http.StatusInternalServerError)
+				s.failErr(w, r, contract.KindInternal, "", "internal server error", http.StatusInternalServerError)
 			}
 		}()
 		next.ServeHTTP(w, r)
@@ -261,8 +262,7 @@ func (s *Server) authGate(ep *endpoint, next http.Handler) http.Handler {
 			st.mu.Unlock()
 		}
 		if ep.Policy == contract.PolicyPublic {
-			_, present := contract.PrincipalFromContext(r.Context())
-			if present || contract.TenantFromContext(r.Context()) != "" {
+			if _, ok := contract.PrincipalFromContext(r.Context()); ok || contract.TenantFromContext(r.Context()) != "" {
 				r = r.WithContext(contract.ClearPrincipal(r.Context()))
 			}
 			next.ServeHTTP(w, r)
@@ -275,15 +275,16 @@ func (s *Server) authGate(ep *endpoint, next http.Handler) http.Handler {
 				s.logger.WarnContext(r.Context(), "auth verifier error",
 					"request_id", RequestIDFromContext(r.Context()), "route", ep.Pattern, "cause_chain", causeChain(err))
 			}
-			if status == http.StatusGatewayTimeout {
-				s.writeError(w, r, contract.NewError(contract.KindUnavailable, "GATEWAY_TIMEOUT", "gateway timeout"), http.StatusGatewayTimeout)
-				return
+			switch {
+			case status == http.StatusGatewayTimeout:
+				s.failErr(w, r, contract.KindUnavailable, "GATEWAY_TIMEOUT", "gateway timeout", status)
+			case status == 499 && ce.Code() == "REQUEST_CANCELED":
+				s.failErr(w, r, contract.KindUnknown, "REQUEST_CANCELED", "request canceled", 499)
+			case ce.Kind() == contract.KindUnavailable:
+				s.failErr(w, r, contract.KindUnavailable, ce.Kind().DefaultCode(), "service unavailable", 503)
+			default:
+				s.failErr(w, r, contract.KindUnauthenticated, "UNAUTHENTICATED", "authentication required", 401)
 			}
-			if ce.Kind() == contract.KindUnavailable {
-				s.writeError(w, r, contract.NewError(contract.KindUnavailable, "SERVICE_UNAVAILABLE", "service unavailable"), http.StatusServiceUnavailable)
-				return
-			}
-			s.writeError(w, r, contract.NewError(contract.KindUnauthenticated, "UNAUTHENTICATED", "authentication required"), http.StatusUnauthorized)
 			return
 		}
 		if st != nil {
@@ -293,7 +294,8 @@ func (s *Server) authGate(ep *endpoint, next http.Handler) http.Handler {
 		}
 		if ep.Policy == contract.PolicyRequirePerm && !p.HasPerm(ep.Perm) {
 			s.logger.WarnContext(r.Context(), "permission denied",
-				"request_id", RequestIDFromContext(r.Context()), "route", ep.Pattern, "principal", p.Subject, "required_perm", ep.Perm)
+				"request_id", RequestIDFromContext(r.Context()), "route", ep.Pattern,
+				"principal", p.Subject, "required_perm", ep.Perm)
 			s.writeError(w, r, contract.NewError(contract.KindForbidden, "FORBIDDEN", "forbidden"), http.StatusForbidden)
 			return
 		}

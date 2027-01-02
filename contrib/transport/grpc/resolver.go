@@ -16,7 +16,10 @@ type subscription struct{ cancel context.CancelFunc }
 // NewResolverBuilder wraps a client.GRPCResolverBuilder as a gRPC resolver.Builder.
 func NewResolverBuilder(b *client.GRPCResolverBuilder) resolver.Builder { return resolverBuilder{b} }
 
-func (r resolverBuilder) Build(t resolver.Target, cc resolver.ClientConn, _ resolver.BuildOptions) (resolver.Resolver, error) {
+// Build creates a gRPC resolver backed by the wrapped client.GRPCResolverBuilder.
+func (r resolverBuilder) Build(
+	t resolver.Target, cc resolver.ClientConn, _ resolver.BuildOptions,
+) (resolver.Resolver, error) {
 	if r.GRPCResolverBuilder == nil {
 		return nil, errors.New("grpc: resolver builder must not be nil")
 	}
@@ -59,5 +62,8 @@ func (r resolverBuilder) Build(t resolver.Target, cc resolver.ClientConn, _ reso
 	return subscription{stop}, nil
 }
 
+// ResolveNow is a no-op because discovery updates are pushed via Subscribe.
 func (subscription) ResolveNow(resolver.ResolveNowOptions) {}
-func (s subscription) Close()                              { s.cancel() }
+
+// Close cancels the underlying discovery subscription.
+func (s subscription) Close() { s.cancel() }

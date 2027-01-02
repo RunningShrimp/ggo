@@ -1,9 +1,12 @@
 package kafkabroker
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -79,7 +82,10 @@ func orderedAck(t *testing.T, b *Broker, topic string, check func(int64)) {
 		}
 	}
 	var got []string
-	err := b.SubscribeDelivery(ctx, topic, func(ctx context.Context, d spi.Delivery) error {
+	var unsettledSeen atomic.Int32
+	sub1, stop1 := context.WithCancel(ctx)
+	defer stop1()
+	err := b.SubscribeDelivery(sub1, topic, func(ctx context.Context, d spi.Delivery) error {
 		m := d.Message()
 		if m.Key != "same" || string(m.Payload) != m.ID {
 			t.Errorf("bad message %+v", m)
@@ -89,12 +95,15 @@ func orderedAck(t *testing.T, b *Broker, topic string, check func(int64)) {
 		case m.ID == "2" && len(got) == 2:
 			return d.Nack(ctx, true)
 		case m.ID == "3":
-			return nil // no settlement: must not commit this offset
+			if unsettledSeen.Add(1) == 2 {
+				stop1()
+			}
+			return nil // no settlement: must rewind/retry and never commit this offset
 		default:
 			return d.Ack(ctx)
 		}
 	}, spi.WithConcurrency(4), spi.WithPrefetch(16))
-	if err == nil || ctx.Err() != nil || !slices.Equal(got, []string{"1", "2", "2", "3"}) {
+	if err != nil || ctx.Err() != nil || !slices.Equal(got, []string{"1", "2", "2", "3", "3"}) {
 		t.Fatalf("ordered attempts %v, err=%v ctx=%v", got, err, ctx.Err())
 	}
 	check(2)
@@ -174,6 +183,7 @@ func TestKafkaValidatesOptionsAndShutsDownProducer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer cl.Close()
 	b := newBroker(t, WithProducerClient(cl))
 	if b.Client() != cl || b.Health(t.Context()) != nil {
 		t.Fatal("native handle not live")
@@ -186,11 +196,19 @@ func TestKafkaValidatesOptionsAndShutsDownProducer(t *testing.T) {
 	if err = b.OnStop(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if cl.Context().Err() == nil {
-		t.Fatal("producer still running")
+	if cl.Context().Err() != nil {
+		t.Fatal("OnStop closed a caller-borrowed producer")
 	}
 	if err = b.Publish(t.Context(), spi.Message{Topic: "orders"}); err == nil {
 		t.Fatal("post-stop publish accepted")
+	}
+	owned := newBroker(t, WithBrokers(c.ListenAddrs()...))
+	ownedCl := owned.Client()
+	if err = owned.OnStop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if ownedCl.Context().Err() == nil {
+		t.Fatal("owned producer still running after OnStop")
 	}
 }
 
@@ -202,11 +220,17 @@ func TestKafkaSharesMaxInFlightAcrossSubscriptions(t *testing.T) {
 	started := make(chan string, 2)
 	finished := make(chan error, 2)
 	resume := make(chan struct{})
+	var wg sync.WaitGroup
 	for _, topic := range []string{"orders", "events"} {
 		if err := b.Publish(ctx, spi.Message{Topic: topic}); err != nil {
 			t.Fatal(err)
 		}
-		go func() {
+		wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("subscribe panic: %v", r)
+				}
+			}()
 			sub, stop := context.WithCancel(ctx)
 			defer stop()
 			finished <- b.SubscribeDelivery(sub, topic, func(ctx context.Context, d spi.Delivery) error {
@@ -219,7 +243,7 @@ func TestKafkaSharesMaxInFlightAcrossSubscriptions(t *testing.T) {
 				defer stop()
 				return d.Ack(ctx)
 			}, spi.WithConsumerGroup(topic))
-		}()
+		})
 	}
 	select {
 	case <-ctx.Done():
@@ -242,6 +266,7 @@ func TestKafkaSharesMaxInFlightAcrossSubscriptions(t *testing.T) {
 			}
 		}
 	}
+	wg.Wait()
 }
 
 func TestKafkaDLQBeforeOffsetCommit(t *testing.T) {
@@ -313,13 +338,19 @@ func TestKafkaOnStopDoesNotCloseProducerWhileHandlerActive(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	subDone := make(chan error, 1)
-	go func() {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("subscribe panic: %v", r)
+			}
+		}()
 		subDone <- b.Subscribe(t.Context(), "stop-orders", func(_ context.Context, _ spi.Message) error {
 			close(started)
 			<-release
 			return nil
 		})
-	}()
+	})
 	<-started
 	shortCtx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
@@ -333,6 +364,7 @@ func TestKafkaOnStopDoesNotCloseProducerWhileHandlerActive(t *testing.T) {
 	if err := <-subDone; err != nil {
 		t.Fatal(err)
 	}
+	wg.Wait()
 	if err := b.OnStop(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -389,19 +421,26 @@ func TestKafkaNoDLQOrCommitOnShutdownCancel(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	subDone := make(chan error, 1)
-	go func() {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("subscribe panic: %v", r)
+			}
+		}()
 		subDone <- b.SubscribeDelivery(t.Context(), "cancel-orders", func(_ context.Context, _ spi.Delivery) error {
 			close(entered)
 			<-release
 			return errors.New("interrupted by shutdown")
 		})
-	}()
+	})
 	<-entered
 	b.signal()
 	close(release)
 	if err := <-subDone; err != nil {
 		t.Fatalf("unexpected subscribe error on shutdown: %v", err)
 	}
+	wg.Wait()
 	if info := c.GroupInfo("cancel-grp"); info != nil && info.Commits["cancel-orders"][0].Offset > 0 {
 		t.Fatalf("committed offset on shutdown cancellation: %+v", info.Commits)
 	}
@@ -489,18 +528,98 @@ func TestKafkaNackFalseSkipsRetriesAndGoesToDLQ(t *testing.T) {
 }
 
 func TestKafkaConsumerDoesNotInheritProducerOnlyOpts(t *testing.T) {
-	opts := consumerClientOpts([]kgo.Opt{
+	producerOpts := []kgo.Opt{
 		kgo.SeedBrokers("localhost:9092"),
 		kgo.TransactionalID("tx-1"),
 		kgo.DefaultProduceTopic("prod"),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
+		kgo.ConsumeTopics("unrelated-topic"),
+		kgo.ConsumerGroup("unrelated-group"),
+	}
+	extraOpts := []kgo.Opt{
 		kgo.RecordPartitioner(kgo.ManualPartitioner()),
 		kgo.FetchMaxWait(50 * time.Millisecond),
-	}, "grp", "orders")
+	}
+	opts := consumerClientOpts(producerOpts, extraOpts, "grp", "orders")
 	for _, opt := range opts {
 		if _, isProducer := opt.(kgo.ProducerOpt); isProducer {
 			t.Fatalf("producer-only option leaked into consumer options: %T", opt)
 		}
+	}
+	cl, err := kgo.NewClient(opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	if topics := cl.GetConsumeTopics(); !slices.Equal(topics, []string{"orders"}) {
+		t.Fatalf("borrowed producer consumer opts leaked topics: %v", topics)
+	}
+}
+
+func TestKafkaProcessSeparatesSamePartitionAcrossTopics(t *testing.T) {
+	c := cluster(t, 1, "topic-a", "topic-b")
+	b := newBroker(t, WithBrokers(c.ListenAddrs()...), WithConsumerGroup("multi-grp"))
+	cl, err := kgo.NewClient(kgo.SeedBrokers(c.ListenAddrs()...), kgo.ConsumeTopics("topic-a", "topic-b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	fs := kgo.Fetches{{Topics: []kgo.FetchTopic{
+		{Topic: "topic-a", Partitions: []kgo.FetchPartition{{Partition: 0, Records: []*kgo.Record{{Topic: "topic-a", Partition: 0, Offset: 10, Value: []byte("a")}}}}},
+		{Topic: "topic-b", Partitions: []kgo.FetchPartition{{Partition: 0, Records: []*kgo.Record{{Topic: "topic-b", Partition: 0, Offset: 20, Value: []byte("b")}}}}},
+	}}}
+	rewind, _, err := b.process(t.Context(), cl, fs, func(ctx context.Context, d spi.Delivery) error {
+		if d.Message().Topic == "topic-a" {
+			return d.Nack(ctx, true)
+		}
+		return d.Nack(ctx, true)
+	}, 2)
+	if err != nil {
+		t.Fatalf("process error: %v", err)
+	}
+	if rewind["topic-a"][0].Offset != 10 || rewind["topic-b"][0].Offset != 20 {
+		t.Fatalf("partition 0 collided across topics: %+v", rewind)
+	}
+}
+
+func TestKafkaDLQPreservesTypeAndLogsSkipWithoutDLQ(t *testing.T) {
+	c := cluster(t, 1, "src-orders", "dead-orders")
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	noDLQ := newBroker(t, WithBrokers(c.ListenAddrs()...), WithLogger(logger))
+	adv, retryLater, err := noDLQ.deadLetterOrSkip(t.Context(), &kgo.Record{Topic: "src-orders", Partition: 0, Offset: 7}, nil)
+	if !adv || retryLater || err != nil || !bytes.Contains(logs.Bytes(), []byte("skipped without DLQ")) {
+		t.Fatalf("expected warning log on Nack(false) without DLQ: adv=%v retry=%v err=%v logs=%s",
+			adv, retryLater, err, logs.String())
+	}
+
+	b := newBroker(t, WithBrokers(c.ListenAddrs()...), WithDLQTopic("dead-orders"))
+	recNoType := &kgo.Record{Topic: "src-orders", Partition: 0, Offset: 1, Value: []byte("v1")}
+	recWithType := &kgo.Record{
+		Topic: "src-orders", Partition: 0, Offset: 2, Value: []byte("v2"),
+		Headers: []kgo.RecordHeader{{Key: "ce-type", Value: []byte("order.created")}},
+	}
+	for _, r := range []*kgo.Record{recNoType, recWithType} {
+		adv, retryLater, err := b.deadLetterOrSkip(t.Context(), r, nil)
+		if !adv || retryLater || err != nil {
+			t.Fatalf("deadLetterOrSkip failed: adv=%v retry=%v err=%v", adv, retryLater, err)
+		}
+	}
+	cl, err := kgo.NewClient(kgo.SeedBrokers(c.ListenAddrs()...), kgo.ConsumeTopics("dead-orders"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	var types []string
+	for len(types) < 2 && ctx.Err() == nil {
+		cl.PollFetches(ctx).EachRecord(func(r *kgo.Record) {
+			types = append(types, decode(r).Type)
+		})
+	}
+	if !slices.Equal(types, []string{"src-orders", "order.created"}) {
+		t.Fatalf("DLQ ce-type mismatch: got %v, want [src-orders order.created]", types)
 	}
 }
 

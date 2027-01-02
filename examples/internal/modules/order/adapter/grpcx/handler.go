@@ -120,7 +120,10 @@ func toSummary(o *domain.Order) ordercontract.OrderSummary {
 	}
 }
 
-func makeUnaryHandler[Req any](fullMethod string, fn func(*Server, context.Context, *Req) (*ordercontract.OrderSummary, error)) grpc.MethodHandler {
+func makeUnaryHandler[Req any](
+	fullMethod string,
+	fn func(*Server, context.Context, *Req) (*ordercontract.OrderSummary, error),
+) grpc.MethodHandler {
 	return func(srv any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
 		in := new(Req)
 		if err := dec(in); err != nil {

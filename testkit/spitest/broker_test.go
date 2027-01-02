@@ -128,6 +128,16 @@ func (b *scriptedBroker) SubscribeDelivery(
 	)
 	for range o.Concurrency {
 		wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = errors.New("broker worker panicked")
+					}
+					errMu.Unlock()
+					cancel()
+				}
+			}()
 			for runCtx.Err() == nil {
 				msg, ok, ch := b.pop(topic)
 				if !ok {

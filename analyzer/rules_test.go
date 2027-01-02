@@ -27,7 +27,7 @@ func TestRules(t *testing.T) {
 		"GGO006": {"ggo/rules/ggo006"},
 		"GGO007": {"ggo/rules/ggo007"},
 		"GGO008": {"ggo/rules/ggo008"},
-		"GGO009": {"ggo/rules/ggo009"},
+		"GGO009": {"ggo/rules/ggo009", "ggo/rules/ggo009/httpx", "ggo/rules/ggo009/sub/core/httpx"},
 		"GGO010": {"ggo010"},
 		"GGO011": {"ggo011"},
 		"GGO012": {"ggo012", "ggo012/outboxcase"},

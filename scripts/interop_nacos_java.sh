@@ -33,7 +33,7 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 echo "REQ-ECO-011 REQ-V2-S1-014 $(date -u +%FT%TZ) $(git rev-parse HEAD) linux/$arch"
 cp -R "$fixture"/java-sidecar/{Containerfile,pom.xml,src} "$tmp/"
-CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -tags=interop_live -o "$tmp/live.test" "./$fixture"
+(cd examples && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -tags=interop_live -o "$tmp/live.test" ./interop-nacos-java)
 podman build --layers -t "$image" "$tmp"
 pod=$(podman pod create --name "$name" --network=none)
 podman run -d --pod "$pod" --name "$name-nacos" -e MODE=standalone \

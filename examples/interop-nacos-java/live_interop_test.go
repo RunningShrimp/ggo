@@ -46,19 +46,19 @@ func TestLiveNacosJavaInterop(t *testing.T) {
 	})
 	t.Logf("Go -> Spring Cloud Alibaba -> Go trace_id=%s baggage=%s", wantTrace, liveBaggage)
 	d.checkLimits(t, goAddr, grpcPort, http.StatusOK, codes.OK)
-	d.publishRules(t, 0)
+	d.setRateLimit(t, 0)
 	d.checkLimits(t, goAddr, grpcPort, http.StatusTooManyRequests, codes.ResourceExhausted)
-	d.publishRules(t, -1)
-	waitLive(t, "invalid Sentinel snapshot rejected", 20*time.Second, func() error {
+	d.setRateLimit(t, -1)
+	waitLive(t, "invalid rate limit rejected", 20*time.Second, func() error {
 		if !d.ruleRejected.Load() {
-			return errors.New("no Sentinel rejection observed")
+			return errors.New("no rate limit rejection observed")
 		}
 		return nil
 	})
 	d.checkLimits(t, goAddr, grpcPort, http.StatusTooManyRequests, codes.ResourceExhausted)
-	d.publishRules(t, 1000)
+	d.setRateLimit(t, 1000)
 	d.checkLimits(t, goAddr, grpcPort, http.StatusOK, codes.OK)
-	t.Log("Sentinel via Nacos: allow -> HTTP 429 / gRPC RESOURCE_EXHAUSTED -> rejected -1 and retained block -> allow")
+	t.Log("LocalLimiter: allow -> HTTP 429 / gRPC RESOURCE_EXHAUSTED -> rejected -1 and retained block -> allow")
 	d.publish(t, 2, 200)
 	waitLive(t, "valid configuration", 20*time.Second, func() error { return d.checkConfig(t.Context(), goAddr, 2, 200) })
 	d.publish(t, 3, -1)

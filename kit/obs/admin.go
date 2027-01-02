@@ -38,12 +38,7 @@ func WithAdminName(v string) AdminOption {
 }
 
 // WithAdminAddr sets the listen address for AdminServer.
-func WithAdminAddr(v string) AdminOption {
-	return func(c *adminCfg) error {
-		c.addr = v
-		return nil
-	}
-}
+func WithAdminAddr(v string) AdminOption { return func(c *adminCfg) error { c.addr = v; return nil } }
 
 // WithReadinessGate overrides /readyz with a gate callback that marks the
 // server draining (HTTP 503) whenever it returns false.
@@ -53,10 +48,7 @@ func WithReadinessGate(fn func() bool) AdminOption {
 
 // WithHealthRunner wires a host.HealthRunner into /readyz.
 func WithHealthRunner(h *host.HealthRunner) AdminOption {
-	return func(c *adminCfg) error {
-		c.health = h
-		return nil
-	}
+	return func(c *adminCfg) error { c.health = h; return nil }
 }
 
 // WithMetricsHandler mounts h at /metrics. Nil and typed-nil handlers are rejected.
@@ -70,22 +62,14 @@ func WithAdminLogger(l *slog.Logger) AdminOption {
 }
 
 // WithPprof explicitly enables or disables /debug/pprof/* endpoints.
-// When enabled, binding is restricted to loopback addresses unless
-// WithAllowPublicAdminBind(true) is also set, and WriteTimeout is disabled.
-func WithPprof(on bool) AdminOption {
-	return func(c *adminCfg) error {
-		c.pprof = &on
-		return nil
-	}
-}
+// When enabled, binding and Host headers are restricted to loopback addresses
+// unless WithAllowPublicAdminBind(true) is also set.
+func WithPprof(on bool) AdminOption { return func(c *adminCfg) error { c.pprof = &on; return nil } }
 
 // WithAllowPublicAdminBind allows AdminServer (and pprof when enabled) to bind
 // beyond loopback/private interfaces.
 func WithAllowPublicAdminBind(on bool) AdminOption {
-	return func(c *adminCfg) error {
-		c.allowPublicBind = on
-		return nil
-	}
+	return func(c *adminCfg) error { c.allowPublicBind = on; return nil }
 }
 
 // AdminServer serves operational endpoints (/healthz, /readyz, optional
@@ -95,6 +79,30 @@ type AdminServer struct {
 	srv        *http.Server
 	mu         sync.Mutex
 	ln         net.Listener
+	closed     bool
+}
+
+type committedWriter struct {
+	http.ResponseWriter
+	wrote bool
+}
+
+func (w *committedWriter) WriteHeader(code int) { w.wrote = true; w.ResponseWriter.WriteHeader(code) }
+func (w *committedWriter) Write(p []byte) (int, error) {
+	w.wrote = true
+	return w.ResponseWriter.Write(p)
+}
+func (w *committedWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func isLoopbackHost(host string) bool {
+	h := host
+	if hp, _, err := net.SplitHostPort(host); err == nil {
+		h = hp
+	} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		h = host[1 : len(host)-1]
+	}
+	ip := net.ParseIP(h)
+	return strings.EqualFold(h, "localhost") || (ip != nil && ip.IsLoopback())
 }
 
 var _ host.Transport = (*AdminServer)(nil)
@@ -142,17 +150,31 @@ func NewAdminServer(opts ...AdminOption) (*AdminServer, error) {
 	}
 	writeTimeout := 45 * time.Second
 	if pprofOn {
-		// Disable WriteTimeout so 60s+ CPU profiles and traces complete cleanly.
-		writeTimeout = 0
-		mux.HandleFunc("/debug/pprof/", pprof.Index)
-		mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
-		mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
-		mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
-		mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+		wrap := func(h http.HandlerFunc, clearDeadline bool) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				if !c.allowPublicBind && !isLoopbackHost(r.Host) {
+					http.Error(w, "forbidden host", http.StatusForbidden)
+					return
+				}
+				if clearDeadline {
+					_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+				}
+				h(w, r)
+			}
+		}
+		mux.HandleFunc("/debug/pprof/", wrap(pprof.Index, false))
+		mux.HandleFunc("/debug/pprof/cmdline", wrap(pprof.Cmdline, false))
+		mux.HandleFunc("/debug/pprof/profile", wrap(pprof.Profile, true))
+		mux.HandleFunc("/debug/pprof/symbol", wrap(pprof.Symbol, false))
+		mux.HandleFunc("/debug/pprof/trace", wrap(pprof.Trace, true))
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cw := &committedWriter{ResponseWriter: w}
 		defer func() {
 			if rec := recover(); rec != nil {
+				if rec == http.ErrAbortHandler { //nolint:errorlint // net/http matches ErrAbortHandler by identity
+					panic(rec)
+				}
 				c.logger.ErrorContext(
 					context.WithoutCancel(r.Context()),
 					"admin panic",
@@ -160,10 +182,12 @@ func NewAdminServer(opts ...AdminOption) (*AdminServer, error) {
 					"panic", rec,
 					"stack", string(debug.Stack()),
 				)
-				http.Error(w, "internal server error", http.StatusInternalServerError)
+				if !cw.wrote {
+					http.Error(cw, "internal server error", http.StatusInternalServerError)
+				}
 			}
 		}()
-		mux.ServeHTTP(w, r)
+		mux.ServeHTTP(cw, r)
 	})
 	return &AdminServer{
 		name: c.name,
@@ -190,6 +214,9 @@ func (a *AdminServer) Role() host.TransportRole { return host.RoleAdmin }
 func (a *AdminServer) Bind(context.Context) (host.EndpointAddr, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.closed {
+		return host.EndpointAddr{}, errors.New("obs: admin closed")
+	}
 	if a.ln != nil {
 		return host.EndpointAddr{}, errors.New("obs: admin already bound")
 	}
@@ -207,18 +234,20 @@ func (a *AdminServer) Serve(ctx context.Context) error {
 		return errors.New("obs: nil context")
 	}
 	a.mu.Lock()
-	ln := a.ln
-	a.mu.Unlock()
-	if ctx.Err() != nil {
+	ln, closed := a.ln, a.closed
+	if closed || ctx.Err() != nil {
+		a.closed, a.ln = true, nil
+		a.mu.Unlock()
 		if ln != nil {
 			_ = ln.Close()
 		}
 		return nil
 	}
+	a.mu.Unlock()
 	stop := context.AfterFunc(ctx, func() {
 		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = a.srv.Shutdown(shutdownCtx)
+		_ = a.Drain(shutdownCtx)
 	})
 	defer stop()
 	var err error
@@ -227,16 +256,30 @@ func (a *AdminServer) Serve(ctx context.Context) error {
 	} else {
 		err = a.srv.ListenAndServe()
 	}
-	if errors.Is(err, http.ErrServerClosed) {
+	a.mu.Lock()
+	closed = a.closed
+	a.mu.Unlock()
+	if errors.Is(err, http.ErrServerClosed) || (closed && errors.Is(err, net.ErrClosed)) {
 		return nil
 	}
 	return err
 }
 
-// Drain gracefully shuts down the admin HTTP server within ctx.
+// Drain gracefully shuts down the admin HTTP server and closes any bound listener within ctx.
 func (a *AdminServer) Drain(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("obs: nil context")
 	}
-	return a.srv.Shutdown(ctx)
+	a.mu.Lock()
+	a.closed = true
+	ln := a.ln
+	a.ln = nil
+	a.mu.Unlock()
+	err := a.srv.Shutdown(ctx)
+	if ln != nil {
+		if cerr := ln.Close(); cerr != nil && !errors.Is(cerr, net.ErrClosed) {
+			err = errors.Join(err, cerr)
+		}
+	}
+	return err
 }

@@ -20,8 +20,14 @@ import (
 //go:embed sqlite.sql
 var sqliteDDL string
 
+//go:embed postgres.sql
+var postgresDDL string
+
 // SQLiteSchema returns the bundled DDL for local SQLite databases.
 func SQLiteSchema() string { return sqliteDDL }
+
+// PostgresSchema returns the bundled DDL for PostgreSQL databases.
+func PostgresSchema() string { return postgresDDL }
 
 // DBTX is the minimal database/sql interface used by SQLStore.
 type DBTX interface {
@@ -87,57 +93,43 @@ type SQLStore struct {
 	table, inbox string
 	tx           TxExtractor
 	attempts     int
+	now          func() time.Time
 }
 
 // SQLStoreOption configures a SQLStore.
 type SQLStoreOption func(*SQLStore) error
 
 // WithDB sets the underlying *sql.DB connection pool.
-func WithDB(db *sql.DB) SQLStoreOption {
-	return func(s *SQLStore) error {
-		s.db = db
-		return nil
-	}
-}
+func WithDB(db *sql.DB) SQLStoreOption { return func(s *SQLStore) error { s.db = db; return nil } }
 
 // WithDialect selects DialectPostgres (default) or DialectSQLite.
 func WithDialect(d Dialect) SQLStoreOption {
-	return func(s *SQLStore) error {
-		s.dialect = d
-		return nil
-	}
+	return func(s *SQLStore) error { s.dialect = d; return nil }
 }
 
 // WithTableName overrides the outbox table name.
 func WithTableName(name string) SQLStoreOption {
-	return func(s *SQLStore) error {
-		s.table = name
-		return nil
-	}
+	return func(s *SQLStore) error { s.table = name; return nil }
 }
 
 // WithInboxTableName overrides the inbox table name.
 func WithInboxTableName(name string) SQLStoreOption {
-	return func(s *SQLStore) error {
-		s.inbox = name
-		return nil
-	}
+	return func(s *SQLStore) error { s.inbox = name; return nil }
 }
 
 // WithTxExtractor supplies the hook used to join caller transactions.
 func WithTxExtractor(fn TxExtractor) SQLStoreOption {
-	return func(s *SQLStore) error {
-		s.tx = fn
-		return nil
-	}
+	return func(s *SQLStore) error { s.tx = fn; return nil }
 }
 
 // WithDefaultMaxAttempts sets the default max_attempts value for enqueued records.
 func WithDefaultMaxAttempts(n int) SQLStoreOption {
-	return func(s *SQLStore) error {
-		s.attempts = n
-		return nil
-	}
+	return func(s *SQLStore) error { s.attempts = n; return nil }
+}
+
+// WithSQLClock overrides the clock used by Enqueue, Reschedule, and MarkSeen.
+func WithSQLClock(fn func() time.Time) SQLStoreOption {
+	return contract.CheckedOption(fn != nil, "outbox: nil clock", func(s *SQLStore) { s.now = fn })
 }
 
 var validSQLIdent = regexp.MustCompile("^[a-z_][a-z0-9_]*$")
@@ -160,11 +152,12 @@ func NewSQLStore(opts ...SQLStoreOption) (*SQLStore, error) {
 		inbox:    "ggo_inbox",
 		attempts: 8,
 		tx:       func(context.Context) DBTX { return nil },
+		now:      time.Now,
 	}
 	if err := contract.ApplyOptions(s, opts, "outbox: nil option"); err != nil {
 		return nil, err
 	}
-	if s.db == nil || s.tx == nil || s.attempts < 1 ||
+	if s.db == nil || s.tx == nil || s.now == nil || s.attempts < 1 ||
 		!validSQLIdent.MatchString(s.table) || !validSQLIdent.MatchString(s.inbox) || s.table == s.inbox {
 		return nil, errors.New("outbox: invalid database, extractor, attempts or table name")
 	}
@@ -200,7 +193,7 @@ func (s *SQLStore) Enqueue(ctx context.Context, r Record) error {
 	if r.ID == "" || r.Topic == "" || r.MaxAttempts < 0 {
 		return errors.New("outbox: invalid event")
 	}
-	created := cmp.Or(r.CreatedAt, time.Now()).UTC()
+	created := cmp.Or(r.CreatedAt, s.now()).UTC()
 	if r.Payload == nil {
 		r.Payload = []byte{}
 	}
@@ -298,8 +291,24 @@ func (s *SQLStore) Reschedule(
 	// Compare locked_until against current time ($7), not the future nextAttemptAt ($5).
 	return s.fail(
 		ctx, id, ownerID, StatusPending, " AND locked_until > $7",
-		attempts, nextAttemptAt, lastErr, s.ts(time.Now().UTC()),
+		attempts, nextAttemptAt, lastErr, s.ts(s.now().UTC()),
 	)
+}
+
+// PurgePublished removes one bounded batch of published outbox rows older than before.
+func (s *SQLStore) PurgePublished(ctx context.Context, before time.Time) (int64, error) {
+	if before.IsZero() {
+		return 0, errors.New("outbox: zero purge time")
+	}
+	q := "DELETE FROM " + s.table +
+		" WHERE status='published' AND published_at < $1 AND id IN (" +
+		"SELECT id FROM " + s.table +
+		" WHERE status='published' AND published_at < $1 ORDER BY published_at LIMIT 500)"
+	res, err := s.executor(ctx).ExecContext(ctx, s.query(q), s.ts(before))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // MarkDeadLetter transitions a still-leased record to StatusDeadLetter.

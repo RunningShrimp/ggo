@@ -1,6 +1,7 @@
 package natsbroker
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RunningShrimp/ggo/core/contract"
 	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -22,6 +24,7 @@ type jetStreamConfig struct {
 	maxDeliver int
 }
 
+// JetStreamOption configures JetStream stream binding and delivery policy.
 type JetStreamOption func(*jetStreamConfig) error
 
 func validJSName(s string) bool {
@@ -32,13 +35,8 @@ func validJSName(s string) bool {
 func WithJetStream(opts ...JetStreamOption) Option {
 	return func(c *config) error {
 		cfg := &jetStreamConfig{maxDeliver: 5}
-		for _, opt := range opts {
-			if opt == nil {
-				return errors.New("natsbroker: nil JetStream option")
-			}
-			if err := opt(cfg); err != nil {
-				return err
-			}
+		if err := contract.ApplyOptions(cfg, opts, "natsbroker: nil JetStream option"); err != nil {
+			return err
 		}
 		if cfg.name == "" {
 			return errors.New("natsbroker: JetStream requires a stream")
@@ -84,7 +82,14 @@ func (c *jetStreamConfig) open(ctx context.Context, nc *nats.Conn) (jetstream.Je
 		_, err = js.Stream(ctx, c.name)
 	} else {
 		// CreateStream is idempotent on identical config; never overwrite external retention policies.
-		_, err = js.CreateStream(ctx, jetstream.StreamConfig{Name: c.name, Subjects: c.subjects, Storage: jetstream.FileStorage, MaxBytes: 1 << 30, Discard: jetstream.DiscardNew})
+		streamCfg := jetstream.StreamConfig{
+			Name:     c.name,
+			Subjects: c.subjects,
+			Storage:  jetstream.FileStorage,
+			MaxBytes: 1 << 30,
+			Discard:  jetstream.DiscardNew,
+		}
+		_, err = js.CreateStream(ctx, streamCfg)
 	}
 	return js, err
 }
@@ -118,8 +123,13 @@ type jsDelivery struct {
 	settled bool
 }
 
-func (d *jsDelivery) Message() spi.Message          { return d.msg }
+// Message returns the decoded JetStream message.
+func (d *jsDelivery) Message() spi.Message { return d.msg }
+
+// Ack acknowledges the JetStream message.
 func (d *jsDelivery) Ack(ctx context.Context) error { return d.settle(ctx, nil, d.raw.Ack) }
+
+// Nack negatively acknowledges the message, dead-lettering before Term when requeue is false.
 func (d *jsDelivery) Nack(ctx context.Context, requeue bool) error {
 	if requeue {
 		return d.settle(ctx, nil, d.raw.Nak)
@@ -153,27 +163,36 @@ func (d *jsDelivery) settle(ctx context.Context, alreadySettled error, action fu
 
 // SubscribeDelivery leaves successful settlement to fn. A handler error or panic
 // triggers the same bounded retry or dead-letter policy as Subscribe.
-func (b *Broker) SubscribeDelivery(ctx context.Context, topic string, fn func(context.Context, spi.Delivery) error, opts ...spi.SubscribeOption) error {
+func (b *Broker) SubscribeDelivery(
+	ctx context.Context,
+	topic string,
+	fn func(context.Context, spi.Delivery) error,
+	opts ...spi.SubscribeOption,
+) error {
 	if fn == nil || topic == "" || b.cfg.stream == nil {
 		return errors.New("natsbroker: explicit delivery requires JetStream, topic and handler")
 	}
-	return b.consume(ctx, topic, func(ctx context.Context, _ *spi.CallMeta, v any) (any, error) { return nil, fn(ctx, v.(spi.Delivery)) }, false, opts...)
+	inv := func(ctx context.Context, _ *spi.CallMeta, v any) (any, error) {
+		return nil, fn(ctx, v.(spi.Delivery))
+	}
+	return b.consume(ctx, topic, inv, false, opts...)
 }
 
-func (b *Broker) consume(ctx context.Context, topic string, fn spi.Invoker, auto bool, opts ...spi.SubscribeOption) error {
+func (b *Broker) consume(
+	ctx context.Context,
+	topic string,
+	fn spi.Invoker,
+	auto bool,
+	opts ...spi.SubscribeOption,
+) error {
 	o := spi.SubscribeOptions{Concurrency: 1, Prefetch: 16}
-	for _, opt := range opts {
-		if opt == nil {
-			return errors.New("natsbroker: nil subscription option")
-		}
-		if err := opt(&o); err != nil {
-			return err
-		}
+	if err := contract.ApplyOptions(&o, opts, "natsbroker: nil subscription option"); err != nil {
+		return err
 	}
 	if o.ConsumerGroup == "" {
 		// Stable, valid durable names, including for dotted and wildcard subjects.
 		hash := sha256.Sum256([]byte(b.cfg.name + "\x00" + topic))
-		o.ConsumerGroup = fmt.Sprintf("ggo-%x", hash[:16])
+		o.ConsumerGroup = cmp.Or(b.cfg.group, fmt.Sprintf("ggo-%x", hash[:16]))
 	}
 	if o.Concurrency < 1 || o.Prefetch < 1 || !validJSName(o.ConsumerGroup) {
 		return errors.New("natsbroker: invalid subscription configuration")
@@ -281,7 +300,9 @@ func (b *Broker) dispatchJS(ctx context.Context, raw jetstream.Msg, fn spi.Invok
 	}()
 	if err == nil {
 		if auto {
-			return d.Ack(ctx)
+			ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			return d.Ack(ackCtx)
 		}
 		return nil
 	}
@@ -300,21 +321,38 @@ func (b *Broker) dispatchJS(ctx context.Context, raw jetstream.Msg, fn spi.Invok
 		}
 		return nil
 	}
-	meta, _ := raw.Metadata()
+	meta, metaErr := raw.Metadata()
+	if metaErr != nil {
+		b.cfg.logger.WarnContext(ctx, "nats jetstream metadata lookup failed",
+			"topic", msg.Topic, "error", metaErr)
+	}
 	exhausted := meta != nil && meta.NumDelivered >= uint64(b.cfg.stream.maxDeliver)
 	if exhausted && b.cfg.onPoison != nil {
-		b.cfg.onPoison(ctx, msg, err)
+		func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					b.cfg.logger.ErrorContext(ctx, "nats jetstream onPoison callback panicked",
+						"topic", msg.Topic, "panic", rec)
+				}
+			}()
+			b.cfg.onPoison(ctx, msg, err)
+		}()
 	}
 	var publishErr error
 	settleErr := d.settle(ctx, nil, func() error {
-		if b.cfg.dlqTopic != "" && b.cfg.dlqTopic != msg.Topic && exhausted {
+		if exhausted && b.cfg.dlqTopic != "" && b.cfg.dlqTopic != msg.Topic {
 			// Require the DLQ stream to confirm persistence before terminating the source.
 			_, publishErr = b.js.PublishMsg(ctx, b.deadLetter(msg, err))
 			if publishErr == nil {
 				return raw.Term()
 			}
-			b.cfg.logger.ErrorContext(ctx, "nats jetstream dlq publish failed, naking for retry",
-				"topic", msg.Topic, "dlq", b.cfg.dlqTopic, "error", publishErr)
+			b.cfg.logger.ErrorContext(ctx, "nats jetstream maxDeliver reached and dlq publish failed; naking",
+				"topic", msg.Topic, "dlq", b.cfg.dlqTopic,
+				"num_delivered", meta.NumDelivered, "max_deliver", b.cfg.stream.maxDeliver, "error", publishErr)
+		} else if exhausted {
+			b.cfg.logger.ErrorContext(ctx, "nats jetstream maxDeliver reached without DLQ; message may be dropped",
+				"topic", msg.Topic, "num_delivered", meta.NumDelivered,
+				"max_deliver", b.cfg.stream.maxDeliver, "error", err)
 		}
 		var delErr error
 		if auto && inbox != nil && msg.IdempotencyKey != "" {

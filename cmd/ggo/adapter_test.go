@@ -40,8 +40,8 @@ func TestCmdAddDryRunAndAllowlist(t *testing.T) {
 	writeAdapterFile(t, dir, "go.mod", base)
 	writeAdapterFile(t, dir, "main.go", "package main\nfunc main() {}\n")
 	root := "--root=" + dir
-	const kafka = "github.com/RunningShrimp/ggo/contrib/broker/kafka"
-	writeAdapterFile(t, dir, "contrib/broker/kafka/go.mod", "module "+kafka+"\n\ngo 1.26.0\n")
+	const contrib = "github.com/RunningShrimp/ggo/contrib"
+	writeAdapterFile(t, dir, "contrib/go.mod", "module "+contrib+"\n\ngo 1.26.0\n")
 	workspace := "go 1.26.0\n\nuse .\n"
 	writeAdapterFile(t, dir, "go.work", workspace)
 	for _, name := range []string{"broker/other", "../broker/kafka", "broker/kafka\n", "--help", "/tmp", "broker/kafka@v1.2.0"} {
@@ -49,21 +49,34 @@ func TestCmdAddDryRunAndAllowlist(t *testing.T) {
 			t.Fatalf("add %q rc=%d", name, rc)
 		}
 	}
-	valid := "transport/connect transport/grpc data/pgx obs/otel obs/prom config/yaml auth/oidc openapi " +
-		"resilience/redis config/nacos registry/nacos registry/etcd resilience/sentinel broker/nats broker/kafka"
+	valid := "transport/connect transport/grpc data/pgx obs/otel obs/prom config/yaml auth/oidc " +
+		"resilience/redis nacos/config nacos/registry registry/etcd broker/nats broker/kafka"
 	for _, name := range strings.Fields(valid) {
 		var rc int
 		out := captureStdout(t, func() { rc = run([]string{"add", name, root, "--dry-run"}) })
 		if rc != 0 {
 			t.Fatalf("dry-run %s rc=%d", name, rc)
 		}
-		for _, want := range []string{"require github.com/RunningShrimp/ggo/contrib/" + name + " v1.1.7", "host.WithSuite(", "adapter.With", "main.go"} {
+		wantMod := contrib
+		if strings.HasPrefix(name, "obs/") {
+			wantMod = contrib + "/obs"
+		} else if strings.HasPrefix(name, "nacos/") {
+			wantMod = contrib + "/nacos"
+		}
+		for _, want := range []string{
+			"require " + wantMod + " v1.1.7",
+			`import adapter "github.com/RunningShrimp/ggo/contrib/` + name + `"`,
+			"host.WithSuite(", "adapter.With", "main.go",
+		} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("dry-run %s missing %s in %s", name, want, out)
 			}
 		}
 	}
-	removed := []string{"defaults", "broker/watermill", "config/koanf", "flags/openfeature", "ai", "mcp", "config/k8s"}
+	removed := []string{
+		"defaults", "broker/watermill", "config/koanf", "flags/openfeature", "ai", "mcp", "config/k8s",
+		"openapi", "resilience/sentinel", "config/nacos", "registry/nacos",
+	}
 	for _, name := range removed {
 		if rc := run([]string{"add", name, root, "--dry-run"}); rc != 2 {
 			t.Fatalf("removed module %s should be rejected (rc=%d)", name, rc)
@@ -77,17 +90,17 @@ func TestCmdAddDryRunAndAllowlist(t *testing.T) {
 			t.Fatal(rc)
 		}
 	}
-	if src := readAdapterFile(t, dir, "go.mod"); strings.Count(src, kafka+" v1.1.7") != 1 || strings.Contains(src, "replace") {
+	if src := readAdapterFile(t, dir, "go.mod"); strings.Count(src, contrib+" v1.1.7") != 1 || strings.Contains(src, "replace") {
 		t.Fatal(src)
 	}
-	if src := readAdapterFile(t, dir, "go.work"); !strings.Contains(src, "./contrib/broker/kafka") || !strings.Contains(src, kafka+" v1.1.7 => ./contrib/broker/kafka") {
+	if src := readAdapterFile(t, dir, "go.work"); !strings.Contains(src, "./contrib") || !strings.Contains(src, contrib+" v1.1.7 => ./contrib") {
 		t.Fatal(src)
 	}
 	if readAdapterFile(t, dir, "main.go") != "package main\nfunc main() {}\n" {
 		t.Fatal("rewrote main.go")
 	}
-	writeAdapterFile(t, dir, "go.mod", base+"\nrequire "+kafka+" v1.9.1\n")
-	if rc := run([]string{"add", "broker/kafka", root}); rc != 0 || !strings.Contains(readAdapterFile(t, dir, "go.mod"), kafka+" v1.9.1") {
+	writeAdapterFile(t, dir, "go.mod", base+"\nrequire "+contrib+" v1.9.1\n")
+	if rc := run([]string{"add", "broker/kafka", root}); rc != 0 || !strings.Contains(readAdapterFile(t, dir, "go.mod"), contrib+" v1.9.1") {
 		t.Fatal("downgraded existing adapter")
 	}
 }
@@ -232,11 +245,21 @@ func TestAdapterBoundaries(t *testing.T) {
 	if got, err := releaseVersion(r); err != nil || got != "v"+version {
 		t.Fatalf("releaseVersion fallback = (%q, %v), want v%s", got, err, version)
 	}
+	// When <root>/go.mod exists, gen adapter derives the module prefix from it.
+	if err := os.WriteFile(filepath.Join(root, "go.work"), []byte("go 1.26.0\n\nuse .\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rc := run([]string{"gen", "adapter", "config", "custom", "--root=" + root}); rc != 0 {
+		t.Fatalf("gen adapter with host go.mod rc=%d", rc)
+	}
+	if mod := readAdapterFile(t, root, "contrib/config/custom/go.mod"); !strings.Contains(mod, "module example.com/app/contrib/config/custom") {
+		t.Fatalf("expected module prefix from go.mod, got:\n%s", mod)
+	}
 }
 
 func TestCmdAddPromotesIndirectAndRollsBackOnWorkspaceError(t *testing.T) {
 	dir := t.TempDir()
-	const mod = "github.com/RunningShrimp/ggo/contrib/broker/kafka"
+	const mod = "github.com/RunningShrimp/ggo/contrib"
 	base := "module example.com/shop\n\ngo 1.26.0\n\nrequire " + mod + " v1.9.1 // indirect\n"
 	writeAdapterFile(t, dir, "go.mod", base)
 	args := []string{"add", "broker/kafka", "--root=" + dir}
@@ -247,7 +270,7 @@ func TestCmdAddPromotesIndirectAndRollsBackOnWorkspaceError(t *testing.T) {
 		t.Fatalf("expected direct dependency: %s", got)
 	}
 	writeAdapterFile(t, dir, "go.mod", base)
-	writeAdapterFile(t, dir, "contrib/broker/kafka/go.mod", "module "+mod+"\n\ngo 1.26.0\n")
+	writeAdapterFile(t, dir, "contrib/go.mod", "module "+mod+"\n\ngo 1.26.0\n")
 	writeAdapterFile(t, dir, "go.work", "bad workspace")
 	if rc := run(args); rc != 2 || readAdapterFile(t, dir, "go.mod") != base {
 		t.Fatal("workspace error did not roll back go.mod")
@@ -278,7 +301,7 @@ func TestCatalogMatchesEmbeddedAllowlist(t *testing.T) {
 		slices.Sort(names)
 		return names
 	}
-	if got, want := names(embedded), names(doc); len(want) != 15 || !slices.Equal(got, want) {
+	if got, want := names(embedded), names(doc); len(want) != 13 || !slices.Equal(got, want) {
 		t.Fatalf("embedded catalog %v differs from contrib/CATALOG.md %v", got, want)
 	}
 }
@@ -286,7 +309,7 @@ func TestCatalogMatchesEmbeddedAllowlist(t *testing.T) {
 func TestAddWiresConfigAndTransportPolicies(t *testing.T) {
 	root := t.TempDir()
 	writeAdapterFile(t, root, "go.mod", "module example.com/app\n\ngo 1.26.0\n")
-	mods := []string{"config/nacos", "config/yaml", "auth/oidc", "openapi", "transport/connect", "transport/grpc"}
+	mods := []string{"nacos/config", "config/yaml", "auth/oidc", "transport/connect", "transport/grpc"}
 	for _, name := range mods {
 		t.Run(name, func(t *testing.T) {
 			var rc int
@@ -310,8 +333,6 @@ func TestAddWiresConfigAndTransportPolicies(t *testing.T) {
 				require("adapter.WithMethodPolicy(fullMethod, policy)")
 			case "auth/oidc":
 				require("httpx.WithAuthVerifier(dep)")
-			case "openapi":
-				require("/docs/openapi.json")
 			default:
 				require("host.WithConfigSource(dep)")
 				require("host.WithConfigHandler(applyConfig)")

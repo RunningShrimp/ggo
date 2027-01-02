@@ -1,8 +1,11 @@
 package host_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,9 +16,11 @@ func TestHostWorkerDrainDoesNotWaitForShutdownTimeout(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	log := new(eventLog)
-	c, err := host.NewFuncComponent(host.WithFuncName("db"), host.WithOnStart(func(context.Context) error { log.add("start"); return nil }), host.WithOnStop(func(context.Context) error { log.add("stop"); return nil }), host.WithHealth(func(context.Context) error { log.add("probe"); return nil }))
-	if err != nil {
-		t.Fatal(err)
+	c := &fakeComponent{
+		name:     "db",
+		startFn:  func(context.Context) error { log.add("start"); return nil },
+		stopFn:   func(context.Context) error { log.add("stop"); return nil },
+		healthFn: func(context.Context) error { log.add("probe"); return nil },
 	}
 	started := make(chan struct{})
 	w, err := host.NewWorkerTransport(host.WithWorkerName("poller"), host.WithWorkerRun(func(ctx context.Context, stop <-chan struct{}) error {
@@ -63,27 +68,35 @@ func TestHostWorkerDrainDoesNotWaitForShutdownTimeout(t *testing.T) {
 		t.Fatalf("order %v", got)
 	}
 }
+
 func TestWorkerRollbackPanicAndOptions(t *testing.T) {
 	if _, err := host.New(host.WithSuite(host.Suite{nil})); err == nil {
 		t.Fatal("nil option")
 	}
-	if _, err := host.NewFuncComponent(host.WithFuncName("a"), host.WithOnStart(nil)); err == nil {
-		t.Fatal("nil hook")
-	}
 	if _, err := host.NewWorkerTransport(host.WithWorkerName("a")); err == nil {
 		t.Fatal("missing run")
+	}
+	if _, err := host.NewWorkerTransport(host.WithWorkerLogger(nil)); err == nil {
+		t.Fatal("nil logger")
 	}
 	run := host.WithWorkerRun(func(context.Context, <-chan struct{}) error { panic("test") })
 	if _, err := host.NewWorkerTransport(host.WithWorkerName("a"), run, host.WithDrainTimeout(0)); err == nil {
 		t.Fatal("zero timeout")
 	}
 	for _, serve := range []bool{false, true} {
-		w, err := host.NewWorkerTransport(host.WithWorkerName("a"), run)
+		var buf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&buf, nil))
+		w, err := host.NewWorkerTransport(host.WithWorkerName("a"), run, host.WithWorkerLogger(logger))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if serve && w.Serve(t.Context()) == nil {
-			t.Fatal("panic swallowed")
+		if serve {
+			if w.Serve(t.Context()) == nil {
+				t.Fatal("panic swallowed")
+			}
+			if !strings.Contains(buf.String(), "worker panicked") {
+				t.Fatalf("custom worker logger did not receive panic log: %q", buf.String())
+			}
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 		err = w.Drain(ctx)

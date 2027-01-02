@@ -158,7 +158,9 @@ func (m *Module) get(ctx context.Context, req ActionReq) (ActionResp, error) {
 		return ActionResp{}, contract.NewError(contract.KindNotFound, CodeOrderNotFound, "order "+req.ID+" not found")
 	}
 	if o.Owner != p.Subject {
-		return ActionResp{}, contract.NewError(contract.KindForbidden, CodeNotOwned, "order "+req.ID+" is not owned by "+p.Subject)
+		return ActionResp{}, contract.NewError(
+			contract.KindForbidden, CodeNotOwned, "order "+req.ID+" is not owned by "+p.Subject,
+		)
 	}
 	return ActionResp{ID: o.ID, Status: o.Status}, nil
 }
@@ -170,10 +172,14 @@ func (m *Module) cancel(ctx context.Context, req ActionReq) (ActionResp, error) 
 		return ActionResp{}, contract.NewError(contract.KindNotFound, CodeOrderNotFound, "order "+req.ID+" not found")
 	}
 	if o.Owner != p.Subject {
-		return ActionResp{}, contract.NewError(contract.KindForbidden, CodeNotOwned, "order "+req.ID+" is not owned by "+p.Subject)
+		return ActionResp{}, contract.NewError(
+			contract.KindForbidden, CodeNotOwned, "order "+req.ID+" is not owned by "+p.Subject,
+		)
 	}
 	if !m.store.Cancel(req.ID) {
-		return ActionResp{}, contract.NewError(contract.KindConflict, CodeInvalidState, "only pending orders can be cancelled")
+		return ActionResp{}, contract.NewError(
+			contract.KindConflict, CodeInvalidState, "only pending orders can be cancelled",
+		)
 	}
 	return ActionResp{ID: o.ID, Status: StatusCancelled}, nil
 }

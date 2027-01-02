@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RunningShrimp/ggo/core/contract"
@@ -21,7 +22,8 @@ import (
 var (
 	// Deprecated: Acquire returns (nil, false, nil) on normal lock contention per spi.Locker.
 	ErrLockNotAcquired = errors.New("redislimit: lock not acquired")
-	ErrLeaseLost       = errors.New("redislimit: lock lease lost")
+	// ErrLeaseLost indicates that the caller no longer owns the distributed lease.
+	ErrLeaseLost = errors.New("redislimit: lock lease lost")
 )
 
 // GET returns the exact decimal bytes. Lua's numeric INCR result rounds above 2^53.
@@ -70,74 +72,58 @@ type lockerCfg struct {
 	onLost   func(string, uint64, error)
 }
 
+// LockerOption configures a Redis-backed spi.Locker.
 type LockerOption func(*lockerCfg) error
 
 func validTag(s string) bool {
 	return strings.TrimSpace(s) != "" && !strings.ContainsAny(s, "{}")
 }
 
+// WithLockPrefix sets the key hash-tag prefix used for lock and sequence keys.
 func WithLockPrefix(prefix string) LockerOption {
-	return func(c *lockerCfg) error {
-		if !validTag(prefix) {
-			return errors.New("redislimit: invalid lock prefix")
-		}
+	return contract.CheckedOption(validTag(prefix), "redislimit: invalid lock prefix", func(c *lockerCfg) {
 		c.prefix = prefix
-		return nil
-	}
+	})
 }
 
 // WithLockWatchdog enables renewal until Release runs or the lease is lost.
 func WithLockWatchdog(enabled bool) LockerOption {
-	return func(c *lockerCfg) error {
-		c.watchdog = enabled
-		return nil
-	}
+	return contract.CheckedOption(true, "", func(c *lockerCfg) { c.watchdog = enabled })
 }
 
+// WithLockRenewInterval sets the watchdog renewal cadence.
 func WithLockRenewInterval(d time.Duration) LockerOption {
-	return func(c *lockerCfg) error {
-		if d <= 0 {
-			return errors.New("redislimit: renewal interval must be positive")
-		}
+	return contract.CheckedOption(d > 0, "redislimit: renewal interval must be positive", func(c *lockerCfg) {
 		c.interval = d
-		return nil
-	}
+	})
 }
 
 // WithLockOnLost runs fn once after Lost closes. The callback must return promptly.
 func WithLockOnLost(fn func(key string, token uint64, err error)) LockerOption {
-	return func(c *lockerCfg) error {
-		if fn == nil {
-			return errors.New("redislimit: nil lock loss callback")
-		}
+	return contract.CheckedOption(fn != nil, "redislimit: nil lock loss callback", func(c *lockerCfg) {
 		c.onLost = fn
-		return nil
-	}
+	})
 }
 
 // WithLockClient borrows a client. Enable ContextTimeoutEnabled on the client
 // so socket operations respect lease deadlines.
 func WithLockClient(rdb redis.UniversalClient) LockerOption {
-	return func(c *lockerCfg) error {
-		if contract.IsNil(rdb) {
-			return errors.New("redislimit: nil lock client")
-		}
+	return contract.CheckedOption(!contract.IsNil(rdb), "redislimit: nil lock client", func(c *lockerCfg) {
 		c.client = rdb
-		return nil
-	}
+	})
 }
 
-// NewLocker issues per-key fencing tokens. Keep the Redis sequence persistent
-// and atomically reject older tokens in the protected store on every write.
+// NewLocker creates a Redis spi.Locker issuing monotonically increasing fencing
+// tokens from a single hash-tagged sequence key per prefix (<prefix>:seq).
+//
+// Fencing boundary: correctness requires a single authoritative Redis primary
+// with persistence enabled. Asynchronous failover can lose recent writes or
+// regress the sequence counter, so the protected store must still atomically
+// reject stale fencing tokens on every write.
 func NewLocker(opts ...LockerOption) (spi.Locker, error) {
 	c := &lockerCfg{prefix: "ggo:lock:"}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, errors.New("redislimit: nil locker option")
-		}
-		if err := opt(c); err != nil {
-			return nil, err
-		}
+	if err := contract.ApplyOptions(c, opts, "redislimit: nil locker option"); err != nil {
+		return nil, err
 	}
 	if c.client == nil {
 		return nil, errors.New("redislimit: missing lock client")
@@ -145,12 +131,13 @@ func NewLocker(opts ...LockerOption) (spi.Locker, error) {
 	return c, nil
 }
 
+// Acquire attempts to acquire key for ttl, returning (nil, false, nil) on contention.
 func (c *lockerCfg) Acquire(ctx context.Context, key string, ttl time.Duration) (spi.Lease, bool, error) {
 	if ctx == nil {
 		return nil, false, errors.New("redislimit: nil context")
 	}
 	ttl = ttl.Truncate(time.Millisecond)
-	if !validTag(key) || ttl <= 0 || c.watchdog && c.interval >= ttl {
+	if !validTag(key) || key == "seq" || ttl <= 0 || c.watchdog && c.interval >= ttl {
 		return nil, false, errors.New("redislimit: invalid lock key, TTL or renewal interval")
 	}
 	if err := ctx.Err(); err != nil {
@@ -160,9 +147,11 @@ func (c *lockerCfg) Acquire(ctx context.Context, key string, ttl time.Duration) 
 	if err != nil {
 		return nil, false, err
 	}
-	tag := "{" + c.prefix + key + "}"
+	tag := "{" + strings.TrimSuffix(c.prefix, ":") + "}"
+	lockKey := tag + ":" + key
+	seqKey := tag + ":seq"
 	until := time.Now().Add(ttl)
-	res, err := c.client.Eval(ctx, acquireLua, []string{tag + ":val", tag + ":seq"}, ttl.Milliseconds(), owner).Slice()
+	res, err := c.client.Eval(ctx, acquireLua, []string{lockKey, seqKey}, ttl.Milliseconds(), owner).Slice()
 	if err != nil {
 		return nil, false, fmt.Errorf("redislimit: acquire: %w", err)
 	}
@@ -181,7 +170,7 @@ func (c *lockerCfg) Acquire(ctx context.Context, key string, ttl time.Duration) 
 		return nil, false, ErrLeaseLost
 	}
 	h := &lease{
-		cfg: c, key: key, redisKey: tag + ":val", value: owner + ":" + raw,
+		cfg: c, key: key, redisKey: lockKey, value: owner + ":" + raw,
 		token: token, ttl: ttl, until: until, lost: make(chan struct{}),
 	}
 	// Redis may commit the acquisition just before the caller cancels.
@@ -199,6 +188,13 @@ func (c *lockerCfg) Acquire(ctx context.Context, key string, ttl time.Duration) 
 		h.watchDone = watchDone
 		h.wg.Go(func() {
 			defer close(watchDone)
+			defer func() {
+				if rec := recover(); rec != nil {
+					slog.Error("redislimit: watchdog panic",
+						"key", h.key, "token", h.token, "panic", rec,
+						"stack", string(debug.Stack()))
+				}
+			}()
 			h.watch(watchCtx, interval)
 		})
 	}
@@ -214,13 +210,17 @@ type lease struct {
 	cancel               context.CancelFunc
 	watchDone            chan struct{}
 	wg                   sync.WaitGroup
+	delDone              atomic.Bool
 
 	mu                sync.Mutex
 	until             time.Time
 	closing, released bool
 }
 
-func (h *lease) Token() uint64         { return h.token }
+// Token returns the monotonically increasing fencing token for this lease.
+func (h *lease) Token() uint64 { return h.token }
+
+// Lost returns a channel closed when ownership loss is detected.
 func (h *lease) Lost() <-chan struct{} { return h.lost }
 
 func (h *lease) isLost() bool {
@@ -255,6 +255,7 @@ func (h *lease) finish(err error) {
 	}
 }
 
+// Renew extends the lease TTL if this handle still owns the Redis lock.
 func (h *lease) Renew(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("redislimit: nil context")
@@ -265,7 +266,7 @@ func (h *lease) Renew(ctx context.Context) error {
 func (h *lease) renew(ctx context.Context, interval time.Duration) (err error) {
 	h.mu.Lock()
 	defer func() { h.finish(err) }()
-	if h.closing || h.isLost() {
+	if h.closing || h.released || h.delDone.Load() || h.isLost() {
 		return ErrLeaseLost
 	}
 	if err := ctx.Err(); err != nil {
@@ -299,6 +300,8 @@ func (h *lease) renew(ctx context.Context, interval time.Duration) (err error) {
 	return nil
 }
 
+// Release stops the watchdog and releases the Redis lock using a bounded
+// detached cleanup context, even if waiting for the watchdog times out.
 func (h *lease) Release(ctx context.Context) (err error) {
 	if ctx == nil {
 		return errors.New("redislimit: nil context")
@@ -311,24 +314,38 @@ func (h *lease) Release(ctx context.Context) (err error) {
 		waitCtx := ctx
 		if waitCtx.Err() != nil {
 			var cancel context.CancelFunc
-			waitCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), min(2*time.Second, h.ttl))
+			waitCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			defer cancel()
 		}
 		select {
 		case <-h.watchDone:
 		case <-waitCtx.Done():
-			return waitCtx.Err()
+			waitErr := waitCtx.Err()
+			if h.delDone.Load() {
+				return waitErr
+			}
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			n, relErr := h.cfg.client.Eval(cleanup, releaseLua, []string{h.redisKey}, h.value).Int64()
+			if relErr != nil {
+				return errors.Join(waitErr, fmt.Errorf("redislimit: release: %w", relErr))
+			}
+			if n == 1 {
+				h.delDone.Store(true)
+			}
+			return waitErr
 		}
 	}
 	h.mu.Lock()
 	defer func() { h.finish(err) }()
-	if h.released {
+	if h.released || h.delDone.Load() {
+		h.closing, h.released = true, true
 		return nil
 	}
 	if h.isLost() {
 		return ErrLeaseLost
 	}
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), min(2*time.Second, h.ttl))
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	n, err := h.cfg.client.Eval(cleanup, releaseLua, []string{h.redisKey}, h.value).Int64()
 	if err != nil {
@@ -337,6 +354,7 @@ func (h *lease) Release(ctx context.Context) (err error) {
 	if n != 1 {
 		return ErrLeaseLost
 	}
+	h.delDone.Store(true)
 	h.closing, h.released = true, true
 	return nil
 }

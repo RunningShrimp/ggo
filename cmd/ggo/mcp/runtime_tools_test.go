@@ -21,16 +21,22 @@ func TestSmokeCallBlocksSSRFVectorsAndReservedHeaders(t *testing.T) {
 		"file:///tmp/test", "gopher://localhost", "http://a@localhost", "http://localhost.example",
 		"http://0.0.0.0", "http://[::]", "http://192.168.0.1", "http://10.0.0.2",
 		"http://127.0.0.2", "http://localhost:0", "http://[::1%25lo0]",
+		"http://127.0.0.1", "https://[::1]:443", "http://LOCALHOST.:80",
+		"http://127.0.0.1:5432", "http://127.0.0.1:6379", "http://127.0.0.1:18888",
 	}
 	for _, bad := range badURLs {
-		if _, err := validateLoopbackURL(bad); err == nil {
+		if _, err := validateLoopbackURL(bad, nil); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
-	for _, ok := range []string{"http://127.0.0.1", "https://[::1]:443", "http://LOCALHOST.:80"} {
-		if _, err := validateLoopbackURL(ok); err != nil {
-			t.Errorf("rejected %s: %v", ok, err)
+	allow := map[uint16]bool{80: true, 443: true, 5432: true}
+	for _, ok := range []string{"http://127.0.0.1", "https://[::1]:443", "http://LOCALHOST.:80", "http://127.0.0.1:5432"} {
+		if _, err := validateLoopbackURL(ok, allow); err != nil {
+			t.Errorf("rejected allowed %s: %v", ok, err)
 		}
+	}
+	if _, err := validateLoopbackURL("http://127.0.0.1:18080", nil); err != nil {
+		t.Errorf("rejected ephemeral port: %v", err)
 	}
 	var extra, sent atomic.Int32
 	sink := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { extra.Add(1) }))
@@ -216,5 +222,43 @@ func TestCheckResponseRootNullableAndCatchAll(t *testing.T) {
 	// Single-segment /files/42 must prefer /files/{id} over /files/{path...}.
 	if err := doc.CheckResponse("GET", "/files/42", 200, "application/json", []byte(`{"id":"42"}`)); err != nil {
 		t.Fatalf("expected /files/{id} to beat /files/{path...}: %v", err)
+	}
+	// Resolve #/components/responses/$ref before checking response body.
+	refSnap := `{
+		"openapi": "3.1.0",
+		"paths": {
+			"/ref": {
+				"get": {
+					"security": [],
+					"responses": {
+						"200": {"$ref": "#/components/responses/ItemResp"}
+					}
+				}
+			}
+		},
+		"components": {
+			"responses": {
+				"ItemResp": {
+					"content": {
+						"application/json": {
+							"schema": {"type": "object", "required": ["id"]}
+						}
+					}
+				}
+			}
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(root, "ref.json"), []byte(refSnap), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refDoc, _, _, err := contract.Load("ref.json", contract.LoadOptions{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := refDoc.CheckResponse("GET", "/ref", 200, "application/json", []byte(`{"id":"ok"}`)); err != nil {
+		t.Fatalf("response $ref valid body failed: %v", err)
+	}
+	if err := refDoc.CheckResponse("GET", "/ref", 200, "application/json", []byte(`{}`)); err == nil {
+		t.Fatal("response $ref missing required field must fail")
 	}
 }

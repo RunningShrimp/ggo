@@ -1,6 +1,6 @@
 # gGo 架构设计主文档
 
-- 本文记录设计目标与当前 24 模块微内核架构（历史审查见 [archive/architecture-review-v0.4.md](archive/architecture-review-v0.4.md)、[archive/architecture-review-v0.5.md](archive/architecture-review-v0.5.md)，近期审查见 [architecture-review-v1.6.0.md](architecture-review-v1.6.0.md)）。
+- 本文记录设计目标与当前 9 模块微内核架构（历史审查见 [archive/architecture-review-v0.4.md](archive/architecture-review-v0.4.md)、[archive/architecture-review-v0.5.md](archive/architecture-review-v0.5.md)，近期审查见 [architecture-review-v1.6.0.md](architecture-review-v1.6.0.md)）。
 - Go 版本以各模块 `go.mod` 与 [go.work](../go.work) 为准。当前最低 1.26.0，推荐工具链 1.27.5。
 - 适用范围：企业级 Web API、微服务、内部中台服务与 AI Agent 协同高频迭代工程
 
@@ -30,7 +30,7 @@ gGo 以标准 HTTP 服务和类型化契约为中心。已有路由器的项目�
 
 ## 2. 顶层分层架构
 
-`gGo` 采用 **24 模块 `go.work` 单向隔离架构（`core` 微内核 + `kit` 标准件 + 15 个独立 `contrib/*` 适配器 + 旁路 Harness）**：
+`gGo` 采用 **9 模块 `go.work` 单向隔离架构（`core` 微内核 + `kit` 标准件 + 3 个独立 `contrib` 适配器模块 + 旁路 Harness + 单一 `examples` 模块）**：
 
 ```text
 +-------------------------------------------------------------------------+
@@ -42,13 +42,13 @@ gGo 以标准 HTTP 服务和类型化契约为中心。已有路由器的项目�
           v                          v                          v
 +--------------------+    +--------------------+    +--------------------+
 |  Layer 2: harness  |    |   Layer 1: kit     |    |   Layer 0: core    |
-|  (开发/测试/Agent)  |    | (8 个标准件按需用) |    | (4 子包, 零外依)   |
+|  (开发/测试/Agent)  |    | (9 个标准件按需用) |    | (4 子包, 零外依)   |
 +--------------------+    +--------------------+    +--------------------+
 | - testkit/spitest  |    | - kit/config       |    | - core/contract    |
-| - analyzer (001-14)|    | - kit/obs          |    | - core/spi         |
+| - analyzer (001-14)|    | - kit/obs, openapi |    | - core/spi         |
 | - cmd/ggo (CLI/MCP)|    | - kit/resilience   |    | - core/host        |
 | - docs (OpenAPI/   |    | - kit/auth         |    | - core/httpx       |
-|   llms.txt)        |    | - kit/data, outbox |    |   (零 unsafe/外依) |
+|   llms.txt)        |    | - kit/data, outbox |    | (unsafe 限 bind.go)|
 |                    |    | - kit/client, jobs |    |                    |
 +---------+----------+    +---------+----------+    +---------+----------+
           |                         |                         |
@@ -56,7 +56,7 @@ gGo 以标准 HTTP 服务和类型化契约为中心。已有路由器的项目�
                        v                                      v
             [仅依赖 core + stdlib]                  [100% Go 标准库]
 
-        可选第三方适配器：contrib/*（15 个独立 go.mod，见 contrib/CATALOG.md）
+    可选第三方适配器：contrib、contrib/obs、contrib/nacos（3 个独立 go.mod）
 ```
 
 ### 分层依赖铁律
@@ -83,14 +83,14 @@ gGo 以标准 HTTP 服务和类型化契约为中心。已有路由器的项目�
 
 ### 3.2 可扩展性与可维护性
 - **标准 `http.Handler` 全兼容**：中间件签名兼容 `func(http.Handler) http.Handler` 与 `ggo.Middleware`，可直接接入社区成熟的 CORS、OTel、压缩与安全中间件。
-- **显式 `Module` 扩展点**：每个业务域实现 `Module` 接口，框架按注册顺序管理 `OnStart` 与 `OnStop`，新增业务域只需在 `main.go` 追加一行模块注册。
+- **显式 `host.Component` / `host.Transport` 扩展点**：组件实现 `host.Component`（按需实现 `host.Starter`/`host.Stopper`/`host.HealthChecker`），网络/后台入口实现 `host.Transport`；`core/host` 按注册顺序启动并按逆序优雅关闭。
 - **架构防腐化（`ggo/analyzer`）**：将目录所有权与依赖方向转化为 `go/analysis` 机械检查，从根源遏制跨模块穿透调用、循环依赖与上帝包膨胀。
 
 ### 3.3 高性能设计
 - **路由层零重造**：直接复用 Go 1.22+ 标准 `http.ServeMux`（内核已支持 `METHOD /path/{id}` 高效前缀匹配），避免维护高风险自研 HTTP 协议栈（如 `fasthttp` 带来的生态割裂与非标准语义）。
 - **启动期预编译执行计划（Startup Plan Compilation）**：在 `Routes()` 注册阶段完成请求结构体的 Tag 解析、字段偏移索引与校验规则编译，生成强类型绑定闭环；**请求热路径避免反复反射遍历与 `reflect.DeepEqual`**。
 - **低分配与零拷贝优先**：
-  - 使用 `sync.Pool` 复用请求级 `ggo.Context` 与响应缓冲；
+  - `core/httpx` 为各泛型路由使用类型化 `reqPool`（`sync.Pool` 复用 `reqBox[Req]`）减少热路径请求结构体分配；
   - 内部 I/O 与路由日志优先使用 `[]byte` 与 `slog.LogAttrs` 避免不必要装箱与字符串分配；
   - 针对大载荷传输支持流式 `io.Reader`/`io.Writer` 与 Go 1.23+ 迭代器直通，防止 OOM。
 - **容器与 GC 友好**：内置 `GOMEMLIMIT` 与有界并发提示，要求所有连接池、队列与缓存必须配置上限（Limit Everything）；性能回归由 `go test -bench` + `benchstat` 在 CI 门禁守护。
@@ -102,14 +102,14 @@ gGo 以标准 HTTP 服务和类型化契约为中心。已有路由器的项目�
   - 默认启用 `http.Server` 的 `ReadHeaderTimeout`、`ReadTimeout`、`WriteTimeout`、`IdleTimeout` 与 `MaxHeaderBytes`；
   - `RequestTimeout` 中间件为每个请求强制派生带超时的 `context.Context`，重试逻辑强制检查 `ctx.Err()` 并使用退避策略；
   - 支持并发限流与负载卸载，防止慢下游拖垮上游线程池。
-- **确定性优雅停机（Graceful Shutdown）**：捕获 `SIGINT`/`SIGTERM` 后，先切换 `/readyz` 为 `503` 摘流 → 排空在途 HTTP 请求（带总超时上限） → 按逆序调用各 `Module.OnStop(ctx)` 刷盘与关闭连接池 → 报告任何 `Close/Flush` 持久化错误。
+- **确定性优雅停机（Graceful Shutdown）**：捕获 `SIGINT`/`SIGTERM` 后，先切换 `/readyz` 为 `503` 摘流 → 排空在途入口/后台 `host.Transport`（带总超时上限） → 按逆序调用各 `host.Stopper.OnStop(ctx)` 刷盘与关闭连接池 → 报告任何 `Close/Flush` 持久化错误。
 
 ### 3.5 五信号可观测性（Five-Signal Observability）
 - **Logs（`log/slog`）**：生产默认 JSON 结构化输出至 `stdout`；统一使用 `slog.InfoContext`/`slog.ErrorContext` 自动携带 `trace_id`、`span_id`、`request_id`；保持日志消息模板低基数（Low-Cardinality），高基数业务 ID 全部放结构化属性；内置脱敏过滤器防止 PII/密钥落盘。
 - **Metrics（Prometheus / OTel）**：每个注册端点自动暴露请求总数、错误总数与耗时直方图（**强制使用 Histogram 而非 Summary**，支持跨实例分位数聚合）；路由标签严格使用路由模板（如 `/v1/orders/{id}`）而非原始 URL，杜绝高基数标签爆炸；支持挂载 `trace_id` Exemplar 实现从 P99 尖刺直达 Trace。
 - **Traces（OpenTelemetry）**：自动在入口解析/传播 W3C TraceContext，为每个 Endpoint、DB 事务与外部调用建立 Span，错误自动调用 `span.RecordError`。
 - **Profiles（`pprof`）**：通过环境变量动态启停并挂载至独立管理端口或受鉴权保护路径，绝不裸奔在公网业务端口。
-- **Health & Diagnostics**：内置 `/healthz`（存活）与 `/readyz`（聚合各 `Module` 健康检查器结果）。
+- **Health & Diagnostics**：内置 `/healthz`（存活）与 `/readyz`（聚合各 `host.HealthChecker` 结果）。
 
 ---
 
@@ -119,7 +119,7 @@ gGo 以标准 HTTP 服务和类型化契约为中心。已有路由器的项目�
 | :--- | :--- | :--- | :--- |
 | **ADR-001** | HTTP 传输与路由引擎 | Go 1.22+ 标准 `net/http.ServeMux` 封装 | 放弃 `fasthttp`（破坏 `net/http` 标准生态，复用指针易引发数据竞态）与自研复杂 Radix 树（标准库已足够快且零维护风险） |
 | **ADR-002** | Endpoint 契约模式 | 泛型强类型 Handler + 启动期预编译校验计划 | 放弃 `func(c *Context)` 黑盒取值模式（丢失静态契约，无法从源码单一来源导出 OpenAPI / `llms.txt`） |
-| **ADR-003** | 依赖注入与生命周期 | 显式构造函数组装 + `Module` 注册顺序启动、逆序关闭 | 放弃运行时反射容器（如 Uber Fx/Dig 黑盒错误难追踪、AI 难以静态推理依赖图）；大型项目可选配编译期代码生成（如 Wire），框架不强绑定 |
+| **ADR-003** | 依赖注入与生命周期 | 显式构造函数组装 + `host.Component`/`host.Transport` 注册顺序启动、逆序关闭 | 放弃运行时反射容器（如 Uber Fx/Dig 黑盒错误难追踪、AI 难以静态推理依赖图）；大型项目可选配编译期代码生成（如 Wire），框架不强绑定 |
 | **ADR-004** | 鉴权挂载机制 | 路由级显式 Policy 元数据 + `go/analysis` 漏配拦截 | 放弃纯路径前缀组中间件（重构或新增路由时极易遗漏鉴权导致越权漏洞） |
 | **ADR-005** | 数据层与事务抽象 | ORM 中立 + 基于 `context.Context` 的 `TxManager` | 放弃强绑单一 ORM（不同企业偏好 `sqlc`、`GORM` 或 `Ent`；接口化事务管理同时保留性能与生态自由） |
 | **ADR-006** | 应用目录组织范式 | 垂直切片（Feature-First）+ `contract.go` 边界门禁 | 放弃传统水平分层（`controllers/`、`services/`、`models/` 导致单功能改动散落全仓，显著放大人类与 AI 的上下文切换成本） |
@@ -134,22 +134,22 @@ gGo 以标准 HTTP 服务和类型化契约为中心。已有路由器的项目�
 ```text
 gGo-framework/
 ├── AGENTS.md                        # AI 仓库入口导航
-├── go.work                          # 24 模块工作区声明
+├── go.work                          # 9 模块工作区声明
 ├── docs/
 │   ├── architecture.md              # 本文档：顶层架构与 ADR
 │   ├── core-api-spec.md             # core / kit API 规范速查
 │   ├── harness-and-boundaries.md    # testkit / analyzer / CLI / MCP 门禁设计
-│   ├── sdd/                         # 架构宪法（A-5 SLOC）与 SDD 规格
+│   ├── sdd/                         # 架构宪法（A-6 SLOC）与 SDD 规格
 │   ├── design/                      # 历史 pre-v0.5 内部设计归档（01–04）
 │   ├── archive/                     # 历史审查报告（v0.4/v0.5）与验收记录
 │   └── roadmap.md                   # 分阶段实施计划与验收标准
-├── core/                            # Layer 0：contract / spi / host / httpx（零第三方依赖、零 unsafe）
-├── kit/                             # Layer 1：config/obs/resilience/auth/data/outbox/client/jobs
-├── contrib/                         # 15 个独立适配器模块（目录矩阵见 contrib/CATALOG.md）
+├── core/                            # Layer 0：contract / spi / host / httpx（零第三方依赖，unsafe 限 bind.go）
+├── kit/                             # Layer 1：config/obs/resilience/auth/data/outbox/client/jobs/openapi
+├── contrib/                         # 3 个独立适配器模块（contrib、contrib/obs、contrib/nacos）
 ├── testkit/                         # Layer 2：内存级测试底座与 spitest 契约 TCK
 ├── analyzer/                        # Layer 2：go/analysis 静态门禁（GGO001–GGO014）
 ├── cmd/ggo/                         # Layer 2：Headless CLI、脚手架、文档导出与 6 工具 MCP Server
-├── examples/                        # 参考垂直切片、双装配示例与互操作演练（3 模块）
+├── examples/                        # 单一模块：参考垂直切片、双装配、recipes、interop 与 loadgen
 ├── .golangci.yml                    # 统一静态检查规则（v2）
 └── Makefile                         # 构建 / vet / lint / test-race / audit 入口
 ```

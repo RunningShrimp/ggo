@@ -3,15 +3,17 @@ package spi
 
 import (
 	"context"
-	"errors"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/RunningShrimp/ggo/core/contract"
 )
 
 // ConfigFormat identifies the encoding of a configuration payload.
 type ConfigFormat uint8
 
+// Supported configuration payload formats.
 const (
 	FormatUnknown ConfigFormat = iota
 	FormatJSON
@@ -65,6 +67,7 @@ type Discovery interface {
 // Values match standard SQL ordering for direct adapter conversion.
 type IsolationLevel int
 
+// Standard transaction isolation levels ordered from default to linearizable.
 const (
 	IsolationDefault IsolationLevel = iota
 	IsolationReadUncommitted
@@ -76,28 +79,17 @@ const (
 	IsolationLinearizable
 )
 
+var isolationNames = [8]string{
+	"Default", "Read Uncommitted", "Read Committed", "Write Committed",
+	"Repeatable Read", "Snapshot", "Serializable", "Linearizable",
+}
+
 // String returns the human-readable name of the isolation level.
 func (i IsolationLevel) String() string {
-	switch i {
-	case IsolationDefault:
-		return "Default"
-	case IsolationReadUncommitted:
-		return "Read Uncommitted"
-	case IsolationReadCommitted:
-		return "Read Committed"
-	case IsolationWriteCommitted:
-		return "Write Committed"
-	case IsolationRepeatableRead:
-		return "Repeatable Read"
-	case IsolationSnapshot:
-		return "Snapshot"
-	case IsolationSerializable:
-		return "Serializable"
-	case IsolationLinearizable:
-		return "Linearizable"
-	default:
-		return "IsolationLevel(" + strconv.Itoa(int(i)) + ")"
+	if i >= IsolationDefault && i <= IsolationLinearizable {
+		return isolationNames[i]
 	}
+	return "IsolationLevel(" + strconv.Itoa(int(i)) + ")"
 }
 
 // TxOption configures transaction behavior passed to TxManager.WithinTx.
@@ -110,30 +102,20 @@ type TxOptions struct {
 	Savepoint bool
 }
 
-func txOpt(fn func(*TxOptions) error) TxOption {
-	return func(o *TxOptions) error {
-		if o == nil {
-			return errors.New("spi: nil TxOptions")
-		}
-		return fn(o)
-	}
-}
-
 // WithIsolation sets the transaction isolation level.
 func WithIsolation(level IsolationLevel) TxOption {
-	return txOpt(func(o *TxOptions) error {
-		if level < IsolationDefault || level > IsolationLinearizable {
-			return errors.New("spi: invalid isolation level")
-		}
-		o.Isolation = level
-		return nil
-	})
+	ok := level >= IsolationDefault && level <= IsolationLinearizable
+	return contract.CheckedOption(ok, "spi: invalid isolation level", func(o *TxOptions) { o.Isolation = level })
 }
+
+// WithReadOnly marks the transaction as read-only when ro is true.
 func WithReadOnly(ro bool) TxOption {
-	return txOpt(func(o *TxOptions) error { o.ReadOnly = ro; return nil })
+	return contract.CheckedOption(true, "", func(o *TxOptions) { o.ReadOnly = ro })
 }
+
+// WithSavepoint enables nested savepoint semantics when sp is true.
 func WithSavepoint(sp bool) TxOption {
-	return txOpt(func(o *TxOptions) error { o.Savepoint = sp; return nil })
+	return contract.CheckedOption(true, "", func(o *TxOptions) { o.Savepoint = sp })
 }
 
 // TxManager executes fn inside a transaction boundary.
@@ -187,72 +169,31 @@ type SubscribeOptions struct {
 // SubscribeOption configures a DeliverySubscriber subscription.
 type SubscribeOption func(*SubscribeOptions) error
 
-func subscribeOpt(valid bool, msg string, set func(*SubscribeOptions)) SubscribeOption {
-	return func(o *SubscribeOptions) error {
-		if o == nil {
-			return errors.New("spi: nil SubscribeOptions")
-		}
-		if !valid {
-			return errors.New(msg)
-		}
-		set(o)
-		return nil
-	}
-}
-
 // WithConsumerGroup sets the trimmed consumer group name.
 func WithConsumerGroup(group string) SubscribeOption {
 	g := strings.TrimSpace(group)
-	return subscribeOpt(g != "", "spi: consumer group must be non-empty", func(o *SubscribeOptions) { o.ConsumerGroup = g })
+	return contract.CheckedOption(g != "", "spi: consumer group must be non-empty", func(o *SubscribeOptions) {
+		o.ConsumerGroup = g
+	})
 }
 
 // WithConcurrency sets the number of concurrent delivery handlers.
 func WithConcurrency(n int) SubscribeOption {
-	return subscribeOpt(n > 0, "spi: concurrency must be positive", func(o *SubscribeOptions) { o.Concurrency = n })
+	return contract.CheckedOption(n > 0, "spi: concurrency must be positive", func(o *SubscribeOptions) {
+		o.Concurrency = n
+	})
 }
 
 // WithPrefetch sets the broker prefetch buffer size.
 func WithPrefetch(n int) SubscribeOption {
-	return subscribeOpt(n > 0, "spi: prefetch must be positive", func(o *SubscribeOptions) { o.Prefetch = n })
+	return contract.CheckedOption(n > 0, "spi: prefetch must be positive", func(o *SubscribeOptions) {
+		o.Prefetch = n
+	})
 }
 
+// DeliverySubscriber consumes explicit-ack Delivery envelopes from a topic.
 type DeliverySubscriber interface {
-	SubscribeDelivery(ctx context.Context, topic string, fn func(context.Context, Delivery) error, opts ...SubscribeOption) error
-}
-
-var (
-	ErrIdempotencyConflict   = errors.New("spi: idempotency key payload mismatch")
-	ErrIdempotencyInFlight   = errors.New("spi: idempotency key already in flight")
-	ErrIdempotencyStaleToken = errors.New("spi: idempotency claim token lost or expired")
-)
-
-type IdempotencyRecord struct {
-	Key, RequestHash      string
-	StatusCode            int
-	Headers               map[string]string
-	Body                  []byte
-	InFlight              bool
-	LeaseUntil, ExpiresAt time.Time
-}
-
-// IdempotencyStore atomically claims a scoped key, replays a completed result,
-// or reports a hash conflict or active lease. Begin returns a fencing claimToken
-// that the claimant must pass to Complete and Release; implementations return
-// ErrIdempotencyStaleToken if ownership was lost or the lease expired.
-type IdempotencyStore interface {
-	Begin(ctx context.Context, scope, key, requestHash string, leaseTTL time.Duration) (rec *IdempotencyRecord, claimToken string, claimed bool, err error)
-	Complete(ctx context.Context, scope, key, claimToken string, rec IdempotencyRecord, ttl time.Duration) error
-	Release(ctx context.Context, scope, key, claimToken string) error
-}
-
-type EvalContext struct {
-	TargetingKey, Tenant, Subject string
-	Attributes                    map[string]any
-}
-
-// FlagEvaluator returns the caller's default when evaluation fails.
-type FlagEvaluator interface {
-	BoolValue(context.Context, string, bool, EvalContext) bool
-	StringValue(context.Context, string, string, EvalContext) string
-	IntValue(context.Context, string, int64, EvalContext) int64
+	SubscribeDelivery(
+		ctx context.Context, topic string, fn func(context.Context, Delivery) error, opts ...SubscribeOption,
+	) error
 }

@@ -148,6 +148,7 @@ func (w *watcher) Next() ([]spi.ServiceInstance, error) {
 	}
 }
 
+// Stop cancels the watch stream and detaches lifecycle callbacks.
 func (w *watcher) Stop() error {
 	w.detach()
 	return nil

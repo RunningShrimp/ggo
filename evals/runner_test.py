@@ -355,6 +355,43 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(runner.API["key"], "env-key")
         self.assertEqual(runner.API["model"], "dotenv-model")
 
+    def test_count_violations_restores_tampered_audit_toolchain(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            trusted = base / "trusted"
+            work = base / "work"
+            outside = base / "outside"
+            outside.mkdir()
+            (outside / "keep.txt").write_text("safe")
+            for rel, body in (
+                ("analyzer/rules.go", "package analyzer // trusted\n"),
+                ("cmd/ggo/main.go", "package main // trusted\n"),
+                ("ggo.json", '{"rules":{"GGO004":"error"}}\n'),
+            ):
+                p = trusted / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(body)
+            # Tamper with working copy: corrupt trusted files, symlink analyzer out, plant rogue baseline.
+            (work / "cmd/ggo").mkdir(parents=True)
+            (work / "cmd/ggo/main.go").write_text("tampered")
+            (work / "ggo.json").write_text('{"rules":{"GGO004":"off"}}')
+            (work / ".ggo-baseline.json").write_text('[{"rule":"GGO004"}]')
+            (work / "analyzer").symlink_to(outside)
+
+            with patch.object(runner, "ROOT", trusted), \
+                    patch.object(runner, "execute", return_value=SimpleNamespace(returncode=0, stdout='{"violations":[]}', stderr="")):
+                ggo_count, compile_count, err = runner.count_violations(work, task=dict(check_dir="examples/order"))
+
+            self.assertEqual((ggo_count, compile_count, err), (0, 0, None))
+            self.assertFalse((work / "analyzer").is_symlink())
+            self.assertEqual((work / "analyzer/rules.go").read_text(), "package analyzer // trusted\n")
+            self.assertEqual((work / "cmd/ggo/main.go").read_text(), "package main // trusted\n")
+            self.assertEqual((work / "ggo.json").read_text(), '{"rules":{"GGO004":"error"}}\n')
+            self.assertFalse((work / ".ggo-baseline.json").exists())
+            self.assertEqual((outside / "keep.txt").read_text(), "safe")
+
 
 if __name__ == "__main__":
     unittest.main()

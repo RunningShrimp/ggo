@@ -1,5 +1,8 @@
 # gGo SDD v2 规格索引与跨阶段契约注册表（Stage 0 → Stage 3）
 
+> [!NOTE] v2.0 9 模块收敛同步说明
+> 本注册表记录 SDD v2 原始跨阶段符号规划。自 `v2.0` 工作区收敛起，总模块数已由 31 → 24 精简至 **9 模块**（`core`、`kit` [含下沉的 `kit/openapi`]、`contrib`、`contrib/obs`、`contrib/nacos`、`testkit`、`analyzer`、`cmd/ggo`、`examples`；删除根 `.` 与 `contrib/resilience/sentinel`；移除 `core/spi` 未消费的 `IdempotencyStore`/`FlagEvaluator`/`EvalContext` 与 `ggo dev`；`core/httpx/bind.go` 引入受控启动期校验偏移计划并由 `-race`、`FuzzBindAndValidate` 与 `ci_local.sh` 守卫）。现行 API 以 [core-api-spec.md](../../core-api-spec.md) 与源码为准。
+
 本目录将 [v1.0 → v2.0 战略演进路线图](../../roadmap-v1-to-v2.md) 拆解为 4 份可独立评审、可并行实现、可机械验证的 SDD 设计规格。
 
 ---

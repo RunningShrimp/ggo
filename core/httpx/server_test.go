@@ -124,3 +124,20 @@ func TestWrapBuiltinClearsPrincipalAndSetsPattern(t *testing.T) {
 		t.Fatalf("hasPrincipal=%v tenant=%q pat=%q", gotHasPrincipal, gotTenant, gotPat)
 	}
 }
+
+func TestBindWriteTimeoutUsesMaxEndpointTimeout(t *testing.T) {
+	s, err := New(WithAddr("127.0.0.1:0"), WithTimeout(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	Get(s, "/long", func(context.Context, Empty) (Empty, error) {
+		return Empty{}, nil
+	}, Public(), Timeout(10*time.Second))
+	if _, err := s.Bind(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Drain(t.Context()) }()
+	if got := s.srv.WriteTimeout; got != 15*time.Second {
+		t.Fatalf("WriteTimeout = %v, want 15s", got)
+	}
+}

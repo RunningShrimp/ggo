@@ -17,7 +17,9 @@ import (
 	"maps"
 	"math"
 	"math/big"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -32,6 +34,7 @@ import (
 const (
 	defaultName                  = "oidc"
 	defaultHTTPTimeout           = 5 * time.Second
+	defaultRefreshInterval       = 15 * time.Minute
 	defaultRefreshCooldown       = 10 * time.Second
 	defaultNegCacheTTL           = 30 * time.Second
 	defaultNegCacheSize          = 1024
@@ -46,6 +49,7 @@ const (
 var (
 	errRefreshCooldown = errors.New("oidc: jwks refresh cooldown active")
 	errInvalidToken    = contract.NewError(contract.KindUnauthenticated, "UNAUTHENTICATED", "invalid token")
+	errJWKSUnavailable = contract.NewError(contract.KindUnavailable, "JWKS_UNAVAILABLE", "jwks unavailable")
 )
 
 var _ host.Component = (*Verifier)(nil)
@@ -59,139 +63,114 @@ type keyEntry struct {
 }
 
 type config struct {
-	name              string
-	issuer            string
-	audience          string
-	jwksURL           string
-	allowInsecureHTTP bool
-	httpTimeout       time.Duration
-	refreshInterval   time.Duration
-	refreshCooldown   time.Duration
-	negCacheTTL       time.Duration
-	negCacheSize      int
-	leeway            time.Duration
-	hs256Secret       []byte
-	staticKeys        map[string]keyEntry
-	claimsMapper      func(jwt.MapClaims) (contract.Principal, error)
+	name               string
+	issuer             string
+	audience           string
+	unsafeSkipIssuer   bool
+	unsafeSkipAudience bool
+	jwksURL            string
+	allowInsecureHTTP  bool
+	httpClient         *http.Client
+	httpTimeout        time.Duration
+	refreshInterval    time.Duration
+	refreshCooldown    time.Duration
+	negCacheTTL        time.Duration
+	negCacheSize       int
+	leeway             time.Duration
+	hs256Secret        []byte
+	staticKeys         map[string]keyEntry
+	claimsMapper       func(jwt.MapClaims) (contract.Principal, error)
 }
 
+// WithName sets the component name reported to host.Host.
 func WithName(name string) Option {
-	return func(c *config) error {
-		if name == "" {
-			return errors.New("oidc: name must be non-empty")
-		}
-		c.name = name
-		return nil
-	}
+	return contract.CheckedOption(name != "", "oidc: name must be non-empty", func(c *config) { c.name = name })
 }
 
+// WithIssuer configures the required JWT iss claim.
 func WithIssuer(iss string) Option {
-	return func(c *config) error {
-		if iss == "" {
-			return errors.New("oidc: issuer must be non-empty")
-		}
-		c.issuer = iss
-		return nil
-	}
+	return contract.CheckedOption(iss != "", "oidc: issuer must be non-empty", func(c *config) { c.issuer = iss })
 }
 
+// WithAudience configures the required JWT aud claim.
 func WithAudience(aud string) Option {
-	return func(c *config) error {
-		if aud == "" {
-			return errors.New("oidc: audience must be non-empty")
-		}
-		c.audience = aud
-		return nil
-	}
+	return contract.CheckedOption(aud != "", "oidc: audience must be non-empty", func(c *config) { c.audience = aud })
 }
 
+// WithUnsafeSkipIssuerCheck explicitly permits omitting WithIssuer.
+func WithUnsafeSkipIssuerCheck(skip bool) Option {
+	return contract.CheckedOption(true, "", func(c *config) { c.unsafeSkipIssuer = skip })
+}
+
+// WithUnsafeSkipAudienceCheck explicitly permits omitting WithAudience.
+func WithUnsafeSkipAudienceCheck(skip bool) Option {
+	return contract.CheckedOption(true, "", func(c *config) { c.unsafeSkipAudience = skip })
+}
+
+// WithJWKSURL configures the remote JWKS endpoint URL (HTTPS required by default).
 func WithJWKSURL(rawURL string) Option {
-	return func(c *config) error {
-		if rawURL == "" {
-			return errors.New("oidc: jwks URL must be non-empty")
-		}
+	return contract.CheckedOption(rawURL != "", "oidc: jwks URL must be non-empty", func(c *config) {
 		c.jwksURL = rawURL
-		return nil
-	}
+	})
 }
 
+// WithAllowInsecureHTTP allows plain HTTP JWKS URLs and private/loopback target IPs.
 func WithAllowInsecureHTTP(allow bool) Option {
-	return func(c *config) error {
-		c.allowInsecureHTTP = allow
-		return nil
-	}
+	return contract.CheckedOption(true, "", func(c *config) { c.allowInsecureHTTP = allow })
 }
 
+// WithHTTPClient supplies a custom HTTP client for JWKS fetches, overriding default SSRF dial checks.
+func WithHTTPClient(client *http.Client) Option {
+	return contract.CheckedOption(client != nil, "oidc: http client must not be nil", func(c *config) {
+		c.httpClient = client
+	})
+}
+
+// WithHTTPTimeout sets the default timeout for JWKS HTTP requests.
 func WithHTTPTimeout(d time.Duration) Option {
-	return func(c *config) error {
-		if d <= 0 {
-			return errors.New("oidc: http timeout must be positive")
-		}
-		c.httpTimeout = d
-		return nil
-	}
+	return contract.CheckedOption(d > 0, "oidc: http timeout must be positive", func(c *config) { c.httpTimeout = d })
 }
 
+// WithRefreshInterval sets the background JWKS refresh period (0 defaults to 15m when JWKS is configured).
 func WithRefreshInterval(d time.Duration) Option {
-	return func(c *config) error {
-		if d < 0 {
-			return errors.New("oidc: refresh interval must be >= 0")
-		}
+	return contract.CheckedOption(d >= 0, "oidc: refresh interval must be >= 0", func(c *config) {
 		c.refreshInterval = d
-		return nil
-	}
+	})
 }
 
+// WithRefreshCooldown sets the minimum interval between unknown-kid triggered JWKS refreshes.
 func WithRefreshCooldown(d time.Duration) Option {
-	return func(c *config) error {
-		if d < 0 {
-			return errors.New("oidc: refresh cooldown must be >= 0")
-		}
+	return contract.CheckedOption(d >= 0, "oidc: refresh cooldown must be >= 0", func(c *config) {
 		c.refreshCooldown = d
-		return nil
-	}
+	})
 }
 
+// WithNegCacheTTL sets how long unknown key IDs stay cached after a healthy JWKS refresh.
 func WithNegCacheTTL(d time.Duration) Option {
-	return func(c *config) error {
-		if d <= 0 {
-			return errors.New("oidc: negative cache TTL must be positive")
-		}
+	return contract.CheckedOption(d > 0, "oidc: negative cache TTL must be positive", func(c *config) {
 		c.negCacheTTL = d
-		return nil
-	}
+	})
 }
 
+// WithNegCacheSize sets the maximum number of unknown key IDs retained in the negative cache.
 func WithNegCacheSize(n int) Option {
-	return func(c *config) error {
-		if n <= 0 {
-			return errors.New("oidc: negative cache size must be positive")
-		}
+	return contract.CheckedOption(n > 0, "oidc: negative cache size must be positive", func(c *config) {
 		c.negCacheSize = n
-		return nil
-	}
+	})
 }
 
+// WithLeeway sets clock skew tolerance for JWT exp and nbf validation.
 func WithLeeway(d time.Duration) Option {
-	return func(c *config) error {
-		if d < 0 {
-			return errors.New("oidc: leeway must be >= 0")
-		}
-		c.leeway = d
-		return nil
-	}
+	return contract.CheckedOption(d >= 0, "oidc: leeway must be >= 0", func(c *config) { c.leeway = d })
 }
 
 // WithHS256Secret configures symmetric HS256 verification (secret must be >= 32 bytes).
 // Cannot be combined with static asymmetric keys or JWKS.
 func WithHS256Secret(secret []byte) Option {
-	return func(c *config) error {
-		if len(secret) < minHS256Secret {
-			return fmt.Errorf("oidc: HS256 secret must be at least %d bytes", minHS256Secret)
-		}
+	msg := fmt.Sprintf("oidc: HS256 secret must be at least %d bytes", minHS256Secret)
+	return contract.CheckedOption(len(secret) >= minHS256Secret, msg, func(c *config) {
 		c.hs256Secret = slices.Clone(secret)
-		return nil
-	}
+	})
 }
 
 // WithStaticKey registers an asymmetric verification key bound to kid and alg.
@@ -216,13 +195,9 @@ func WithStaticKey(kid, alg string, pub crypto.PublicKey) Option {
 
 // WithClaimsMapper overrides how validated JWT claims map to contract.Principal.
 func WithClaimsMapper(fn func(jwt.MapClaims) (contract.Principal, error)) Option {
-	return func(c *config) error {
-		if fn == nil {
-			return errors.New("oidc: claims mapper must not be nil")
-		}
+	return contract.CheckedOption(fn != nil, "oidc: claims mapper must not be nil", func(c *config) {
 		c.claimsMapper = fn
-		return nil
-	}
+	})
 }
 
 // Verifier validates JWT bearer tokens against HS256, static asymmetric keys, or a JWKS endpoint.
@@ -232,6 +207,7 @@ type Verifier struct {
 	audience        string
 	jwksURL         string
 	httpClient      *http.Client
+	httpTimeout     time.Duration
 	refreshInterval time.Duration
 	refreshCooldown time.Duration
 	negCacheTTL     time.Duration
@@ -249,6 +225,8 @@ type Verifier struct {
 	inflight           *refresh
 	lastRefresh        time.Time
 	lastUnknownRefresh time.Time
+	lastRefreshFailed  bool
+	wakeRefresh        chan struct{}
 
 	lifeMu   sync.Mutex
 	stopped  bool
@@ -284,6 +262,12 @@ func NewVerifier(opts ...Option) (*Verifier, error) {
 	if !hasSym && !hasAsym {
 		return nil, errors.New("oidc: configure HS256 secret, static keys, or JWKS URL")
 	}
+	if !cfg.unsafeSkipIssuer && cfg.issuer == "" {
+		return nil, errors.New("oidc: issuer required (WithIssuer or WithUnsafeSkipIssuerCheck)")
+	}
+	if !cfg.unsafeSkipAudience && cfg.audience == "" {
+		return nil, errors.New("oidc: audience required (WithAudience or WithUnsafeSkipAudienceCheck)")
+	}
 
 	if cfg.jwksURL != "" {
 		u, err := url.Parse(cfg.jwksURL)
@@ -292,6 +276,20 @@ func NewVerifier(opts ...Option) (*Verifier, error) {
 		}
 		if u.Scheme != "https" && !(cfg.allowInsecureHTTP && u.Scheme == "http") {
 			return nil, errors.New("oidc: jwks URL must use https")
+		}
+		if cfg.refreshInterval == 0 {
+			cfg.refreshInterval = defaultRefreshInterval
+		}
+	}
+
+	httpClient := cfg.httpClient
+	if httpClient == nil {
+		httpClient = &http.Client{
+			Timeout:   cfg.httpTimeout,
+			Transport: buildDefaultTransport(cfg.allowInsecureHTTP),
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		}
 	}
 
@@ -311,7 +309,8 @@ func NewVerifier(opts ...Option) (*Verifier, error) {
 		issuer:          cfg.issuer,
 		audience:        cfg.audience,
 		jwksURL:         cfg.jwksURL,
-		httpClient:      &http.Client{Timeout: cfg.httpTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		httpClient:      httpClient,
+		httpTimeout:     cfg.httpTimeout,
 		refreshInterval: cfg.refreshInterval,
 		refreshCooldown: cfg.refreshCooldown,
 		negCacheTTL:     cfg.negCacheTTL,
@@ -324,9 +323,65 @@ func NewVerifier(opts ...Option) (*Verifier, error) {
 		claimsMapper:    cfg.claimsMapper,
 		keys:            keys,
 		negCache:        map[string]time.Time{},
+		wakeRefresh:     make(chan struct{}, 1),
 	}, nil
 }
 
+func isBlockedIP(addr netip.Addr) bool {
+	a := addr.Unmap()
+	cgnat := netip.PrefixFrom(netip.AddrFrom4([4]byte{100, 64, 0, 0}), 10)
+	return !a.IsValid() || !a.IsGlobalUnicast() || a.IsPrivate() ||
+		a.IsLinkLocalUnicast() || a.IsLoopback() || a.IsMulticast() || a.IsUnspecified() ||
+		cgnat.Contains(a)
+}
+
+func buildDefaultTransport(allowInsecureHTTP bool) http.RoundTripper {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return http.DefaultTransport
+	}
+	tr := base.Clone()
+	if allowInsecureHTTP {
+		return tr
+	}
+	dialer := &net.Dialer{Timeout: defaultHTTPTimeout, KeepAlive: 30 * time.Second}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		var ips []netip.Addr
+		if parsed, err := netip.ParseAddr(host); err == nil {
+			ips = []netip.Addr{parsed}
+		} else {
+			resolved, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			if err != nil {
+				return nil, err
+			}
+			ips = resolved
+		}
+		for _, ip := range ips {
+			if isBlockedIP(ip) {
+				return nil, fmt.Errorf("oidc: blocked JWKS address %s", ip)
+			}
+		}
+		if len(ips) == 0 {
+			return nil, errors.New("oidc: jwks host resolved to no addresses")
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+		return nil, lastErr
+	}
+	return tr
+}
+
+// Name returns the configured component name.
 func (v *Verifier) Name() string { return v.name }
 
 // OnStart fetches the initial JWKS snapshot (if configured) and starts periodic refresh.
@@ -362,12 +417,10 @@ func (v *Verifier) OnStart(ctx context.Context) error {
 	}
 	bgCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	v.cancel = cancel
-	v.wg.Add(1)
-	go func() {
-		defer v.wg.Done()
+	v.wg.Go(func() {
 		defer func() {
-			if recover() != nil {
-				slog.ErrorContext(bgCtx, "oidc: periodic JWKS refresh panicked")
+			if r := recover(); r != nil {
+				slog.ErrorContext(bgCtx, "oidc: periodic JWKS refresh panicked", "panic", r)
 			}
 		}()
 		t := time.NewTicker(v.refreshInterval)
@@ -378,9 +431,27 @@ func (v *Verifier) OnStart(ctx context.Context) error {
 				return
 			case <-t.C:
 				_ = v.refreshJWKS(bgCtx, true)
+			case <-v.wakeRefresh:
+				v.mu.Lock()
+				wait := v.refreshCooldown - time.Since(v.lastUnknownRefresh)
+				v.mu.Unlock()
+				if wait > 0 {
+					wt := time.NewTimer(wait)
+					select {
+					case <-bgCtx.Done():
+						wt.Stop()
+						return
+					case <-wt.C:
+					}
+				}
+				select {
+				case <-v.wakeRefresh:
+				default:
+				}
+				_ = v.refreshJWKS(bgCtx, false)
 			}
 		}
-	}()
+	})
 	return nil
 }
 
@@ -405,11 +476,17 @@ func (v *Verifier) OnStop(ctx context.Context) error {
 			active.cancel()
 		}
 	})
+	var waitWG sync.WaitGroup
 	done := make(chan struct{})
-	go func() {
+	waitWG.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.ErrorContext(ctx, "oidc: wait group shutdown panicked", "panic", r)
+			}
+			close(done)
+		}()
 		v.wg.Wait()
-		close(done)
-	}()
+	})
 	select {
 	case <-done:
 		v.mu.Lock()
@@ -435,7 +512,10 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request) (contract.Princi
 	if r == nil {
 		return contract.Principal{}, errInvalidToken
 	}
-	return v.Authenticate(ctx, contract.Credentials{Metadata: map[string][]string{"authorization": r.Header.Values("Authorization")}})
+	creds := contract.Credentials{
+		Metadata: map[string][]string{"authorization": r.Header.Values("Authorization")},
+	}
+	return v.Authenticate(ctx, creds)
 }
 
 // Authenticate validates bearer JWT credentials and returns the authenticated Principal.
@@ -450,11 +530,12 @@ func (v *Verifier) Authenticate(ctx context.Context, c contract.Credentials) (co
 	if h := c.Get("authorization"); h != "" && ok {
 		rawTok, ok = extractBearer(h)
 	}
-	if !ok || len(rawTok) > maxRawTokenBytes || !hasCanonicalBase64Segments(rawTok) {
+	if !ok || len(rawTok) > maxRawTokenBytes {
 		return contract.Principal{}, errInvalidToken
 	}
 	parserOpts := []jwt.ParserOption{
 		jwt.WithValidMethods(v.allowedAlgs),
+		jwt.WithStrictDecoding(),
 		jwt.WithExpirationRequired(),
 		jwt.WithLeeway(v.leeway),
 	}
@@ -470,13 +551,19 @@ func (v *Verifier) Authenticate(ctx context.Context, c contract.Credentials) (co
 		return v.resolveKey(ctx, t)
 	}, parserOpts...)
 	if err != nil || tok == nil || !tok.Valid {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return contract.Principal{}, ctxErr
+		}
+		if ce, ok := errors.AsType[*contract.Error](err); ok && ce.Kind() == contract.KindUnavailable {
+			return contract.Principal{}, ce
+		}
 		return contract.Principal{}, errInvalidToken
 	}
 	if !hasSafeTimestampClaims(claims, time.Now().Add(v.leeway).Unix()) {
 		return contract.Principal{}, errInvalidToken
 	}
 	p, err := v.claimsMapper(claims)
-	if err != nil {
+	if err != nil || strings.TrimSpace(p.Subject) == "" {
 		return contract.Principal{}, errInvalidToken
 	}
 	return p, nil
@@ -511,7 +598,16 @@ func (v *Verifier) resolveKey(ctx context.Context, t *jwt.Token) (any, error) {
 		return nil, errInvalidToken
 	}
 	if err := v.refreshJWKS(ctx, false); err != nil {
-		return nil, errInvalidToken
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if errors.Is(err, errRefreshCooldown) {
+			return nil, errInvalidToken
+		}
+		if errors.Is(err, errJWKSUnavailable) {
+			return nil, errJWKSUnavailable
+		}
+		return nil, errJWKSUnavailable.WithCause(err)
 	}
 	if entry, ok := v.lookupKey(kid, alg); ok {
 		return entry.key, nil
@@ -607,8 +703,16 @@ func (v *Verifier) refreshJWKS(ctx context.Context, force bool) error {
 	if job == nil {
 		now := time.Now()
 		if !force && !v.lastUnknownRefresh.IsZero() && now.Sub(v.lastUnknownRefresh) < v.refreshCooldown {
+			failed := v.lastRefreshFailed
 			v.mu.Unlock()
 			v.lifeMu.Unlock()
+			select {
+			case v.wakeRefresh <- struct{}{}:
+			default:
+			}
+			if failed {
+				return errJWKSUnavailable
+			}
 			return errRefreshCooldown
 		}
 		parent := ctx
@@ -618,16 +722,24 @@ func (v *Verifier) refreshJWKS(ctx context.Context, force bool) error {
 		} else {
 			v.lastRefresh = now
 		}
-		fetchCtx, cancel := context.WithTimeout(parent, v.httpClient.Timeout)
+		timeout := v.httpClient.Timeout
+		if timeout <= 0 {
+			timeout = v.httpTimeout
+		}
+		fetchCtx, cancel := context.WithTimeout(parent, timeout)
 		job = &refresh{done: make(chan struct{}), cancel: cancel}
 		v.inflight = job
 		job.wg.Go(func() {
-			defer cancel()
 			defer func() {
-				if recover() != nil {
+				panicked := recover() != nil
+				if panicked {
 					job.err = errors.New("oidc: JWKS fetch panic")
 				}
+				cancel()
 				v.mu.Lock()
+				if panicked {
+					v.lastRefreshFailed = true
+				}
 				v.inflight = nil
 				close(job.done)
 				v.mu.Unlock()
@@ -635,6 +747,9 @@ func (v *Verifier) refreshJWKS(ctx context.Context, force bool) error {
 			keys, err := v.fetchJWKS(fetchCtx)
 			if err != nil {
 				job.err = err
+				v.mu.Lock()
+				v.lastRefreshFailed = true
+				v.mu.Unlock()
 				return
 			}
 			// Immutable static keys always take precedence over remote JWKS.
@@ -642,6 +757,7 @@ func (v *Verifier) refreshJWKS(ctx context.Context, force bool) error {
 			v.mu.Lock()
 			defer v.mu.Unlock()
 			v.keys = keys
+			v.lastRefreshFailed = false
 			// Clear negative cache entries that are now present in the refreshed key set.
 			for kid := range keys {
 				delete(v.negCache, kid)
@@ -922,20 +1038,6 @@ func extractBearer(hdr string) (string, bool) {
 	return tok, true
 }
 
-func hasCanonicalBase64Segments(rawTok string) bool {
-	parts := strings.Split(rawTok, ".")
-	if len(parts) != 3 {
-		return false
-	}
-	strict := base64.RawURLEncoding.Strict()
-	for _, part := range parts {
-		if _, err := strict.DecodeString(part); err != nil {
-			return false
-		}
-	}
-	return true
-}
-
 func safeClaimUnix(raw any) (int64, bool) {
 	const maxSafeInt = float64(1 << 53)
 	var f float64
@@ -975,10 +1077,11 @@ func hasSafeTimestampClaims(claims jwt.MapClaims, nowWithLeeway int64) bool {
 }
 
 func defaultClaimsMapper(claims jwt.MapClaims) (contract.Principal, error) {
-	p := contract.Principal{Claims: map[string]any(claims)}
-	if sub, ok := claims["sub"].(string); ok {
-		p.Subject = sub
+	sub, ok := claims["sub"].(string)
+	if !ok || strings.TrimSpace(sub) == "" {
+		return contract.Principal{}, errors.New("oidc: subject claim must be a non-empty string")
 	}
+	p := contract.Principal{Subject: sub, Claims: map[string]any(claims)}
 	if t, ok := claims["tenant_id"].(string); ok {
 		p.Tenant = t
 	} else if t, ok := claims["tid"].(string); ok {

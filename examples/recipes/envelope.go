@@ -47,7 +47,10 @@ func prepareWorkflow(ctx context.Context, traceParent, key string) (context.Cont
 	if !ok || p.Tenant != contract.TenantFromContext(ctx) {
 		return nil, contract.NewError(contract.KindUnauthenticated, "", "trusted principal required")
 	}
-	in := business.WorkflowEnvelope{Tenant: p.Tenant, Subject: p.Subject, Roles: p.Roles, TraceParent: traceParent, IdempotencyKey: key}
+	in := business.WorkflowEnvelope{
+		Tenant: p.Tenant, Subject: p.Subject, Roles: p.Roles,
+		TraceParent: traceParent, IdempotencyKey: key,
+	}
 	if err := validate(in); err != nil {
 		return nil, err
 	}
@@ -76,7 +79,8 @@ func restore(ctx context.Context, in business.WorkflowEnvelope) context.Context 
 func failure(err error) (kind contract.ErrorKind, terminal bool) {
 	e, _ := contract.ResolveError(err, nil)
 	switch e.Kind() {
-	case contract.KindInvalidArgument, contract.KindUnauthenticated, contract.KindForbidden, contract.KindNotFound, contract.KindConflict:
+	case contract.KindInvalidArgument, contract.KindUnauthenticated,
+		contract.KindForbidden, contract.KindNotFound, contract.KindConflict:
 		return e.Kind(), true
 	default:
 		return e.Kind(), false

@@ -2,13 +2,9 @@ package testkit
 
 import (
 	"context"
-	"database/sql"
-	"database/sql/driver"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/RunningShrimp/ggo/core/contract"
@@ -337,61 +333,6 @@ func TestFrameworkErrorNoDrift(t *testing.T) {
 	}
 }
 
-// Minimal stub driver for testing WithRollbackTx with zero external deps and no init().
-type stubConnector struct {
-	begins    atomic.Int64
-	rollbacks atomic.Int64
-	commits   atomic.Int64
-}
-
-func (c *stubConnector) Connect(context.Context) (driver.Conn, error) { return &stubConn{c: c}, nil }
-func (c *stubConnector) Driver() driver.Driver                        { return stubDriver{} }
-
-type stubDriver struct{}
-
-func (stubDriver) Open(string) (driver.Conn, error) { return nil, errors.New("unused") }
-
-type stubConn struct{ c *stubConnector }
-
-func (*stubConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unused") }
-func (*stubConn) Close() error                        { return nil }
-func (s *stubConn) Begin() (driver.Tx, error)         { s.c.begins.Add(1); return &stubTx{c: s.c}, nil }
-
-type stubTx struct{ c *stubConnector }
-
-func (t *stubTx) Commit() error   { t.c.commits.Add(1); return nil }
-func (t *stubTx) Rollback() error { t.c.rollbacks.Add(1); return nil }
-
-func TestWithRollbackTx(t *testing.T) {
-	t.Parallel()
-	conn := &stubConnector{}
-	db := sql.OpenDB(conn)
-	defer func() { _ = db.Close() }()
-
-	t.Run("rolls back on cleanup", func(t *testing.T) {
-		tx := WithRollbackTx(t, db)
-		if tx == nil {
-			t.Fatal("expected non-nil tx")
-		}
-		if conn.begins.Load() != 1 || conn.rollbacks.Load() != 0 {
-			t.Fatalf("before cleanup: begins=%d rollbacks=%d", conn.begins.Load(), conn.rollbacks.Load())
-		}
-	})
-	if conn.rollbacks.Load() != 1 || conn.commits.Load() != 0 {
-		t.Fatalf("after cleanup: rollbacks=%d commits=%d", conn.rollbacks.Load(), conn.commits.Load())
-	}
-
-	t.Run("tolerates already committed tx", func(t *testing.T) {
-		tx := WithRollbackTx(t, db)
-		if err := tx.Commit(); err != nil {
-			t.Fatalf("Commit: %v", err)
-		}
-	})
-	if conn.commits.Load() != 1 {
-		t.Fatalf("expected 1 commit, got %d", conn.commits.Load())
-	}
-}
-
 func TestAssertionUsesDispatchedEndpoint(t *testing.T) {
 	t.Parallel()
 	app := NewApp(t, func(s *httpx.Server) {
@@ -466,7 +407,7 @@ func TestTestAppPatchAndHeaderAssertions(t *testing.T) {
 			return map[string]string{"ok": "yes"}, nil
 		}, httpx.Public())
 	})
-	resp := ta.Patch("/items/42").Do().AssertStatus(http.StatusOK).
+	resp := ta.Patch("/items/42").JSON(map[string]string{}).Do().AssertStatus(http.StatusOK).
 		AssertHeader("Content-Type", "application/json; charset=utf-8")
 	if resp.Header().Get("Content-Type") != "application/json; charset=utf-8" {
 		t.Fatalf("Header() Content-Type = %q", resp.Header().Get("Content-Type"))

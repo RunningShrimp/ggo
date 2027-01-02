@@ -552,3 +552,392 @@ func TestBothCustomValidatorsRun(t *testing.T) {
 		t.Fatalf("expected both Validator and ValidatorCtx to run, got %q", got)
 	}
 }
+
+type plainValReq struct {
+	Mode string `json:"mode"`
+}
+
+func (r *plainValReq) Validate() error {
+	switch r.Mode {
+	case "plain":
+		return errors.New("bad combination")
+	case "cancel":
+		return context.Canceled
+	case "deadline":
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+type ctxValReq struct {
+	Mode string `json:"mode"`
+}
+
+func (r *ctxValReq) ValidateWithContext(context.Context) error {
+	switch r.Mode {
+	case "deadline":
+		return context.DeadlineExceeded
+	case "secret":
+		return errors.New("postgres://admin:secret")
+	default:
+		return nil
+	}
+}
+
+type nestedSecretVal struct {
+	Mode string `json:"mode"`
+}
+
+func (n *nestedSecretVal) Validate() error {
+	if n.Mode == "unavail" {
+		return contract.NewError(contract.KindUnavailable, "REDIS_DOWN", "redis://secret")
+	}
+	return nil
+}
+
+func (n *nestedSecretVal) ValidateWithContext(context.Context) error {
+	switch n.Mode {
+	case "deadline":
+		return context.DeadlineExceeded
+	case "infra":
+		return errors.New("mysql://root:hunter2")
+	default:
+		return nil
+	}
+}
+
+type deadlineCheckWriter struct {
+	*httptest.ResponseRecorder
+	cleared bool
+}
+
+func (w *deadlineCheckWriter) SetWriteDeadline(t time.Time) error {
+	if t.IsZero() {
+		w.cleared = true
+	}
+	return nil
+}
+
+func TestV17BindingValidationCSRFAndLifecycleRegressions(t *testing.T) {
+	t.Run("zero-byte body CSRF content-type check", func(t *testing.T) {
+		type Req struct {
+			Name string `json:"name"`
+		}
+		s, _ := httpx.New()
+		httpx.Post(s, "/j", func(context.Context, Req) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+		httpx.Put(s, "/j", func(context.Context, Req) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+		httpx.Patch(s, "/j", func(context.Context, Req) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+		httpx.Get(s, "/j", func(context.Context, Req) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+		for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch} {
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, httptest.NewRequest(method, "/j", http.NoBody))
+			if rec.Code != http.StatusUnsupportedMediaType {
+				t.Errorf("%s empty body without Content-Type = %d, want 415", method, rec.Code)
+			}
+			recOK := httptest.NewRecorder()
+			reqOK := httptest.NewRequest(method, "/j", http.NoBody)
+			reqOK.Header.Set("Content-Type", "application/json")
+			s.ServeHTTP(recOK, reqOK)
+			if recOK.Code != http.StatusNoContent {
+				t.Errorf("%s empty body with JSON Content-Type = %d, want 204", method, recOK.Code)
+			}
+		}
+		reqGetBad := httptest.NewRequest(http.MethodGet, "/j", http.NoBody)
+		reqGetBad.Header.Set("Content-Type", "text/plain")
+		recGetBad := httptest.NewRecorder()
+		s.ServeHTTP(recGetBad, reqGetBad)
+		if recGetBad.Code != http.StatusUnsupportedMediaType {
+			t.Fatalf("GET with text/plain = %d, want 415", recGetBad.Code)
+		}
+		recGetOK := httptest.NewRecorder()
+		s.ServeHTTP(recGetOK, httptest.NewRequest(http.MethodGet, "/j", http.NoBody))
+		if recGetOK.Code != http.StatusNoContent {
+			t.Fatalf("GET empty body without Content-Type = %d, want 204", recGetOK.Code)
+		}
+	})
+
+	t.Run("five binding edge cases and validate bounds", func(t *testing.T) {
+		// (a) nested json:"-" never validated.
+		type InnerSkip struct {
+			Secret string `json:"-" validate:"required"`
+			OK     string `json:"ok"`
+		}
+		type SkipReq struct {
+			Inner InnerSkip `json:"inner"`
+		}
+		sSkip, _ := httpx.New()
+		httpx.Post(sSkip, "/skip", func(context.Context, SkipReq) (httpx.Empty, error) {
+			return httpx.Empty{}, nil
+		}, httpx.Public())
+		req := httptest.NewRequest(http.MethodPost, "/skip", strings.NewReader(`{"inner":{"ok":"yes"}}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		sSkip.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("nested json:\"-\" was validated: %d %s", rec.Code, rec.Body)
+		}
+
+		// (b) default on JSON field, (c) misplaced tag in nested struct, (e) bad route pattern,
+		// plus underscore and impossible numeric bounds.
+		type DefJSON struct {
+			Name string `json:"name" default:"x"`
+		}
+		type NestedBadTag struct {
+			Child struct {
+				ID string `query:"id"`
+			} `json:"child"`
+		}
+		type UnderBound struct {
+			N int `json:"n" validate:"gt=1_000"`
+		}
+		type CrossBound struct {
+			N int `json:"n" validate:"gt=10,lt=5"`
+		}
+		type EqStrictBound struct {
+			N int `json:"n" validate:"gt=5,lte=5"`
+		}
+		type EqInclBound struct {
+			N int `json:"n" validate:"gte=5,lte=5"`
+		}
+		for name, fn := range map[string]func(*httpx.Server){
+			"json default": func(sv *httpx.Server) {
+				httpx.Post(sv, "/x", func(context.Context, DefJSON) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+			},
+			"nested source tag": func(sv *httpx.Server) {
+				httpx.Post(sv, "/x", func(context.Context, NestedBadTag) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+			},
+			"no slash pattern": func(sv *httpx.Server) {
+				httpx.Get(sv, "noslash", func(context.Context, httpx.Empty) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+			},
+			"space pattern": func(sv *httpx.Server) {
+				httpx.Get(sv, "/bad path", func(context.Context, httpx.Empty) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+			},
+			"underscore bound": func(sv *httpx.Server) {
+				httpx.Post(sv, "/x", func(context.Context, UnderBound) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+			},
+			"gt10 lt5": func(sv *httpx.Server) {
+				httpx.Post(sv, "/x", func(context.Context, CrossBound) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+			},
+			"gt5 lte5": func(sv *httpx.Server) {
+				httpx.Post(sv, "/x", func(context.Context, EqStrictBound) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+			},
+		} {
+			sv, _ := httpx.New()
+			fn(sv)
+			if err := sv.Build(); err == nil {
+				t.Errorf("%s: expected Build error", name)
+			}
+		}
+		svOK, _ := httpx.New()
+		httpx.Post(svOK, "/x", func(context.Context, EqInclBound) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+		if err := svOK.Build(); err != nil {
+			t.Fatalf("gte=5,lte=5 should build: %v", err)
+		}
+
+		// (d) invalid UTF-8 rejected in path/query/header string and []string.
+		type UTF8Req struct {
+			P    string   `path:"p" json:"-"`
+			Q    string   `query:"q" json:"-"`
+			Tags []string `query:"tag" json:"-"`
+			H    string   `header:"X-Val" json:"-"`
+		}
+		svUTF, _ := httpx.New()
+		httpx.Get(svUTF, "/u/{p}", func(context.Context, UTF8Req) (httpx.Empty, error) {
+			return httpx.Empty{}, nil
+		}, httpx.Public())
+		uReq := httptest.NewRequest(http.MethodGet, "/u/ok?q=%ff&tag=ok&tag=%fe", nil)
+		uReq.Header.Set("X-Val", string([]byte{0xff}))
+		uRec := httptest.NewRecorder()
+		svUTF.ServeHTTP(uRec, uReq)
+		if uRec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("invalid UTF-8 = %d %s, want 422", uRec.Code, uRec.Body)
+		}
+		body := uRec.Body.String()
+		for _, f := range []string{`"q"`, `"tag"`, `"X-Val"`} {
+			if !strings.Contains(body, f) {
+				t.Errorf("missing UTF-8 violation for %s: %s", f, body)
+			}
+		}
+	})
+
+	t.Run("custom validator propagation and redaction", func(t *testing.T) {
+		type NestedWrap struct {
+			Item nestedSecretVal `json:"item"`
+		}
+		s, _ := httpx.New()
+		httpx.Post(s, "/pv", func(context.Context, plainValReq) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+		httpx.Post(s, "/cv", func(context.Context, ctxValReq) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+		httpx.Post(s, "/nv", func(context.Context, NestedWrap) (httpx.Empty, error) { return httpx.Empty{}, nil }, httpx.Public())
+		for _, tc := range []struct {
+			path, body string
+			want       int
+			forbid     string
+		}{
+			{"/pv", `{"mode":"plain"}`, http.StatusUnprocessableEntity, ""},
+			{"/pv", `{"mode":"cancel"}`, 499, ""},
+			{"/pv", `{"mode":"deadline"}`, http.StatusGatewayTimeout, ""},
+			{"/cv", `{"mode":"deadline"}`, http.StatusGatewayTimeout, ""},
+			{"/cv", `{"mode":"secret"}`, http.StatusInternalServerError, "secret"},
+			{"/nv", `{"item":{"mode":"unavail"}}`, http.StatusUnprocessableEntity, "secret"},
+			{"/nv", `{"item":{"mode":"deadline"}}`, http.StatusGatewayTimeout, ""},
+			{"/nv", `{"item":{"mode":"infra"}}`, http.StatusUnprocessableEntity, "hunter2"},
+		} {
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Errorf("%s %s = %d %s, want %d", tc.path, tc.body, rec.Code, rec.Body, tc.want)
+			}
+			if tc.forbid != "" && strings.Contains(rec.Body.String(), tc.forbid) {
+				t.Errorf("%s %s leaked %q: %s", tc.path, tc.body, tc.forbid, rec.Body)
+			}
+		}
+	})
+
+	t.Run("Serve Drain rollback race, duplicate Serve, SSE deadline clear, docs, callMeta", func(t *testing.T) {
+		s0, _ := httpx.New()
+		if err := s0.Serve(t.Context()); err == nil || !strings.Contains(err.Error(), "before Bind") {
+			t.Fatalf("Serve before Bind = %v", err)
+		}
+		s1, _ := httpx.New(httpx.WithAddr("127.0.0.1:0"))
+		if _, err := s1.Bind(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s1.Drain(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s1.Serve(t.Context()); err != nil {
+			t.Fatalf("Serve after rollback Drain = %v, want nil", err)
+		}
+		s2, _ := httpx.New(httpx.WithAddr("127.0.0.1:0"))
+		if _, err := s2.Bind(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- s2.Serve(t.Context()) }()
+		time.Sleep(20 * time.Millisecond)
+		if err := s2.Serve(t.Context()); err == nil || !strings.Contains(err.Error(), "already called") {
+			t.Fatalf("duplicate Serve = %v, want already called", err)
+		}
+		_ = s2.Drain(t.Context())
+		if err := <-done; err != nil {
+			t.Fatalf("first Serve = %v", err)
+		}
+
+		if err := httpx.WriteSSE(t.Context(), nil, make(chan httpx.SSEEvent)); err == nil {
+			t.Fatal("WriteSSE(nil) should error")
+		}
+		dw := &deadlineCheckWriter{ResponseRecorder: httptest.NewRecorder()}
+		src := make(chan httpx.SSEEvent)
+		close(src)
+		if err := httpx.WriteSSE(t.Context(), dw, src); err != nil || !dw.cleared {
+			t.Fatalf("WriteSSE did not clear write deadline: cleared=%v err=%v", dw.cleared, err)
+		}
+
+		var gotDocsPrincipal bool
+		docs := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, gotDocsPrincipal = contract.PrincipalFromContext(r.Context())
+			w.WriteHeader(http.StatusOK)
+		})
+		sDocs, err := httpx.New(httpx.WithDocsEnabled(true), httpx.WithDocsHandler(docs))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dReq := httptest.NewRequestWithContext(
+			contract.ContextWithPrincipal(t.Context(), contract.Principal{Subject: "stale"}),
+			http.MethodGet, "/docs", nil,
+		)
+		dRec := httptest.NewRecorder()
+		sDocs.ServeHTTP(dRec, dReq)
+		if dRec.Code != http.StatusOK || gotDocsPrincipal {
+			t.Fatalf("/docs code=%d principalLeaked=%v", dRec.Code, gotDocsPrincipal)
+		}
+		pRec := httptest.NewRecorder()
+		sDocs.ServeHTTP(pRec, httptest.NewRequest(http.MethodPost, "/docs", nil))
+		if pRec.Code != http.StatusMethodNotAllowed || !strings.Contains(pRec.Header().Get("Allow"), "GET") {
+			t.Fatalf("POST /docs = %d Allow=%q, want 405 GET", pRec.Code, pRec.Header().Get("Allow"))
+		}
+
+		var customDocsHit bool
+		sDocsTree, _ := httpx.New(httpx.WithDocsEnabled(true), httpx.WithDocsHandler(docs))
+		sDocsTree.Mount("/docs/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			customDocsHit = true
+			w.WriteHeader(http.StatusTeapot)
+		}), httpx.Public())
+		tRec := httptest.NewRecorder()
+		sDocsTree.ServeHTTP(tRec, httptest.NewRequest(http.MethodGet, "/docs", nil))
+		isRedirect := tRec.Code == http.StatusMovedPermanently || tRec.Code == http.StatusTemporaryRedirect
+		if customDocsHit || !isRedirect || tRec.Header().Get("Location") != "/docs/" {
+			t.Fatalf("builtin /docs shadowed user /docs/: code=%d loc=%q hit=%v",
+				tRec.Code, tRec.Header().Get("Location"), customDocsHit)
+		}
+
+		var gotMeta *spi.CallMeta
+		sAuth, err := httpx.New(
+			httpx.WithAuthScheme(
+				contract.AuthScheme{Name: "custom", Type: "apiKey", In: "header", HeaderName: "X-Custom-Auth"},
+				stubVerifier{fn: func(context.Context, *http.Request) (contract.Principal, error) {
+					return contract.Principal{Subject: "u"}, nil
+				}},
+			),
+			httpx.WithInvokerMiddleware(func(next spi.Invoker) spi.Invoker {
+				return func(ctx context.Context, m *spi.CallMeta, in any) (any, error) {
+					gotMeta = m
+					return next(ctx, m, in)
+				}
+			}),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sAuth.Raw(http.MethodGet, "/m", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		}), httpx.RequireAuth(), httpx.UseAuthScheme("custom"))
+		mReq := httptest.NewRequest(http.MethodGet, "/m", nil)
+		mReq.Header.Set("X-Custom-Auth", "top-secret")
+		mReq.Header.Set("X-Visible", "yes")
+		sAuth.ServeHTTP(httptest.NewRecorder(), mReq)
+		if _, leaked := gotMeta.Metadata["x-custom-auth"]; leaked {
+			t.Fatalf("callMeta leaked custom auth header: %+v", gotMeta.Metadata)
+		}
+		if gotMeta.Metadata["x-visible"] != "yes" {
+			t.Fatalf("callMeta missing x-visible: %+v", gotMeta.Metadata)
+		}
+	})
+}
+
+func TestAuthGateCanceledAndUnavailableCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantHTTP int
+		wantCode string
+	}{
+		{"canceled", context.Canceled, 499, "REQUEST_CANCELED"},
+		{"deadline", context.DeadlineExceeded, http.StatusGatewayTimeout, "GATEWAY_TIMEOUT"},
+		{"unavailable", contract.NewError(contract.KindUnavailable, "DB_DOWN", "secret"), 503, "SERVICE_UNAVAILABLE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := httpx.New(httpx.WithAuthVerifier(stubVerifier{
+				fn: func(context.Context, *http.Request) (contract.Principal, error) {
+					return contract.Principal{}, tc.err
+				},
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Raw(http.MethodGet, "/p", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+				httpx.RequireAuth())
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/p", nil))
+			if rec.Code != tc.wantHTTP {
+				t.Fatalf("status = %d, want %d (body=%s)", rec.Code, tc.wantHTTP, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), `"code":"`+tc.wantCode+`"`) {
+				t.Fatalf("body = %s, want code %q", rec.Body.String(), tc.wantCode)
+			}
+		})
+	}
+}

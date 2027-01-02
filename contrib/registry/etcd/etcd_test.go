@@ -103,6 +103,25 @@ func (m *memoryEtcd) Put(_ context.Context, key, val string, opts ...clientv3.Op
 	}
 	return &clientv3.PutResponse{}, nil
 }
+func (m *memoryEtcd) Delete(ctx context.Context, key string, _ ...clientv3.OpOption) (*clientv3.DeleteResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.entries[key]; ok {
+		delete(m.entries, key)
+		if key == m.key {
+			m.value = ""
+		}
+		m.rev++
+		if m.watch != nil {
+			m.watch <- clientv3.WatchResponse{Header: &pb.ResponseHeader{Revision: m.rev}}
+		}
+		return &clientv3.DeleteResponse{Deleted: 1}, nil
+	}
+	return &clientv3.DeleteResponse{Deleted: 0}, nil
+}
 func (m *memoryEtcd) KeepAlive(_ context.Context, _ clientv3.LeaseID) (<-chan *clientv3.LeaseKeepAliveResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -408,5 +427,24 @@ func TestEtcdNilContextRejected(t *testing.T) {
 	}
 	if err := r.OnStop(nilCtx); err == nil {
 		t.Fatal("OnStop accepted nil context")
+	}
+}
+
+func TestEtcdDeregisterUnownedKeyDeletesStaleEntry(t *testing.T) {
+	r, m := testRegistry(t)
+	staleKey := "/ggo/services/east/orders/stale-1"
+	m.mu.Lock()
+	m.entries = map[string]memoryEntry{
+		staleKey: {val: `{"name":"orders","id":"stale-1","endpoints":["http://a:80"]}`, id: 77},
+	}
+	m.mu.Unlock()
+	if err := r.Deregister(t.Context(), spi.ServiceInstance{Name: "orders", ID: "stale-1"}); err != nil {
+		t.Fatalf("Deregister stale key failed: %v", err)
+	}
+	m.mu.Lock()
+	_, exists := m.entries[staleKey]
+	m.mu.Unlock()
+	if exists {
+		t.Fatal("expected unowned stale key deleted by Deregister")
 	}
 }

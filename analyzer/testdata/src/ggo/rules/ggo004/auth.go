@@ -40,4 +40,12 @@ func register(s *httpx.Server, g *httpx.Group, h http.Handler) {
 		badOpts = nil
 	}
 	s.Mount("/v2/mount-slice-overwrite", h, badOpts...) // want `endpoint MOUNT /v2/mount-slice-overwrite has no explicit auth policy option`
+	idxOpts := []httpx.EndpointOption{httpx.Public()}
+	idxOpts[0] = nil
+	s.Mount("/v2/mount-slice-index", h, idxOpts...) // want `endpoint MOUNT /v2/mount-slice-index has no explicit auth policy option`
+	clrOpts := []httpx.EndpointOption{httpx.Public()}
+	clear(clrOpts)
+	s.Mount("/v2/mount-slice-clear", h, clrOpts...) // want `endpoint MOUNT /v2/mount-slice-clear has no explicit auth policy option`
+	dynPerm := "user:read"
+	httpx.Get[createReq, createResp](s, "/v2/dyn-perm", httpxHandler, httpx.RequirePerm(dynPerm)) // want `empty RequirePerm`
 }

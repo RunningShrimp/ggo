@@ -75,7 +75,7 @@ func TestContractErrorImmutableAndResolveOrder(t *testing.T) {
 			{contract.KindConflict, http.StatusConflict, "ALREADY_EXISTS", true},
 			{contract.KindRateLimited, http.StatusTooManyRequests, "RESOURCE_EXHAUSTED", true},
 			{contract.KindInternal, http.StatusInternalServerError, "INTERNAL", false},
-			{contract.KindUnavailable, http.StatusServiceUnavailable, "UNAVAILABLE", true},
+			{contract.KindUnavailable, http.StatusServiceUnavailable, "UNAVAILABLE", false},
 		}
 		for _, tc := range cases {
 			if got := tc.kind.HTTPStatus(); got != tc.httpStatus {
@@ -150,6 +150,26 @@ func TestContractErrorImmutableAndResolveOrder(t *testing.T) {
 		}
 		if strings.Contains(resUnk.Error(), "postgres") {
 			t.Fatalf("unknown Error() leaked secret: %q", resUnk.Error())
+		}
+
+		// Unavailable errors redact raw message/hint while preserving GATEWAY_TIMEOUT (504).
+		unavailCause := errors.New("redis://admin:secret@10.0.0.1:6379")
+		unavailErr := contract.NewError(contract.KindUnavailable, "REDIS_DOWN", "redis://secret").
+			WithHint("check /etc/redis.conf").
+			WithCause(unavailCause)
+		resUnavail, statusUnavail := contract.ResolveError(unavailErr, nil)
+		if statusUnavail != http.StatusServiceUnavailable || resUnavail.Code() != "SERVICE_UNAVAILABLE" {
+			t.Fatalf("unavailable = (%d, %q), want (503, SERVICE_UNAVAILABLE)", statusUnavail, resUnavail.Code())
+		}
+		if resUnavail.Message() != "service unavailable" || resUnavail.Hint() != "" {
+			t.Fatalf("unavailable leaked: msg=%q hint=%q", resUnavail.Message(), resUnavail.Hint())
+		}
+		if strings.Contains(resUnavail.Error(), "secret") || !errors.Is(resUnavail, unavailCause) {
+			t.Fatalf("unavailable Error()=%q or lost cause", resUnavail.Error())
+		}
+		toCE, toStatus := contract.ResolveError(context.DeadlineExceeded, nil)
+		if toStatus != http.StatusGatewayTimeout || toCE.Code() != "GATEWAY_TIMEOUT" || toCE.Message() != "gateway timeout" {
+			t.Fatalf("timeout = (%d, %q, %q)", toStatus, toCE.Code(), toCE.Message())
 		}
 
 		// Wrapped typed-nil *contract.Error must not panic and must fall through safely.

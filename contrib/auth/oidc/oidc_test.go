@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -149,12 +150,39 @@ func TestNewVerifier_SecurityRejections(t *testing.T) {
 		t.Fatal("expected error for even RSA modulus")
 	}
 	// HTTPS-only by default.
-	if _, err := oidc.NewVerifier(oidc.WithJWKSURL("http://127.0.0.1:1234/jwks.json")); err == nil {
+	if _, err := oidc.NewVerifier(
+		oidc.WithJWKSURL("http://127.0.0.1:1234/jwks.json"),
+		oidc.WithIssuer("https://iss.example"),
+		oidc.WithAudience("my-api"),
+	); err == nil {
 		t.Fatal("expected error for HTTP JWKS URL without WithAllowInsecureHTTP(true)")
 	}
 	// No keys or JWKS URL.
-	if _, err := oidc.NewVerifier(oidc.WithIssuer("https://issuer.example")); err == nil {
+	if _, err := oidc.NewVerifier(
+		oidc.WithIssuer("https://issuer.example"),
+		oidc.WithAudience("my-api"),
+	); err == nil {
 		t.Fatal("expected error with no key source configured")
+	}
+	// Mandatory Issuer and Audience unless explicitly skipped.
+	if _, err := oidc.NewVerifier(
+		oidc.WithHS256Secret(secret),
+		oidc.WithAudience("my-api"),
+	); err == nil {
+		t.Fatal("expected error when issuer is omitted")
+	}
+	if _, err := oidc.NewVerifier(
+		oidc.WithHS256Secret(secret),
+		oidc.WithIssuer("https://iss.example"),
+	); err == nil {
+		t.Fatal("expected error when audience is omitted")
+	}
+	if _, err := oidc.NewVerifier(
+		oidc.WithHS256Secret(secret),
+		oidc.WithUnsafeSkipIssuerCheck(true),
+		oidc.WithUnsafeSkipAudienceCheck(true),
+	); err != nil {
+		t.Fatalf("expected explicit unsafe skip options to succeed, got %v", err)
 	}
 }
 
@@ -198,7 +226,7 @@ func TestVerifier_AllAlgorithmsAndClaimsValidation(t *testing.T) {
 		t.Fatalf("unexpected principal: %+v", p)
 	}
 
-	// Reject missing exp, exp=0, expired exp, future nbf, wrong iss, wrong aud, and no token leak.
+	// Reject missing exp, exp=0, expired exp, future nbf, wrong iss, wrong aud, bad sub, and no token leak.
 	badCases := []struct {
 		name   string
 		mutate func(jwt.MapClaims)
@@ -213,6 +241,10 @@ func TestVerifier_AllAlgorithmsAndClaimsValidation(t *testing.T) {
 		{"non-numeric nbf", func(c jwt.MapClaims) { c["nbf"] = "1" }},
 		{"wrong iss", func(c jwt.MapClaims) { c["iss"] = "https://evil.example" }},
 		{"wrong aud", func(c jwt.MapClaims) { c["aud"] = []string{"other-api"} }},
+		{"missing sub", func(c jwt.MapClaims) { delete(c, "sub") }},
+		{"empty sub", func(c jwt.MapClaims) { c["sub"] = "   " }},
+		{"numeric sub", func(c jwt.MapClaims) { c["sub"] = 42 }},
+		{"array sub", func(c jwt.MapClaims) { c["sub"] = []string{"alice"} }},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -282,6 +314,8 @@ func TestVerifier_AllAlgorithmsAndClaimsValidation(t *testing.T) {
 	}
 
 	asymV, err := oidc.NewVerifier(
+		oidc.WithIssuer("https://iss.example"),
+		oidc.WithAudience("my-api"),
 		oidc.WithStaticKey("rs256", "RS256", &rsaKey.PublicKey),
 		oidc.WithStaticKey("rs384", "RS384", &rsaKey.PublicKey),
 		oidc.WithStaticKey("rs512", "RS512", &rsaKey.PublicKey),
@@ -310,6 +344,8 @@ func TestVerifier_AllAlgorithmsAndClaimsValidation(t *testing.T) {
 		t.Run(tc.method.Alg(), func(t *testing.T) {
 			tok := signToken(t, tc.method, tc.kid, tc.priv, jwt.MapClaims{
 				"sub": "bob",
+				"iss": "https://iss.example",
+				"aud": "my-api",
 				"exp": now.Add(time.Hour).Unix(),
 			})
 			p, err := asymV.Verify(context.Background(), bearerReq(tok))
@@ -329,6 +365,8 @@ func TestVerifier_AllAlgorithmsAndClaimsValidation(t *testing.T) {
 	// Reject wrong alg for kid.
 	wrongAlgTok := signToken(t, jwt.SigningMethodRS384, "rs256", rsaKey, jwt.MapClaims{
 		"sub": "bob",
+		"iss": "https://iss.example",
+		"aud": "my-api",
 		"exp": now.Add(time.Hour).Unix(),
 	})
 	if _, err := asymV.Verify(context.Background(), bearerReq(wrongAlgTok)); err == nil {
@@ -384,6 +422,8 @@ func TestVerifier_JWKS_SkipsUnsupported_Singleflight_Cooldown_NegCache_Lifecycle
 
 	// Redirect must be blocked.
 	redirV, err := oidc.NewVerifier(
+		oidc.WithIssuer("https://iss.example"),
+		oidc.WithAudience("my-api"),
 		oidc.WithJWKSURL(ts.URL+"/redirect"),
 		oidc.WithAllowInsecureHTTP(true),
 	)
@@ -399,6 +439,8 @@ func TestVerifier_JWKS_SkipsUnsupported_Singleflight_Cooldown_NegCache_Lifecycle
 
 	// Main JWKS verifier with short cooldown and bounded negative cache.
 	v, err := oidc.NewVerifier(
+		oidc.WithIssuer("https://iss.example"),
+		oidc.WithAudience("my-api"),
 		oidc.WithJWKSURL(ts.URL+"/jwks"),
 		oidc.WithAllowInsecureHTTP(true),
 		oidc.WithRefreshInterval(50*time.Millisecond),
@@ -420,6 +462,8 @@ func TestVerifier_JWKS_SkipsUnsupported_Singleflight_Cooldown_NegCache_Lifecycle
 	now := time.Now()
 	edTok := signToken(t, jwt.SigningMethodEdDSA, "good-ed", edPriv, jwt.MapClaims{
 		"sub": "carol",
+		"iss": "https://iss.example",
+		"aud": "my-api",
 		"exp": now.Add(time.Hour).Unix(),
 	})
 	if p, err := v.Verify(context.Background(), bearerReq(edTok)); err != nil || p.Subject != "carol" {
@@ -428,6 +472,8 @@ func TestVerifier_JWKS_SkipsUnsupported_Singleflight_Cooldown_NegCache_Lifecycle
 	// Skipped enc key must fail verification.
 	encTok := signToken(t, jwt.SigningMethodEdDSA, "enc-key", edPriv, jwt.MapClaims{
 		"sub": "carol",
+		"iss": "https://iss.example",
+		"aud": "my-api",
 		"exp": now.Add(time.Hour).Unix(),
 	})
 	if _, err := v.Verify(context.Background(), bearerReq(encTok)); err == nil {
@@ -448,9 +494,11 @@ func TestVerifier_JWKS_SkipsUnsupported_Singleflight_Cooldown_NegCache_Lifecycle
 		t.Fatalf("background refresh continued after OnStop: before=%d after=%d", afterStop, fetches.Load())
 	}
 
-	// Singleflight + cooldown: test on a verifier without background refresh
-	// before OnStop (stopped verifiers must refuse new JWKS refreshes).
+	// Singleflight + cooldown: test on a verifier before OnStop
+	// (stopped verifiers must refuse new JWKS refreshes).
 	sfV, err := oidc.NewVerifier(
+		oidc.WithIssuer("https://iss.example"),
+		oidc.WithAudience("my-api"),
 		oidc.WithJWKSURL(ts.URL+"/jwks"),
 		oidc.WithAllowInsecureHTTP(true),
 		oidc.WithRefreshInterval(0),
@@ -467,15 +515,20 @@ func TestVerifier_JWKS_SkipsUnsupported_Singleflight_Cooldown_NegCache_Lifecycle
 	beforeSF := fetches.Load()
 	unknownTok := signToken(t, jwt.SigningMethodEdDSA, "missing-kid-1", edPriv, jwt.MapClaims{
 		"sub": "mallory",
+		"iss": "https://iss.example",
+		"aud": "my-api",
 		"exp": now.Add(time.Hour).Unix(),
 	})
 	var wg sync.WaitGroup
 	for range 10 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("verify panic: %v", r)
+				}
+			}()
 			_, _ = sfV.Verify(context.Background(), bearerReq(unknownTok))
-		}()
+		})
 	}
 	wg.Wait()
 	if got := fetches.Load() - beforeSF; got != 1 {
@@ -486,6 +539,8 @@ func TestVerifier_JWKS_SkipsUnsupported_Singleflight_Cooldown_NegCache_Lifecycle
 	for _, kid := range []string{"missing-kid-1", "missing-kid-2", "missing-kid-3"} {
 		tok := signToken(t, jwt.SigningMethodEdDSA, kid, edPriv, jwt.MapClaims{
 			"sub": "mallory",
+			"iss": "https://iss.example",
+			"aud": "my-api",
 			"exp": now.Add(time.Hour).Unix(),
 		})
 		if _, err := sfV.Verify(context.Background(), bearerReq(tok)); err == nil {
@@ -502,6 +557,8 @@ func TestVerifier_JWKS_SkipsUnsupported_Singleflight_Cooldown_NegCache_Lifecycle
 	afterSFStop := fetches.Load()
 	uncachedTok := signToken(t, jwt.SigningMethodEdDSA, "after-stop-kid", edPriv, jwt.MapClaims{
 		"sub": "mallory",
+		"iss": "https://iss.example",
+		"aud": "my-api",
 		"exp": now.Add(time.Hour).Unix(),
 	})
 	_, _ = sfV.Verify(context.Background(), bearerReq(uncachedTok))
@@ -537,6 +594,8 @@ func TestVerifier_CanceledCallerDoesNotAbortSingleflightFetch(t *testing.T) {
 	defer ts.Close()
 
 	v, err := oidc.NewVerifier(
+		oidc.WithIssuer("https://iss.example"),
+		oidc.WithAudience("my-api"),
 		oidc.WithJWKSURL(ts.URL),
 		oidc.WithAllowInsecureHTTP(true),
 		oidc.WithRefreshCooldown(40*time.Millisecond),
@@ -561,25 +620,34 @@ func TestVerifier_CanceledCallerDoesNotAbortSingleflightFetch(t *testing.T) {
 	}()
 	tok2 := signToken(t, jwt.SigningMethodEdDSA, "k2", edPriv2, jwt.MapClaims{
 		"sub": "dave",
+		"iss": "https://iss.example",
+		"aud": "my-api",
 		"exp": time.Now().Add(time.Hour).Unix(),
 	})
 
 	// First caller cancels while fetch is in flight.
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
-	go func() {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				errCh <- fmt.Errorf("verify panic: %v", r)
+			}
+		}()
 		_, err := v.Verify(ctx1, bearerReq(tok2))
 		errCh <- err
-	}()
+	})
 	select {
 	case <-fetchStarted:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for singleflight fetch to start")
 	}
 	cancel1()
-	if err := <-errCh; err == nil {
-		t.Fatal("expected canceled caller to fail verification")
+	if err := <-errCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled caller to return context.Canceled, got %v", err)
 	}
+	wg.Wait()
 	// Release fetch so detached singleflight completes and caches k2.
 	closed = true
 	close(releaseFetch)
@@ -591,7 +659,9 @@ func TestVerifier_CanceledCallerDoesNotAbortSingleflightFetch(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	// Ensure k1 is still valid as well.
-	tok1 := signToken(t, jwt.SigningMethodEdDSA, "k1", edPriv1, jwt.MapClaims{"sub": "alice", "exp": time.Now().Add(time.Hour).Unix()})
+	tok1 := signToken(t, jwt.SigningMethodEdDSA, "k1", edPriv1, jwt.MapClaims{
+		"sub": "alice", "iss": "https://iss.example", "aud": "my-api", "exp": time.Now().Add(time.Hour).Unix(),
+	})
 	_, err1 := v.Verify(context.Background(), bearerReq(tok1))
 	t.Fatalf("detached singleflight failed to populate k2 (k1 err=%v)", err1)
 }
@@ -633,6 +703,8 @@ func TestVerifier_StaticKeyPreservedAndEmptyJWKSRetainsCache(t *testing.T) {
 	defer ts.Close()
 
 	v, err := oidc.NewVerifier(
+		oidc.WithIssuer("https://iss.example"),
+		oidc.WithAudience("my-api"),
 		oidc.WithStaticKey("static-1", "EdDSA", staticPub),
 		oidc.WithJWKSURL(ts.URL),
 		oidc.WithAllowInsecureHTTP(true),
@@ -647,9 +719,15 @@ func TestVerifier_StaticKeyPreservedAndEmptyJWKSRetainsCache(t *testing.T) {
 	t.Cleanup(func() { _ = v.OnStop(context.Background()) })
 
 	exp := time.Now().Add(time.Hour).Unix()
-	staticTok := signToken(t, jwt.SigningMethodEdDSA, "static-1", staticPriv, jwt.MapClaims{"sub": "s", "exp": exp})
-	spoofTok := signToken(t, jwt.SigningMethodEdDSA, "static-1", spoofPriv, jwt.MapClaims{"sub": "bad", "exp": exp})
-	remoteTok := signToken(t, jwt.SigningMethodEdDSA, "remote-1", remotePriv, jwt.MapClaims{"sub": "r", "exp": exp})
+	staticTok := signToken(t, jwt.SigningMethodEdDSA, "static-1", staticPriv, jwt.MapClaims{
+		"sub": "s", "iss": "https://iss.example", "aud": "my-api", "exp": exp,
+	})
+	spoofTok := signToken(t, jwt.SigningMethodEdDSA, "static-1", spoofPriv, jwt.MapClaims{
+		"sub": "bad", "iss": "https://iss.example", "aud": "my-api", "exp": exp,
+	})
+	remoteTok := signToken(t, jwt.SigningMethodEdDSA, "remote-1", remotePriv, jwt.MapClaims{
+		"sub": "r", "iss": "https://iss.example", "aud": "my-api", "exp": exp,
+	})
 
 	// Static key preserved and not overridden by remote JWKS.
 	if _, err := v.Verify(context.Background(), bearerReq(staticTok)); err != nil {
@@ -680,7 +758,13 @@ func TestExtraOptionsNameAndLeeway(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := oidc.NewVerifier(oidc.WithName("custom-oidc"), oidc.WithLeeway(5*time.Second), oidc.WithStaticKey("kid-1", "EdDSA", pub))
+	v, err := oidc.NewVerifier(
+		oidc.WithName("custom-oidc"),
+		oidc.WithIssuer("https://iss.example"),
+		oidc.WithAudience("my-api"),
+		oidc.WithLeeway(5*time.Second),
+		oidc.WithStaticKey("kid-1", "EdDSA", pub),
+	)
 	if err != nil {
 		t.Fatalf("NewVerifier: %v", err)
 	}
@@ -711,6 +795,8 @@ func TestHardeningNonStringKidKeylessOversizedRSABoundsAndMaxToken(t *testing.T)
 
 	// Non-string present kid must be rejected even if keyless key matches alg.
 	v, err := oidc.NewVerifier(
+		oidc.WithIssuer("https://iss.example"),
+		oidc.WithAudience("my-api"),
 		oidc.WithStaticKey("", "EdDSA", edPub),
 		oidc.WithStaticKey("rsa-1", "RS256", &rsaKey.PublicKey),
 	)
@@ -720,6 +806,8 @@ func TestHardeningNonStringKidKeylessOversizedRSABoundsAndMaxToken(t *testing.T)
 	for _, badKid := range []any{123, nil, []string{"k"}, true} {
 		tok := jwt.NewWithClaims(jwt.SigningMethodEdDSA, jwt.MapClaims{
 			"sub": "alice",
+			"iss": "https://iss.example",
+			"aud": "my-api",
 			"exp": time.Now().Add(time.Hour).Unix(),
 		})
 		tok.Header["kid"] = badKid
@@ -735,6 +823,8 @@ func TestHardeningNonStringKidKeylessOversizedRSABoundsAndMaxToken(t *testing.T)
 	// Explicit keyless entry v.keys[""] (EdDSA) must NOT fall back to "rsa-1" for un-kidded RS256 token.
 	unKiddedRSA := signToken(t, jwt.SigningMethodRS256, "", rsaKey, jwt.MapClaims{
 		"sub": "alice",
+		"iss": "https://iss.example",
+		"aud": "my-api",
 		"exp": time.Now().Add(time.Hour).Unix(),
 	})
 	if _, err := v.Verify(t.Context(), bearerReq(unKiddedRSA)); err == nil {
@@ -744,6 +834,8 @@ func TestHardeningNonStringKidKeylessOversizedRSABoundsAndMaxToken(t *testing.T)
 	// Valid un-kidded EdDSA token matches explicit v.keys[""].
 	unKiddedEd := signToken(t, jwt.SigningMethodEdDSA, "", edPriv, jwt.MapClaims{
 		"sub": "alice",
+		"iss": "https://iss.example",
+		"aud": "my-api",
 		"exp": time.Now().Add(time.Hour).Unix(),
 	})
 	if p, err := v.Verify(t.Context(), bearerReq(unKiddedEd)); err != nil || p.Subject != "alice" {
@@ -753,6 +845,8 @@ func TestHardeningNonStringKidKeylessOversizedRSABoundsAndMaxToken(t *testing.T)
 	// Raw JWT exceeding 16 KiB must be rejected before base64 decoding.
 	bigTok := signToken(t, jwt.SigningMethodEdDSA, "", edPriv, jwt.MapClaims{
 		"sub": "alice",
+		"iss": "https://iss.example",
+		"aud": "my-api",
 		"pad": strings.Repeat("x", 17<<10),
 		"exp": time.Now().Add(time.Hour).Unix(),
 	})
@@ -768,5 +862,80 @@ func TestHardeningNonStringKidKeylessOversizedRSABoundsAndMaxToken(t *testing.T)
 	}
 	if _, err := v.Authenticate(canceled, contract.Credentials{Token: unKiddedEd}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected Authenticate context.Canceled, got %v", err)
+	}
+}
+
+func TestCustomClaimsMapperRejectsEmptySubject(t *testing.T) {
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	v, err := oidc.NewVerifier(
+		oidc.WithHS256Secret(secret),
+		oidc.WithIssuer("https://iss.example"),
+		oidc.WithAudience("my-api"),
+		oidc.WithClaimsMapper(func(jwt.MapClaims) (contract.Principal, error) {
+			return contract.Principal{Subject: "   "}, nil
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := signToken(t, jwt.SigningMethodHS256, "", secret, jwt.MapClaims{
+		"sub": "alice", "iss": "https://iss.example", "aud": "my-api", "exp": time.Now().Add(time.Hour).Unix(),
+	})
+	if _, err := v.Verify(t.Context(), bearerReq(tok)); err == nil {
+		t.Fatal("expected empty subject from custom mapper rejected")
+	}
+}
+
+func TestJWKSOutageReturnsUnavailableAndCustomHTTPClient(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]any{"keys": []any{edJWK("k1", "sig", pub)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fail atomic.Bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	defer ts.Close()
+
+	// Custom HTTP client with zero Timeout must fall back to httpTimeout instead of expiring immediately.
+	customClient := &http.Client{Transport: ts.Client().Transport}
+	v, err := oidc.NewVerifier(
+		oidc.WithIssuer("https://iss.example"),
+		oidc.WithAudience("my-api"),
+		oidc.WithJWKSURL(ts.URL),
+		oidc.WithAllowInsecureHTTP(true),
+		oidc.WithHTTPClient(customClient),
+		oidc.WithRefreshCooldown(0),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = v.OnStop(context.Background()) })
+
+	fail.Store(true)
+	tok := signToken(t, jwt.SigningMethodEdDSA, "missing-kid", priv, jwt.MapClaims{
+		"sub": "alice", "iss": "https://iss.example", "aud": "my-api", "exp": time.Now().Add(time.Hour).Unix(),
+	})
+	_, err = v.Verify(t.Context(), bearerReq(tok))
+	ce, ok := errors.AsType[*contract.Error](err)
+	if !ok || ce.Kind() != contract.KindUnavailable {
+		t.Fatalf("expected KindUnavailable on JWKS 503 outage, got %v", err)
+	}
+	if _, err := oidc.NewVerifier(
+		oidc.WithIssuer("https://iss.example"),
+		oidc.WithAudience("my-api"),
+		oidc.WithJWKSURL(ts.URL),
+		oidc.WithHTTPClient(nil),
+	); err == nil {
+		t.Fatal("expected nil WithHTTPClient rejected")
 	}
 }

@@ -1,4 +1,4 @@
-// Command devshop runs the two read-only services in the repository's ggo.dev.yaml.
+// Command devshop runs the two read-only services paired with compose.yaml.
 // Both bind to loopback. The order endpoint quotes availability without reserving stock.
 package main
 
@@ -38,8 +38,17 @@ type result struct {
 	Accepted bool `json:"accepted"`
 }
 
-func service(name, addr, upstream string, p *otelobs.Provider, inventory func(context.Context, string) (int, error)) (*httpx.Server, error) {
-	s, err := httpx.New(httpx.WithName(name), httpx.WithAddr(addr), httpx.WithMiddleware(p.Middleware()), httpx.WithTraceExtractor(p.TraceExtractor()))
+func service(
+	name, addr, upstream string,
+	p *otelobs.Provider,
+	inventory func(context.Context, string) (int, error),
+) (*httpx.Server, error) {
+	s, err := httpx.New(
+		httpx.WithName(name),
+		httpx.WithAddr(addr),
+		httpx.WithMiddleware(p.Middleware()),
+		httpx.WithTraceExtractor(p.TraceExtractor()),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +59,13 @@ func service(name, addr, upstream string, p *otelobs.Provider, inventory func(co
 			return stock{units}, err
 		}, httpx.Public())
 	case "order-svc":
-		client := http.Client{Timeout: 3 * time.Second, Transport: p.WrapRoundTripper(&http.Transport{}), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		client := http.Client{
+			Timeout:   3 * time.Second,
+			Transport: p.WrapRoundTripper(&http.Transport{}),
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 		httpx.Post(s, "/v1/orders", func(ctx context.Context, o order) (result, error) {
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, upstream+"/v1/stock?sku="+url.QueryEscape(o.SKU), nil)
 			if err != nil {
@@ -79,7 +94,7 @@ func service(name, addr, upstream string, p *otelobs.Provider, inventory func(co
 func run(ctx context.Context) (runErr error) {
 	name, addr := os.Getenv("OTEL_SERVICE_NAME"), os.Getenv("GGO_DEV_HTTP_ADDR")
 	if os.Getenv("GGO_DEV_TRACE_INSPECT") != "1" || !strings.HasPrefix(addr, "127.0.0.1:") {
-		return errors.New("use ggo dev on loopback")
+		return errors.New("run devshop on loopback with GGO_DEV_TRACE_INSPECT=1 (see make dev-up)")
 	}
 	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
@@ -125,7 +140,12 @@ func run(ctx context.Context) (runErr error) {
 	if err != nil {
 		return err
 	}
-	h, err := host.New(host.WithHealthRunner(hr), host.WithComponents(p), host.WithTransports(s, admin), host.WithShutdownTimeout(6*time.Second))
+	h, err := host.New(
+		host.WithHealthRunner(hr),
+		host.WithComponents(p),
+		host.WithTransports(s, admin),
+		host.WithShutdownTimeout(6*time.Second),
+	)
 	if err != nil {
 		return err
 	}

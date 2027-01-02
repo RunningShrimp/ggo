@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -93,6 +94,15 @@ func (b *GRPCResolverBuilder) Subscribe(ctx context.Context, key string, update 
 	}
 	targetKey := cmp.Or(key, b.target.Service)
 	return b.sel.start(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logger := b.sel.logger
+				if logger == nil {
+					logger = slog.Default()
+				}
+				logger.ErrorContext(ctx, "client: resolver panic", "panic", r)
+			}
+		}()
 		unpin := b.sel.pin(targetKey)
 		defer unpin()
 		backoff := resolverInitialBackoff

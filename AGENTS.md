@@ -4,7 +4,7 @@
 
 ## 命令区（Commands；就近优先：本会话新鲜输出 > 同一提交上的 CI > 文档）
 
-工作区已拆分为 Multi-Module `go.work`（共 24 个模块：`.`、`./analyzer`、`./cmd/ggo`、`./contrib/auth/oidc`、`./contrib/broker/kafka`、`./contrib/broker/nats`、`./contrib/config/nacos`、`./contrib/config/yaml`、`./contrib/data/pgx`、`./contrib/obs/otel`、`./contrib/obs/prom`、`./contrib/openapi`、`./contrib/registry/etcd`、`./contrib/registry/nacos`、`./contrib/resilience/redis`、`./contrib/resilience/sentinel`、`./contrib/transport/connect`、`./contrib/transport/grpc`、`./core`、`./examples`、`./examples/interop-nacos-java`、`./examples/recipes`、`./kit`、`./testkit`），涉及跨模块检查优先使用 `bash scripts/ci_local.sh` 或 `make` 目标：
+工作区已拆分为 Multi-Module `go.work`（共 9 个模块：`./analyzer`、`./cmd/ggo`、`./contrib`、`./contrib/nacos`、`./contrib/obs`、`./core`、`./examples`、`./kit`、`./testkit`），涉及跨模块检查优先使用 `bash scripts/ci_local.sh` 或 `make` 目标：
 
 - 构建：`make build`（遍历全部 `go.work` 模块，单模块如 `cd core && go build ./...`）
 - 测试：`make test-race`（遍历全部模块执行 `go test -race -count=1 -cover ./...`）
@@ -32,11 +32,11 @@
 ## When 修改 `core/`、`kit/`、示例或业务模块（Repository Boundaries）
 
 - `core/` MUST have zero third-party runtime dependencies (Go 1.26+ stdlib only). 多模块工作区统一经 `bash scripts/ci_local.sh` 校验（含 `GOWORK=off go list -C core -m all` 与逐家族依赖边界）。验证：`test -z "$(comm -23 <(go list -deps ./core/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/core(/|$)')"`
-- `kit/*` packages may depend only on `core/` and stdlib. 同一 kit 的子包可复用，跨 kit 依赖由 `bash scripts/ci_local.sh` 逐目录检查（完整 24 模块校验同走 `bash scripts/ci_local.sh`）。验证：`test -z "$(comm -23 <(go list -deps ./kit/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/(core|kit)(/|$)')"`
+- `kit/*` packages may depend only on `core/` and stdlib. 同一 kit 的子包可复用，跨 kit 依赖由 `bash scripts/ci_local.sh` 逐目录检查（完整 9 模块校验同走 `bash scripts/ci_local.sh`）。验证：`test -z "$(comm -23 <(go list -deps ./kit/... | sort) <(go list std | sort) | grep -vE '^github.com/RunningShrimp/ggo/(core|kit)(/|$)')"`
 - `testkit/`, `analyzer/`, and `cmd/ggo/` MUST NOT leak into `core/` runtime paths. 验证：`test -z "$(go list -deps ./core/... | grep -E '^github.com/RunningShrimp/ggo/(testkit|analyzer|cmd)(/|$)')"`
 - Every HTTP endpoint MUST declare an explicit auth policy (`Public`, `RequireAuth`, or `RequirePerm`). 验证：`make audit`（analyzer 规则 GGO004，识别 Get、Post、Put、Patch、Delete、Raw、Mount 注册调用）
 - Follow the Single Handling Rule for errors: either wrap and return (`%w`), or log once at the boundary — never both. 验证：`make audit`（analyzer 规则 GGO002）
-- Goroutines MUST use supervised `WaitGroup.Go`/`errgroup.Group.Go` with `recover()` and MUST NOT capture `http.ResponseWriter`/`*http.Request`. 验证：`make audit`（analyzer 规则 GGO013）；SLOC 硬预算见 `docs/sdd/constitution.md` 修订案 A-5（`python3 scripts/check_loc.py`）。
+- Goroutines MUST use supervised `WaitGroup.Go`/`errgroup.Group.Go` with `recover()` and MUST NOT capture `http.ResponseWriter`/`*http.Request`. 验证：`make audit`（analyzer 规则 GGO013）；SLOC 硬预算见 `docs/sdd/constitution.md` 修订案 A-6（`python3 scripts/check_loc.py`）。
 
 前两条的验证命令刻意不用 Go 模板语法（双花括号）：SuperProject 的占位符检查会把双花括号当成未填实的占位符。改写它们时请保持这一点。
 
@@ -44,8 +44,8 @@
 
 | 编号 | 规则（替换前 `AGENTS.md` 的原文） | 为什么现在没有验证命令 | 待裁决选项 |
 |---|---|---|---|
-| V-1 | All constructors with validation MUST use functional options returning `error`. | 无 analyzer 规则；文本检查无法判定语义 | **已裁决（2026-12-15 用户裁决）**：新增 analyzer 规则 GGO008（非测试文件中导出的返回 `error` 的 `New*` 构造器必须为“可选前导 `context.Context` + `opts ...Option`”函数选项形态；把“带校验”机械限定为返回 `error` 的导出 `New*`，无 `error` 结果的构造器不在规则范围；行注释 `ggo:allow GGO008` 豁免）。验证命令同 GGO002/GGO004。 |
-| V-2 | Keep hot paths reflection-free; compile binding/validation plans at startup only. | `core/httpx/` 启动期编译绑定与校验计划，热路径仅执行编译后的闭包 | **已裁决（2026-12-15 用户裁决；v0.5/v0.6 更新）**：analyzer 规则 GGO009 扫描 `core/` 非测试文件（`core/httpx/` 已达成零 `unsafe`，旧 `core/validator.go` Map `reflect.NewAt` 残余已随重组移除；当前 `core/` 热路径约束由 `GGO009` 守卫，豁免统一使用行注释 `// ggo:allow GGO009 [reason]`）。验证命令同 GGO002/GGO004。 |
+| V-1 | All constructors with validation MUST use functional options returning `error`. | 无 analyzer 规则；文本检查无法判定语义 | **已裁决（2026-12-15 用户裁决；v1.7.0 扩展）**：新增 analyzer 规则 GGO008（非测试文件中导出的返回 `error` 的 `New*`/`Open*`/`Build*` 构造器必须为“可选前导 `context.Context` + `opts ...Option`”函数选项形态；把“带校验”机械限定为返回 `error` 的导出 `New*`/`Open*`/`Build*`，无 `error` 结果的构造器不在规则范围；行注释 `ggo:allow GGO008` 豁免）。验证命令同 GGO002/GGO004。 |
+| V-2 | Keep hot paths reflection-free; compile binding/validation plans at startup only. | `core/httpx/` 启动期编译绑定与校验计划，热路径仅执行编译后的闭包 | **已裁决（2026-12-15 用户裁决；v2.0 更新）**：analyzer 规则 GGO009 扫描 `core/` 非测试文件；`"unsafe"` 严格受限于 `core/httpx/bind.go` 启动期尺寸校验的 `reflect.StructField.Offset` 计划（13 处 `// ggo:allow GGO009` 豁免），由 `-race`、`FuzzBindAndValidate` 与 `ci_local.sh` 机械守卫；`core/contract`、`core/spi`、`core/host`、全部 `*_test.go` 与 `core/httpx` 其余文件均为零 `"unsafe"`。验证命令同 GGO002/GGO004。 |
 | V-3 | Never use `func init()` or mutable package-level globals for dependencies. | 朴素的 grep 检查会误报测试桩（如 SQL 桩驱动注册） | **已裁决（2026-12-13 用户裁决；v0.5/v0.6 更新）**：GGO003 通过单遍 `Tests:true` 加载覆盖全仓库生产代码与 `_test.go`（prod+test 作用域）；测试桩合法例外统一使用行注释 `// ggo:allow GGO003 [reason]` 豁免并留痕。验证命令与 GGO002/GGO004 相同：`make audit` |
 
 ## 标准工作流（Standard Workflow）

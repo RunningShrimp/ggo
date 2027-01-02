@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -229,21 +228,6 @@ func (r *RequestBuilder) Do() *ResponseAssertion {
 		body:     rec.Body.Bytes(),
 		header:   rec.Header().Clone(),
 	}
-}
-
-// WithRollbackTx starts a SQL transaction rolled back during t.Cleanup.
-// It strips cancellation from t.Context() so rollback runs deterministically
-// in t.Cleanup instead of racing database/sql's background awaitDone handler.
-func WithRollbackTx(t testing.TB, db *sql.DB) *sql.Tx {
-	t.Helper()
-	tx, err := db.BeginTx(context.WithoutCancel(t.Context()), nil)
-	require(t, err == nil, "testkit: WithRollbackTx: %v", err)
-	t.Cleanup(func() {
-		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
-			t.Errorf("testkit: WithRollbackTx rollback: %v", err)
-		}
-	})
-	return tx
 }
 
 // ResponseAssertion provides chainable assertions on a single test response.

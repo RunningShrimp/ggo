@@ -84,7 +84,10 @@ func TestDelta_RefFieldRemovalDetected(t *testing.T) {
 	// Use the real generator in a disposable consumer, without a CLI runtime dependency.
 	dir := t.TempDir()
 	root := repoRoot(t)
-	gomod := fmt.Sprintf("module example.com/probe\n\ngo 1.26.0\n\nrequire (\n github.com/RunningShrimp/ggo/core v1.0.0\n github.com/RunningShrimp/ggo/contrib/openapi v1.0.0\n)\nreplace github.com/RunningShrimp/ggo/core => %q\nreplace github.com/RunningShrimp/ggo/contrib/openapi => %q\nreplace github.com/RunningShrimp/ggo/testkit => %q\n", filepath.Join(root, "core"), filepath.Join(root, "contrib/openapi"), filepath.Join(root, "testkit"))
+	gomod := fmt.Sprintf(
+		"module example.com/probe\n\ngo 1.26.0\n\nrequire (\n github.com/RunningShrimp/ggo/core v1.0.0\n github.com/RunningShrimp/ggo/kit v1.0.0\n)\nreplace github.com/RunningShrimp/ggo/core => %q\nreplace github.com/RunningShrimp/ggo/kit => %q\nreplace github.com/RunningShrimp/ggo/testkit => %q\n",
+		filepath.Join(root, "core"), filepath.Join(root, "kit"), filepath.Join(root, "testkit"),
+	)
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(gomod), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +98,7 @@ import (
 	"encoding/json"
 	"os"
 
-	"github.com/RunningShrimp/ggo/contrib/openapi"
+	"github.com/RunningShrimp/ggo/kit/openapi"
 	"github.com/RunningShrimp/ggo/core/httpx"
 )
 

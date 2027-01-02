@@ -2,6 +2,7 @@ package obs
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -66,8 +67,8 @@ func TestAdminPprofGateWriteTimeoutMetricsNilAndServeCtx(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected pprof with AllowPublicAdminBind to succeed: %v", err)
 	}
-	if pub.srv.WriteTimeout != 0 {
-		t.Fatalf("pprof WriteTimeout = %v, want 0", pub.srv.WriteTimeout)
+	if pub.srv.WriteTimeout != 45*time.Second {
+		t.Fatalf("pprof WriteTimeout = %v, want 45s", pub.srv.WriteTimeout)
 	}
 	// Disabled pprof keeps 45s WriteTimeout.
 	noPprof, err := NewAdminServer(WithAdminAddr("127.0.0.1:0"), WithPprof(false))
@@ -104,8 +105,8 @@ func TestAdminPprofGateWriteTimeoutMetricsNilAndServeCtx(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if srv.srv.WriteTimeout != 0 {
-		t.Fatalf("loopback pprof WriteTimeout = %v, want 0", srv.srv.WriteTimeout)
+	if srv.srv.WriteTimeout != 45*time.Second {
+		t.Fatalf("loopback pprof WriteTimeout = %v, want 45s", srv.srv.WriteTimeout)
 	}
 	if _, err := srv.Bind(t.Context()); err != nil {
 		t.Fatal(err)
@@ -136,5 +137,92 @@ func TestAdminPprofGateWriteTimeoutMetricsNilAndServeCtx(t *testing.T) {
 	cfn()
 	if err := preSrv.Serve(canceled); err != nil {
 		t.Fatalf("pre-canceled Serve returned %v", err)
+	}
+}
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	cleared bool
+}
+
+func (d *deadlineRecorder) SetWriteDeadline(t time.Time) error {
+	if t.IsZero() {
+		d.cleared = true
+	}
+	return nil
+}
+
+func TestAdminHardeningHostCheckDeadlineDrainAndAbortPanic(t *testing.T) {
+	srv, err := NewAdminServer(WithAdminAddr("127.0.0.1:0"), WithPprof(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// DNS rebinding host rejected on pprof when !allowPublicBind.
+	for _, host := range []string{"evil.example:9091", "attacker.test"} {
+		req := httptest.NewRequest("GET", "/debug/pprof/", nil)
+		req.Host = host
+		w := httptest.NewRecorder()
+		srv.srv.Handler.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("Host %q status = %d, want 403", host, w.Code)
+		}
+	}
+	for _, host := range []string{"127.0.0.1:9091", "localhost:9091", "[::1]:9091"} {
+		req := httptest.NewRequest("GET", "/debug/pprof/cmdline", nil)
+		req.Host = host
+		dr := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		srv.srv.Handler.ServeHTTP(dr, req)
+		if dr.Code != http.StatusOK || dr.cleared {
+			t.Fatalf("Host %q cmdline code=%d cleared=%v, want 200/false", host, dr.Code, dr.cleared)
+		}
+	}
+	// /debug/pprof/profile clears write deadline per request.
+	profReq := httptest.NewRequest("GET", "/debug/pprof/profile?seconds=1", nil)
+	profReq.Host = "127.0.0.1:9091"
+	profW := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	srv.srv.Handler.ServeHTTP(profW, profReq)
+	if !profW.cleared {
+		t.Fatal("expected /debug/pprof/profile to clear write deadline per request")
+	}
+
+	// Drain after Bind without Serve closes listener FD.
+	addr, err := srv.Bind(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Drain(t.Context()); err != nil {
+		t.Fatalf("Drain without Serve failed: %v", err)
+	}
+	if conn, err := net.DialTimeout("tcp", addr.Addr, 100*time.Millisecond); err == nil {
+		_ = conn.Close()
+		t.Fatal("listener remained open after Drain without Serve")
+	}
+
+	// http.ErrAbortHandler re-panics and committed response panic does not overwrite status.
+	abortSrv, err := NewAdminServer(WithAdminAddr("127.0.0.1:0"), WithMetricsHandler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(http.ErrAbortHandler)
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() {
+			if r := recover(); r != http.ErrAbortHandler { //nolint:errorlint // net/http matches ErrAbortHandler by identity
+				t.Fatalf("expected ErrAbortHandler re-panic, got %v", r)
+			}
+		}()
+		abortSrv.srv.Handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/metrics", nil))
+	}()
+	commitSrv, err := NewAdminServer(WithAdminAddr("127.0.0.1:0"), WithMetricsHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+		panic("after commit")
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cw := httptest.NewRecorder()
+	commitSrv.srv.Handler.ServeHTTP(cw, httptest.NewRequest("GET", "/metrics", nil))
+	if cw.Code != http.StatusTeapot || strings.Contains(cw.Body.String(), "internal server error") {
+		t.Fatalf("committed panic corrupted response: code=%d body=%q", cw.Code, cw.Body.String())
 	}
 }

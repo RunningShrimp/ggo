@@ -25,6 +25,7 @@ type lockClient struct {
 	redis.UniversalClient
 	mu              sync.Mutex
 	key, value      string
+	seqKey          string
 	expires         time.Time
 	seq             uint64
 	renews, deletes int
@@ -49,7 +50,8 @@ func (c *lockClient) Eval(ctx context.Context, script string, keys []string, arg
 		if c.err != nil {
 			return reply(nil, c.err)
 		}
-		if keys[1] != strings.TrimSuffix(keys[0], ":val")+":seq" || !strings.Contains(script, "INCR") {
+		tagEnd := strings.IndexByte(keys[0], '}')
+		if tagEnd <= 1 || keys[0][0] != '{' || keys[1] != keys[0][:tagEnd+1]+":seq" || !strings.Contains(script, "INCR") {
 			return reply(nil, errors.New("missing same-slot counter"))
 		}
 		if c.value != "" {
@@ -57,7 +59,7 @@ func (c *lockClient) Eval(ctx context.Context, script string, keys []string, arg
 		}
 		c.seq++
 		token := strconv.FormatUint(c.seq, 10)
-		c.key, c.value = keys[0], args[1].(string)+":"+token
+		c.key, c.seqKey, c.value = keys[0], keys[1], args[1].(string)+":"+token
 		c.expires = time.Now().Add(time.Duration(args[0].(int64)) * time.Millisecond)
 		return reply([]any{int64(1), token}, nil)
 	}
@@ -110,8 +112,9 @@ func TestRedisLocker_FencingTokenMonotonic(t *testing.T) {
 	for i := uint64(1); i <= 3; i++ {
 		h := hold(t, l, time.Minute)
 		want := uint64(1<<53) + i
-		if h.Token() != want || c.key != "{ggo:lock:orders}:val" || !strings.HasSuffix(c.value, fmt.Sprintf(":%d", want)) {
-			t.Fatalf("lease %d, key=%q val=%q", h.Token(), c.key, c.value)
+		if h.Token() != want || c.key != "{ggo:lock}:orders" || c.seqKey != "{ggo:lock}:seq" ||
+			!strings.HasSuffix(c.value, fmt.Sprintf(":%d", want)) {
+			t.Fatalf("lease %d, key=%q seq=%q val=%q", h.Token(), c.key, c.seqKey, c.value)
 		}
 		if b, ok, err := l.Acquire(t.Context(), "orders", time.Second); b != nil || ok || err != nil {
 			t.Fatalf("contention: %v %t %v", b, ok, err)
@@ -122,6 +125,18 @@ func TestRedisLocker_FencingTokenMonotonic(t *testing.T) {
 		if err := h.Release(t.Context()); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// A distinct lock key shares the exact same single sequence key.
+	other, ok, err := l.Acquire(t.Context(), "payments", time.Minute)
+	if !ok || err != nil || other.Token() != uint64(1<<53)+4 || c.seqKey != "{ggo:lock}:seq" || c.key != "{ggo:lock}:payments" {
+		t.Fatalf("shared seq mismatch: lease=%v ok=%v err=%v key=%q seq=%q", other, ok, err, c.key, c.seqKey)
+	}
+	if err := other.Release(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Reserved key "seq" must be rejected to avoid colliding with {ggo:lock}:seq.
+	if _, ok, err := l.Acquire(t.Context(), "seq", time.Minute); ok || err == nil {
+		t.Fatalf("expected reserved key seq rejected, got ok=%v err=%v", ok, err)
 	}
 }
 
@@ -171,6 +186,11 @@ func TestRedisLocker_WatchdogStopsOnRelease(t *testing.T) {
 		var wg sync.WaitGroup
 		for range 8 {
 			wg.Go(func() {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Errorf("release panic: %v", r)
+					}
+				}()
 				if err := h.Release(ctx); err != nil {
 					t.Error(err)
 				}
@@ -416,9 +436,16 @@ func TestRedisLocker_ReleaseBoundedByContext(t *testing.T) {
 		close(releaseRenew)
 		t.Fatalf("expected Release deadline exceeded while watchdog blocked, got %v", err)
 	}
+	c.mu.Lock()
+	val, dels := c.value, c.deletes
+	c.mu.Unlock()
+	if val != "" || dels != 1 {
+		close(releaseRenew)
+		t.Fatalf("expected lock released despite watchdog wait timeout, value=%q deletes=%d", val, dels)
+	}
 	close(releaseRenew)
 	if err := h.Release(t.Context()); err != nil {
-		t.Fatalf("expected Release retry to succeed, got %v", err)
+		t.Fatalf("expected idempotent Release retry to succeed, got %v", err)
 	}
 }
 

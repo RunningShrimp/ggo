@@ -18,8 +18,8 @@ func TestVersionAndUsage(t *testing.T) {
 			t.Fatalf("version rc=%d", rc)
 		}
 	})
-	if !strings.Contains(out, "1.7.0") {
-		t.Fatalf("expected version 1.7.0, got %q", out)
+	if !strings.Contains(out, "1.8.0") {
+		t.Fatalf("expected version 1.8.0, got %q", out)
 	}
 	help := captureStdout(t, func() {
 		if rc := run([]string{"help"}); rc != 0 {
@@ -27,13 +27,13 @@ func TestVersionAndUsage(t *testing.T) {
 		}
 	})
 	for _, want := range []string{
-		"ggo dev", "ggo new", "ggo gen", "ggo check", "ggo map", "ggo docs", "ggo delta", "ggo baseline", "ggo mcp",
+		"ggo new", "ggo gen", "ggo check", "ggo map", "ggo docs", "ggo delta", "ggo baseline", "ggo mcp",
 	} {
 		if !strings.Contains(help, want) {
 			t.Fatalf("usage missing %q:\n%s", want, help)
 		}
 	}
-	for _, gone := range []string{"ggo sdk", "otel-weaver", "weaver-check"} {
+	for _, gone := range []string{"ggo dev", "ggo sdk", "otel-weaver", "weaver-check"} {
 		if strings.Contains(help, gone) {
 			t.Fatalf("usage must not mention removed %q:\n%s", gone, help)
 		}
@@ -397,5 +397,25 @@ func TestNewAndGenInputGuards(t *testing.T) {
 	}
 	if ents, err := os.ReadDir(outside); err != nil || len(ents) != 0 {
 		t.Fatalf("symlink escape wrote outside root: %v %v", ents, err)
+	}
+	// Baseline traversal and symlink targets must be rejected.
+	travDir := fixtureModule(t, "diag_clean")
+	t.Setenv("GOWORK", "off")
+	travCfg := filepath.Join(travDir, "ggo.json")
+	if err := os.WriteFile(travCfg, []byte(`{"version":1,"baseline":"../escape.json"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rc := run([]string{"baseline", "prune", "--root=" + travDir, "--config=" + travCfg}); rc != 2 {
+		t.Fatalf("baseline traversal rc=%d, want 2", rc)
+	}
+	symBase := filepath.Join(travDir, "sym-base.json")
+	if err := os.Symlink(filepath.Join(outside, "target.json"), symBase); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(travCfg, []byte(`{"version":1,"baseline":"sym-base.json"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rc := run([]string{"baseline", "prune", "--root=" + travDir, "--config=" + travCfg}); rc != 2 {
+		t.Fatalf("baseline symlink rc=%d, want 2", rc)
 	}
 }

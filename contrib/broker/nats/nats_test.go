@@ -31,18 +31,22 @@ func (s *fakeSub) Unsubscribe() error { return s.unsub() }
 type fakeConn struct {
 	mu      sync.Mutex
 	subs    map[string][]nats.MsgHandler
+	queues  map[string]string
+	wg      sync.WaitGroup
 	pubMsgs []*nats.Msg
 	closed  bool
 	flushed bool
 }
 
 func newFakeConn() *fakeConn {
-	return &fakeConn{subs: make(map[string][]nats.MsgHandler)}
+	return &fakeConn{
+		subs:   make(map[string][]nats.MsgHandler),
+		queues: make(map[string]string),
+	}
 }
 
 func (c *fakeConn) PublishMsg(m *nats.Msg) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	cp := *m
 	cp.Header = make(nats.Header, len(m.Header))
 	for k, vals := range m.Header {
@@ -51,17 +55,32 @@ func (c *fakeConn) PublishMsg(m *nats.Msg) error {
 	cp.Data = append([]byte(nil), m.Data...)
 	c.pubMsgs = append(c.pubMsgs, &cp)
 	handlers := append([]nats.MsgHandler(nil), c.subs[m.Subject]...)
-	go func() {
+	c.mu.Unlock()
+	c.wg.Go(func() {
+		defer func() { _ = recover() }()
 		for _, h := range handlers {
 			h(&cp)
 		}
-	}()
+	})
 	return nil
 }
 
 func (c *fakeConn) Subscribe(subj string, cb nats.MsgHandler) (subscription, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.subs[subj] = append(c.subs[subj], cb)
+	return &fakeSub{unsub: func() error {
+		c.mu.Lock()
+		delete(c.subs, subj)
+		c.mu.Unlock()
+		return nil
+	}}, nil
+}
+
+func (c *fakeConn) QueueSubscribe(subj, queue string, cb nats.MsgHandler) (subscription, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.queues[subj] = queue
 	c.subs[subj] = append(c.subs[subj], cb)
 	return &fakeSub{unsub: func() error {
 		c.mu.Lock()
@@ -135,7 +154,13 @@ func TestPublishSubscribeHeadersAndInboxDedup(t *testing.T) {
 	var handled atomic.Int32
 	var gotTrace atomic.Value
 	subDone := make(chan error, 1)
-	go func() {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("subscribe panic: %v", r)
+			}
+		}()
 		subDone <- b.Subscribe(ctx, "orders.created", func(_ context.Context, msg spi.Message) error {
 			if msg.IdempotencyKey == "poison-1" {
 				panic("handler crash")
@@ -147,7 +172,7 @@ func TestPublishSubscribeHeadersAndInboxDedup(t *testing.T) {
 			gotTrace.Store(msg.Headers["traceparent"])
 			return nil
 		})
-	}()
+	})
 	time.Sleep(25 * time.Millisecond)
 
 	msg := spi.Message{
@@ -188,6 +213,8 @@ func TestPublishSubscribeHeadersAndInboxDedup(t *testing.T) {
 
 	cancel()
 	<-subDone
+	wg.Wait()
+	fc.wg.Wait()
 	if err := b.Drain(context.Background()); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
@@ -225,14 +252,20 @@ func TestDispatchReleasesInboxWhenNoDLQOnRetryableError(t *testing.T) {
 
 	var attempts atomic.Int32
 	done := make(chan error, 1)
-	go func() {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("subscribe panic: %v", r)
+			}
+		}()
 		done <- b.Subscribe(ctx, "orders.retry", func(_ context.Context, _ spi.Message) error {
 			if attempts.Add(1) == 1 {
 				return errors.New("transient error")
 			}
 			return nil
 		})
-	}()
+	})
 	time.Sleep(25 * time.Millisecond)
 
 	msg := spi.Message{Topic: "orders.retry", IdempotencyKey: "retry-1", Payload: []byte("ok")}
@@ -245,6 +278,8 @@ func TestDispatchReleasesInboxWhenNoDLQOnRetryableError(t *testing.T) {
 	}
 	cancel()
 	<-done
+	wg.Wait()
+	fc.wg.Wait()
 }
 
 func TestExtraOptionsNameLoggerAndInboxTTL(t *testing.T) {
@@ -356,12 +391,18 @@ func TestNATSDrainAdmitsBufferedCallbacksAndUnsubscribeUnlocksMu(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("subscribe panic: %v", r)
+			}
+		}()
 		done <- b.Subscribe(ctx, "buffered", func(context.Context, spi.Message) error {
 			handled.Add(1)
 			return nil
 		})
-	}()
+	})
 	time.Sleep(20 * time.Millisecond)
 	if err := b.Drain(t.Context()); err != nil {
 		t.Fatal(err)
@@ -369,6 +410,7 @@ func TestNATSDrainAdmitsBufferedCallbacksAndUnsubscribeUnlocksMu(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+	wg.Wait()
 	if handled.Load() != 1 {
 		t.Fatalf("expected buffered callback admitted during Drain, got %d", handled.Load())
 	}
@@ -392,9 +434,14 @@ func TestNATSDrainAdmitsBufferedCallbacksAndUnsubscribeUnlocksMu(t *testing.T) {
 	}
 	ctx2, cancel2 := context.WithCancel(t.Context())
 	subDone2 := make(chan error, 1)
-	go func() {
+	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("subscribe panic: %v", r)
+			}
+		}()
 		subDone2 <- b2.Subscribe(ctx2, "lock-check", func(context.Context, spi.Message) error { return nil })
-	}()
+	})
 	time.Sleep(20 * time.Millisecond)
 	cancel2()
 	select {
@@ -404,5 +451,49 @@ func TestNATSDrainAdmitsBufferedCallbacksAndUnsubscribeUnlocksMu(t *testing.T) {
 	}
 	if err := <-subDone2; err != nil {
 		t.Fatal(err)
+	}
+	wg.Wait()
+}
+
+func TestCoreNATSQueueSubscribeWithConsumerGroup(t *testing.T) {
+	if _, err := New(WithConsumerGroup(" ")); err == nil {
+		t.Fatal("expected blank consumer group rejected")
+	}
+	fc := newFakeConn()
+	b, err := New(withConn(fc), WithConsumerGroup("workers"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("subscribe panic: %v", r)
+			}
+		}()
+		done <- b.Subscribe(ctx, "jobs.run", func(context.Context, spi.Message) error { return nil })
+	})
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		fc.mu.Lock()
+		q := fc.queues["jobs.run"]
+		fc.mu.Unlock()
+		if q == "workers" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	fc.mu.Lock()
+	q := fc.queues["jobs.run"]
+	fc.mu.Unlock()
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	if q != "workers" {
+		t.Fatalf("expected QueueSubscribe group 'workers', got %q", q)
 	}
 }

@@ -21,8 +21,10 @@ const (
 	DeltaInputProblem          = "input_problem"
 )
 
+// ErrInputProblem signals unresolved references or malformed input in a contract diff.
 var ErrInputProblem = errors.New("contract delta: input problems present")
 
+// DeltaFinding describes a single breaking change or input problem between two specs.
 type DeltaFinding struct {
 	Kind   string `json:"kind"`
 	Method string `json:"method"`
@@ -30,6 +32,7 @@ type DeltaFinding struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// Diff compares two OpenAPI 3.1.0 snapshots confined under root.
 func Diff(oldPath, newPath, root string) ([]DeltaFinding, error) {
 	opt := LoadOptions{Root: root, AllowIncompleteAuth: true}
 	oldDoc, _, _, err := Load(oldPath, opt)

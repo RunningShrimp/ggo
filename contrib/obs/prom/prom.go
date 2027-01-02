@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/RunningShrimp/ggo/contrib/obs/internal/obshttp"
 	"github.com/RunningShrimp/ggo/core/httpx"
 	"github.com/RunningShrimp/ggo/core/spi"
 	"github.com/prometheus/client_golang/prometheus"
@@ -24,7 +25,6 @@ import (
 const (
 	unmatchedRoute   = "UNMATCHED"
 	overflowRoute    = "OVERFLOW"
-	otherMethod      = "OTHER"
 	maxTraceIDLen    = 64
 	defaultMaxRoutes = 256
 )
@@ -39,6 +39,7 @@ type config struct {
 	traceExtractor spi.TraceExtractor
 }
 
+// WithBuckets configures strictly increasing positive histogram latency buckets in seconds.
 func WithBuckets(buckets []float64) Option {
 	return func(c *config) error {
 		if len(buckets) == 0 {
@@ -57,6 +58,7 @@ func WithBuckets(buckets []float64) Option {
 	}
 }
 
+// WithGoCollectors controls registration of standard Go and process collectors.
 func WithGoCollectors(enabled bool) Option {
 	return func(c *config) error {
 		c.goCollectors = enabled
@@ -75,6 +77,7 @@ func WithMaxRoutes(n int) Option {
 	}
 }
 
+// WithTraceExtractor sets the trace ID extractor attached to OpenMetrics exemplars.
 func WithTraceExtractor(fn spi.TraceExtractor) Option {
 	return func(c *config) error {
 		c.traceExtractor = fn
@@ -90,7 +93,7 @@ type Metrics struct {
 	inFlight       prometheus.Gauge
 	traceExtractor spi.TraceExtractor
 	maxRoutes      int
-	routeMu        sync.Mutex
+	routeMu        sync.RWMutex
 	knownRoutes    map[string]struct{}
 }
 
@@ -151,6 +154,7 @@ func NewMetrics(opts ...Option) (*Metrics, error) {
 	}, nil
 }
 
+// Registry returns the isolated Prometheus registry backing this Metrics instance.
 func (m *Metrics) Registry() *prometheus.Registry { return m.registry }
 
 // Handler returns an HTTP scrape handler with OpenMetrics enabled for Trace Exemplars.
@@ -160,19 +164,15 @@ func (m *Metrics) Handler() http.Handler {
 	})
 }
 
-func normalizeMethod(method string) string {
-	switch method {
-	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch,
-		http.MethodDelete, http.MethodHead, http.MethodOptions:
-		return method
-	default:
-		return otherMethod
-	}
-}
-
 func (m *Metrics) boundRoute(route string) string {
 	if route == "" || !utf8.ValidString(route) {
 		return unmatchedRoute
+	}
+	m.routeMu.RLock()
+	_, ok := m.knownRoutes[route]
+	m.routeMu.RUnlock()
+	if ok {
+		return route
 	}
 	m.routeMu.Lock()
 	defer m.routeMu.Unlock()
@@ -198,11 +198,11 @@ func (m *Metrics) ObserveRequest(ctx context.Context, method, route string, stat
 	if math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < 0 {
 		return fmt.Errorf("promobs: invalid histogram observation %v", seconds)
 	}
-	nm := normalizeMethod(method)
+	nm := obshttp.NormalizeMethod(method)
 	nr := m.boundRoute(route)
 	ns := normalizeStatus(status)
-	m.requests.WithLabelValues(nm, nr, ns).Inc()
-	obs := m.duration.WithLabelValues(nm, nr)
+	m.requests.WithLabelValues(nm, nr, ns).Inc() // ggo:allow GGO007 [routes bounded by maxRoutes with OVERFLOW]
+	obs := m.duration.WithLabelValues(nm, nr)    // ggo:allow GGO007 [routes bounded by maxRoutes with OVERFLOW]
 	if m.traceExtractor != nil && ctx != nil {
 		if tid, _ := m.traceExtractor(ctx); tid != "" && len(tid) <= maxTraceIDLen && utf8.ValidString(tid) {
 			if eo, ok := obs.(prometheus.ExemplarObserver); ok {
@@ -215,29 +215,6 @@ func (m *Metrics) ObserveRequest(ctx context.Context, method, route string, stat
 	return nil
 }
 
-type statusRecorder struct {
-	http.ResponseWriter
-	status int
-}
-
-func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
-func (r *statusRecorder) WriteHeader(code int) {
-	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
-		r.ResponseWriter.WriteHeader(code)
-		return
-	}
-	if r.status == 0 {
-		r.status = code
-	}
-	r.ResponseWriter.WriteHeader(code)
-}
-func (r *statusRecorder) Write(b []byte) (int, error) {
-	if r.status == 0 {
-		r.status = http.StatusOK
-	}
-	return r.ResponseWriter.Write(b)
-}
-
 // Middleware is recommended with pre-auth httpx.WithMiddleware so 401/403/404/405/413/429
 // responses are captured alongside the matched route pattern stored in shared request state.
 func (m *Metrics) Middleware() func(http.Handler) http.Handler {
@@ -246,13 +223,15 @@ func (m *Metrics) Middleware() func(http.Handler) http.Handler {
 			start := time.Now()
 			m.inFlight.Inc()
 
-			rec := &statusRecorder{ResponseWriter: w}
+			rec := obshttp.NewStatusRecorder(w)
 			panicked := true
 			defer func() {
 				m.inFlight.Dec()
-				status := rec.status
+				status := rec.Status()
 				if panicked {
-					status = http.StatusInternalServerError
+					if status == 0 {
+						status = http.StatusInternalServerError
+					}
 				} else if status == 0 {
 					status = http.StatusOK
 				}

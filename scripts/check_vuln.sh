@@ -10,7 +10,7 @@ command -v govulncheck >/dev/null || {
   exit 2
 }
 
-tmpdir="$(mktemp -d)"
+tmpdir="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$tmpdir"' EXIT
 
 STAGE="$tmpdir/src"
@@ -58,15 +58,21 @@ while IFS= read -r dir; do
   (cd "$dir" && GOWORK=off govulncheck ./...)
 done < "$MODLIST"
 
-for spec in \
-  ./cmd/ggo:.:ggo \
-  ./examples:./ruoyi:ruoyi \
-  ./examples:./cmd/monolith:monolith \
-  ./examples:./cmd/order-svc:order-svc; do
-  IFS=: read -r mod sub name <<< "$spec"
-  dir="$STAGE/$mod"
-  bin="$tmpdir/$name"
-  (cd "$dir" && GOWORK=off go build -trimpath -o "$bin" "$sub")
-  go version -m "$bin" | awk 'NR<=2'
-  GOWORK=off govulncheck -mode=binary "$bin"
+for mod in ./cmd/ggo ./examples; do
+  dir="$STAGE/${mod#./}"
+  while IFS= read -r sub; do
+    [ -z "$sub" ] && continue
+    name="$(basename "$mod")-$(basename "$sub")"
+    [ "$sub" = "." ] && name="$(basename "$mod")"
+    bin="$tmpdir/$name"
+    echo "--- govulncheck binary $mod ($sub) ---"
+    (cd "$dir" && GOWORK=off go build -trimpath -o "$bin" "$sub")
+    go version -m "$bin" | awk 'NR<=2'
+    GOWORK=off govulncheck -mode=binary "$bin"
+  done < <(cd "$dir" && GOWORK=off go list -f '{{if eq .Name "main"}}{{.Dir}}{{end}}' ./... | while IFS= read -r d; do
+    [ -z "$d" ] && continue
+    rel="${d#"$dir"}"
+    rel="${rel#/}"
+    if [ -z "$rel" ]; then echo "."; else echo "./$rel"; fi
+  done | sort)
 done

@@ -1,12 +1,13 @@
 package yaml
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -123,10 +124,12 @@ func WithK8sOnError(fn func(error)) K8sOption {
 }
 
 // K8sSource reads ConfigMaps and Secrets mounted by kubelet. It watches the mount
-// directory, pins one generation via os.OpenRoot per read, and never calls the API.
+// directory, pins one generation via os.OpenRoot per read, normalizes YAML to
+// canonical spi.FormatJSON, and never calls the Kubernetes API.
 type K8sSource struct {
 	cfg     k8sConfig
 	mu      sync.Mutex
+	wg      sync.WaitGroup
 	last    string
 	cancel  context.CancelFunc
 	done    chan struct{}
@@ -250,32 +253,28 @@ func (c k8sConfig) snapshot() ([]byte, error) {
 }
 
 func (c k8sConfig) read(root *os.Root) ([]byte, error) {
-	info, err := root.Stat(c.file)
+	data, err := readRegularFile(root, c.file, c.maxBytes)
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > c.maxBytes {
-		return nil, errors.New("yaml: k8s expected regular file within byte limit")
-	}
-	f, err := root.Open(c.file)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, info.Size()+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) != info.Size() {
-		return nil, errors.New("yaml: k8s file size changed during read")
-	}
-	if len(data) == 0 {
+	if len(bytes.TrimSpace(data)) == 0 {
 		return []byte("{}"), nil
 	}
-	return data, nil
+	switch c.format {
+	case spi.FormatYAML:
+		return decodeToJSON(data, c.maxBytes)
+	case spi.FormatJSON:
+		if !json.Valid(data) {
+			return nil, errors.New("yaml: k8s invalid JSON snapshot")
+		}
+		return data, nil
+	default:
+		return nil, fmt.Errorf("yaml: unsupported k8s config format %d", c.format)
+	}
 }
 
-// Load reads one consistent snapshot from the mounted volume. Empty files yield "{}".
+// Load reads one consistent snapshot from the mounted volume as canonical
+// spi.FormatJSON. Empty or whitespace-only files yield "{}".
 func (s *K8sSource) Load(ctx context.Context) (spi.ConfigEvent, error) {
 	var ev spi.ConfigEvent
 	if ctx == nil {
@@ -298,7 +297,7 @@ func (s *K8sSource) Load(ctx context.Context) (spi.ConfigEvent, error) {
 	}
 	sum := sha256.Sum256(data)
 	s.last = hex.EncodeToString(sum[:])
-	return spi.ConfigEvent{Data: data, Format: s.cfg.format, Version: s.last}, nil
+	return spi.ConfigEvent{Data: data, Format: spi.FormatJSON, Version: s.last}, nil
 }
 
 // Watch monitors the mount directory for atomic ..data rotations or direct file writes.
@@ -330,9 +329,17 @@ func (s *K8sSource) Watch(ctx context.Context) (<-chan spi.ConfigEvent, error) {
 	out := make(chan spi.ConfigEvent, 1)
 	watchCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	last := s.last
 	s.cancel = cancel
 	s.done = done
-	go s.watch(watchCtx, cancel, done, w, out, s.last)
+	s.wg.Go(func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.ErrorContext(watchCtx, "yaml: k8s watch panic", "panic", rec)
+			}
+		}()
+		s.watch(watchCtx, cancel, done, w, out, last)
+	})
 	return out, nil
 }
 

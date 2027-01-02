@@ -18,7 +18,7 @@ func (s *SQLStore) MarkSeen(ctx context.Context, consumer, key string, ttl time.
 	if consumer == "" || key == "" || ttl <= 0 {
 		return false, errors.New("outbox: invalid receipt")
 	}
-	now := time.Now().UTC()
+	now := s.now().UTC()
 	q := "INSERT INTO " + s.inbox +
 		" (consumer,idempotency_key,expires_at) VALUES ($1,$2,$3)" +
 		" ON CONFLICT (consumer,idempotency_key) DO UPDATE SET expires_at=excluded.expires_at" +

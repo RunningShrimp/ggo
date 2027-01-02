@@ -25,8 +25,8 @@ func TestRedisLockerIntegration(t *testing.T) {
 	defer func() { _ = client.Close() }()
 	ctx := t.Context()
 	prefix := "ggo:it:" + rand.Text() + ":"
-	tag := "{" + prefix + "orders}"
-	value, seq := tag+":val", tag+":seq"
+	tag := "{" + strings.TrimSuffix(prefix, ":") + "}"
+	value, seq := tag+":orders", tag+":seq"
 	defer func() { _ = client.Del(ctx, value, seq).Err() }()
 
 	const initial = 1 << 53

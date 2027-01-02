@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 
 	"{{.Module}}/internal/modules/{{.Name}}/contract"
 	"{{.Module}}/internal/modules/{{.Name}}/domain"
@@ -15,6 +16,7 @@ type Repository interface {
 
 type Service struct {
 	repo Repository
+	seq  atomic.Uint64
 }
 
 func NewService(repo Repository) *Service {
@@ -22,7 +24,8 @@ func NewService(repo Repository) *Service {
 }
 
 func (s *Service) Create(ctx context.Context, req contract.CreateReq) (contract.View, error) {
-	item := domain.{{.Pascal}}{ID: "{{.Name}}-1", Name: req.Name}
+	id := fmt.Sprintf("{{.Name}}-%d", s.seq.Add(1))
+	item := domain.{{.Pascal}}{ID: id, Name: req.Name}
 	if err := s.repo.Save(ctx, item); err != nil {
 		return contract.View{}, fmt.Errorf("save {{.Name}}: %w", err)
 	}

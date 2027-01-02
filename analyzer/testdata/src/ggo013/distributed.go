@@ -27,8 +27,22 @@ func joined(w http.ResponseWriter, r *http.Request, other *Context) {
 	var wg, wg2 sync.WaitGroup
 	wg.Go(func() { println(w) }) // want "captures request-scoped"
 	fn := func() { println(r) }
-	wg.Go(fn) // want "captures request-scoped"
-	wg.Go(func() { println(other) })
+	wg.Go(fn)                        // want "captures request-scoped"
+	wg.Go(func() { println(other) }) // want "untracked goroutine"
+	wg.Go(func() { defer func() { _ = recover() }(); println(other) })
+	type reqWrap struct{ r *http.Request }
+	var rw reqWrap
+	go func(x reqWrap) { defer func() { _ = recover() }(); println(x.r) }(rw) // want "captures request-scoped"
+	wg.Go(makeWorker(w, r))                                                   // want "captures request-scoped"
+	wg.Go(makeNoArgWorker())                                                  // want "untracked goroutine"
+	done := make(chan struct{})
+	go func() { // want "untracked goroutine"
+		if other == nil {
+			wg.Wait()
+			worker()
+		}
+		close(done)
+	}()
 	wg.Add(1)
 	go func() { defer wg.Done(); println(1) }()                                // want "untracked goroutine"
 	go func() { defer wg2.Done(); defer func() { recover() }(); println(1) }() // want "untracked goroutine"
@@ -36,10 +50,12 @@ func joined(w http.ResponseWriter, r *http.Request, other *Context) {
 	go func() { println(2) }() // want "untracked goroutine"
 }
 
-func handleReq(*http.Request) {}
-func worker()                 {}
-func cleanup(any)             {}
-func safeRecover()            { recover() }
+func handleReq(*http.Request)                              {}
+func makeWorker(http.ResponseWriter, *http.Request) func() { return worker }
+func makeNoArgWorker() func()                              { return worker }
+func worker()                                              {}
+func cleanup(any)                                          {}
+func safeRecover()                                         { recover() }
 
 func fakeRecovery(r *http.Request, ok bool) {
 	go func() { go func() { defer func() { recover() }() }() }() // want "untracked goroutine"

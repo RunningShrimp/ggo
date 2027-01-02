@@ -25,6 +25,7 @@ type memState struct {
 	rollbacks int
 	pingErr   error
 	rbErr     error
+	relErr    error
 	closed    bool
 }
 
@@ -80,7 +81,15 @@ func (c *memConn) Ping(context.Context) error {
 func (c *memConn) ExecContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
 	c.st.mu.Lock()
 	c.st.stmts = append(c.st.stmts, query)
+	err := error(nil)
+	if strings.HasPrefix(query, "RELEASE SAVEPOINT ") && c.st.relErr != nil {
+		err = c.st.relErr
+		c.st.relErr = nil
+	}
 	c.st.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	return driver.RowsAffected(1), nil
 }
 
@@ -378,5 +387,77 @@ func TestDataNestedTxOptionsNilGuardsMaxIdleZeroAndValidationErrors(t *testing.T
 	}, spi.WithReadOnly(true))
 	if err != nil {
 		t.Fatalf("default nested tx inside read-only outer failed: %v", err)
+	}
+
+	// Savepoint still checks nested tx options.
+	err = tm.WithinTx(t.Context(), func(ctx context.Context) error {
+		if e := tm.WithinTx(
+			ctx,
+			func(context.Context) error { return nil },
+			spi.WithSavepoint(true),
+			spi.WithIsolation(spi.IsolationSerializable),
+		); e == nil {
+			t.Fatal("expected incompatible savepoint isolation rejected")
+		}
+		return nil
+	}, spi.WithIsolation(spi.IsolationReadCommitted))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Independent *sql.DB pools can nest in the same ctx while sqltx.Current returns innermost tx.
+	newStub(t, "pool2")
+	db2, err := sql.Open("ggo_mem_v5", "pool2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	tm2, err := data.NewTxManager(data.WithDB(db2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = tm.WithinTx(t.Context(), func(c1 context.Context) error {
+		tx1 := sqltx.Current(c1)
+		if tx1 == nil {
+			return errors.New("missing outer tx")
+		}
+		return tm2.WithinTx(c1, func(c2 context.Context) error {
+			tx2 := sqltx.Current(c2)
+			if tx2 == nil || tx2 == tx1 {
+				return errors.New("expected distinct inner tx from Current")
+			}
+			if sqltx.Executor(c2, d.SQL()) != tx1 || sqltx.Executor(c2, db2) != tx2 {
+				return errors.New("Executor returned wrong pool tx")
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatalf("independent nested pools failed: %v", err)
+	}
+
+	// Failing RELEASE SAVEPOINT triggers ROLLBACK TO SAVEPOINT.
+	relSt := newStub(t, "relfail")
+	relSt.relErr = errors.New("release failed")
+	relDB, err := sql.Open("ggo_mem_v5", "relfail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relDB.Close()
+	relTM, err := data.NewTxManager(data.WithDB(relDB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = relTM.WithinTx(t.Context(), func(ctx context.Context) error {
+		return relTM.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithSavepoint(true))
+	})
+	if err == nil || !strings.Contains(err.Error(), "release failed") {
+		t.Fatalf("expected release failure, got %v", err)
+	}
+	relSt.mu.Lock()
+	joined := strings.Join(relSt.stmts, ";")
+	relSt.mu.Unlock()
+	if !strings.Contains(joined, "ROLLBACK TO SAVEPOINT ggo_sp_") {
+		t.Fatalf("expected ROLLBACK TO SAVEPOINT after RELEASE failure, got: %s", joined)
 	}
 }

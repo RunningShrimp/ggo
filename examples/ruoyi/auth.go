@@ -395,7 +395,9 @@ func (s *AuthService) doLogin(ctx context.Context, req *LoginReq) (*LoginResp, e
 }
 
 // signToken 生成 HS256 JWT（header/claims/payload 全 base64url，RFC 7519）。
-func (s *AuthService) signToken(userID int64, userName string, roleKeys, perms []string, now time.Time) (string, error) {
+func (s *AuthService) signToken(
+	userID int64, userName string, roleKeys, perms []string, now time.Time,
+) (string, error) {
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
 	claims, err := json.Marshal(map[string]any{
 		"sub":   fmt.Sprintf("%d", userID),

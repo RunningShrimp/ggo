@@ -138,6 +138,11 @@ func TestRiver_PostgresCommitRollbackAndDrain(t *testing.T) {
 	}
 	var service sync.WaitGroup
 	service.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("river worker panicked: %v", r)
+			}
+		}()
 		if err := w.Serve(ctx); err != nil {
 			t.Error(err)
 		}

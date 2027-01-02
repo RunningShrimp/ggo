@@ -33,10 +33,16 @@ func registerReadyz(s *httpx.Server, hr *host.HealthRunner) {
 	s.Raw(http.MethodGet, "/readyz", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rep := hr.Check(r.Context())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		if rep.Status != "ok" {
+		ready := rep.Status == "ok"
+		status := "ok"
+		if !ready {
+			status = "degraded"
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
-		_ = json.NewEncoder(w).Encode(rep)
+		_ = json.NewEncoder(w).Encode(struct {
+			Status string `json:"status"`
+			Ready  bool   `json:"ready"`
+		}{Status: status, Ready: ready})
 	}), httpx.Public())
 }
 

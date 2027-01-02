@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,20 +21,22 @@ func NewClient(t testing.TB, register func(grpc.ServiceRegistrar)) *grpc.ClientC
 	s := grpc.NewServer()
 	register(s)
 	lis := bufconn.Listen(1 << 20)
+	var wg sync.WaitGroup
 	done := make(chan error, 1)
-	go func() {
+	wg.Go(func() {
 		defer func() {
 			if p := recover(); p != nil {
 				done <- fmt.Errorf("grpc serve panic: %v", p)
 			}
 		}()
 		done <- s.Serve(lis)
-	}()
+	})
 	t.Cleanup(func() {
 		s.Stop()
 		_ = lis.Close()
 		select {
 		case err := <-done:
+			wg.Wait()
 			if err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 				t.Error(err)
 			}
@@ -41,7 +44,12 @@ func NewClient(t testing.TB, register func(grpc.ServiceRegistrar)) *grpc.ClientC
 			t.Error("gRPC server did not stop")
 		}
 	})
-	conn, err := grpc.NewClient("passthrough:///bufnet", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }))
+	dialer := func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }
+	conn, err := grpc.NewClient(
+		"passthrough:///bufnet",
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(dialer),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

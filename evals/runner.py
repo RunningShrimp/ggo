@@ -417,7 +417,7 @@ def build_system(group, task=None):
             + "- Single Handling Rule for errors: wrap (%w) or log once, never both (GGO002)." + NL
             + "- No init() or mutable package-level globals for deps (GGO003)." + NL
             + "- Propagate ctx; outbound HTTP clients set Timeout; low-cardinality metric labels (GGO005-GGO007)." + NL
-            + "- GGO008 applies ONLY to exported New* constructors that return error: use optional ctx + opts ...Option. Do NOT change existing constructors that do not return error." + NL
+            + "- GGO008 applies to exported New*/Open*/Build* constructors that return error: use optional ctx + opts ...Option. Do NOT change existing constructors that do not return error." + NL
             + "- Keep core/ hot paths free of unsafe and uncached reflection (GGO009)."
         )
         s = (
@@ -585,8 +585,41 @@ def run_verify(task, work, isolated=False):
     return allpass, results
 
 
+def _remove_path(dst):
+    if dst.is_symlink() or dst.is_file():
+        dst.unlink()
+    elif dst.is_dir():
+        shutil.rmtree(dst)
+
+
+def restore_audit_toolchain(work):
+    work_root = Path(work).resolve()
+    for rel in ("analyzer", "cmd/ggo", "ggo.json", ".ggo-baseline.json", "go.work"):
+        src = ROOT / rel
+        dst = work_root / rel
+        cur = work_root
+        for part in Path(rel).parts[:-1]:
+            cur = cur / part
+            if cur.is_symlink():
+                cur.unlink()
+        if not src.exists():
+            if dst.is_symlink() or dst.exists():
+                _remove_path(dst)
+            continue
+        if dst.is_symlink() or dst.exists():
+            _remove_path(dst)
+        if not under(work_root, dst):
+            raise ValueError("invalid audit restore path: " + rel)
+        if src.is_dir():
+            shutil.copytree(src, dst, symlinks=False)
+        else:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+
 def count_violations(work, task=None):
     isolated = task is not None
+    restore_audit_toolchain(work)
     cmd = "cd cmd/ggo && go run . check --mode=audit --format=json --root ../../" + audit_root(task or {})
     try:
         p = execute(work, cmd, isolated=isolated, timeout=600)

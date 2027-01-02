@@ -79,10 +79,8 @@ func WithTraceExtractor(fn spi.TraceExtractor) PoolOption {
 // WithInvokerMiddleware attaches SPI middleware wrapped around registered handlers.
 func WithInvokerMiddleware(mws ...spi.Middleware) PoolOption {
 	mws = slices.Clone(mws)
-	valid := !slices.ContainsFunc(mws, func(m spi.Middleware) bool { return m == nil })
-	return contract.CheckedOption(valid, "nil invoker middleware", func(p *Pool) {
-		p.invokers = append(p.invokers, mws...)
-	})
+	ok := !slices.ContainsFunc(mws, func(m spi.Middleware) bool { return m == nil })
+	return contract.CheckedOption(ok, "nil invoker middleware", func(p *Pool) { p.invokers = append(p.invokers, mws...) })
 }
 
 // Pool is a bounded in-process worker pool implementing host.Transport.
@@ -98,9 +96,11 @@ type Pool struct {
 	handlers               map[string]Handler
 	mu                     sync.RWMutex
 	closed                 bool
+	serving                bool
 	canceled               <-chan struct{}
 	stopWatch              func() bool
 	active                 int
+	wg                     sync.WaitGroup
 	done, stopCh           chan struct{}
 	doneOnce               sync.Once
 	drainCtx               context.Context
@@ -233,6 +233,10 @@ func (p *Pool) Serve(ctx context.Context) error {
 		return errors.New("jobs: nil context")
 	}
 	p.mu.Lock()
+	if p.serving {
+		p.mu.Unlock()
+		return errors.New("jobs: already serving")
+	}
 	if p.closed {
 		p.mu.Unlock()
 		return ErrQueueClosed
@@ -242,23 +246,27 @@ func (p *Pool) Serve(ctx context.Context) error {
 		p.mu.Unlock()
 		p.closeQueue()
 		p.drainCancel()
+		p.flushDropped(p.drainCtx.Err())
 		return nil
 	default:
 	}
-	if p.active == 0 {
-		p.canceled = ctx.Done()
-		p.stopWatch = context.AfterFunc(ctx, func() {
-			p.closeQueue()
-			p.drainCancel()
+	p.serving, p.canceled, p.active = true, ctx.Done(), p.concurrency
+	p.stopWatch = context.AfterFunc(ctx, func() { p.closeQueue(); p.drainCancel() })
+	for range p.concurrency {
+		p.wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("jobs: worker panic", "panic", r, "stack", string(debug.Stack()))
+				}
+			}()
+			p.loop(ctx)
 		})
-		p.active = p.concurrency
-		for range p.concurrency {
-			go p.loop(ctx)
-		}
 	}
 	p.mu.Unlock()
 	<-p.done
+	p.wg.Wait()
 	p.drainCancel()
+	p.flushDropped(p.drainCtx.Err())
 	return nil
 }
 
@@ -273,85 +281,119 @@ func (p *Pool) loop(ctx context.Context) {
 		}
 		p.mu.Unlock()
 	}()
+	for job := range p.ch {
+		if err := p.drainCtx.Err(); err != nil {
+			p.notifyError(job, err, true)
+			continue
+		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("jobs: worker panic", "type", job.Type, "panic", r, "stack", string(debug.Stack()))
+				}
+			}()
+			p.run(ctx, job)
+		}()
+	}
+}
+
+func (p *Pool) notifyError(job Job, err error, dead bool) {
+	if p.onError == nil {
+		return
+	}
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("jobs: worker panic", "panic", r, "stack", string(debug.Stack()))
+			slog.Error("jobs: onError panic", "type", job.Type, "panic", r)
 		}
 	}()
-	for job := range p.ch {
-		if p.drainCtx.Err() != nil {
+	p.onError(job, err, dead)
+}
+
+func (p *Pool) flushDropped(err error) {
+	if err == nil {
+		return
+	}
+	for {
+		select {
+		case job, ok := <-p.ch:
+			if !ok {
+				return
+			}
+			p.notifyError(job, err, true)
+		default:
 			return
 		}
-		p.run(ctx, job)
 	}
 }
 
 func (p *Pool) run(ctx context.Context, job Job) {
-	if p.drainCtx.Err() != nil {
-		return
-	}
-	p.mu.RLock()
-	h := p.handlers[job.Type]
-	p.mu.RUnlock()
-	if h == nil {
-		return
-	}
-	to := job.Timeout
-	if to <= 0 {
-		to = 30 * time.Second
-	}
-	jctx, cancel := context.WithTimeout(p.drainCtx, to)
-	defer cancel()
-	err := func() (e error) {
-		defer func() {
-			if r := recover(); r != nil {
-				e = fmt.Errorf("jobs: %q panicked: %v", job.Type, r)
-			}
-		}()
-		if job.hasPrincipal {
-			jctx = contract.ContextWithPrincipal(jctx, job.principal)
+	for {
+		if err := p.drainCtx.Err(); err != nil {
+			p.notifyError(job, err, true)
+			return
 		}
-		if job.tenant != "" {
-			jctx = contract.ContextWithTenant(jctx, job.tenant)
+		p.mu.RLock()
+		h := p.handlers[job.Type]
+		p.mu.RUnlock()
+		if h == nil {
+			return
 		}
-		jctx = contract.ContextWithRequestID(jctx, job.RequestID)
-		jctx = contract.ContextWithTraceID(jctx, job.TraceID)
-		return h(jctx, job)
-	}()
-	if err == nil {
-		return
-	}
-	dead := job.attempt >= job.MaxRetries
-	if !dead {
-		if d := min(2*time.Second, max(0, p.retryBase)); d > 0 {
-			for range min(max(job.attempt, 0), 10) {
-				d = min(2*time.Second, d<<1)
-			}
-			var ctxDone <-chan struct{}
-			if ctx != nil {
-				ctxDone = ctx.Done()
-			}
-			timer := time.NewTimer(d)
-			select {
-			case <-ctxDone:
-			case <-p.drainCtx.Done():
-			case <-p.stopCh:
-			case <-timer.C:
-			}
-			timer.Stop()
+		to := job.Timeout
+		if to <= 0 {
+			to = 30 * time.Second
 		}
-		job.attempt++
-		dead = p.push(job) != nil
-	}
-	if p.onError != nil {
-		func() {
+		jctx, cancel := context.WithTimeout(p.drainCtx, to)
+		err := func() (e error) {
 			defer func() {
 				if r := recover(); r != nil {
-					slog.Error("jobs: onError panic", "type", job.Type, "panic", r)
+					e = fmt.Errorf("jobs: %q panicked: %v", job.Type, r)
 				}
 			}()
-			p.onError(job, err, dead)
+			if job.hasPrincipal {
+				jctx = contract.ContextWithPrincipal(jctx, job.principal)
+			}
+			if job.tenant != "" {
+				jctx = contract.ContextWithTenant(jctx, job.tenant)
+			}
+			jctx = contract.ContextWithRequestID(jctx, job.RequestID)
+			jctx = contract.ContextWithTraceID(jctx, job.TraceID)
+			return h(jctx, job)
 		}()
+		cancel()
+		if err == nil {
+			return
+		}
+		dead := job.attempt >= job.MaxRetries
+		if !dead {
+			if d := min(2*time.Second, max(0, p.retryBase)); d > 0 {
+				for range min(max(job.attempt, 0), 10) {
+					d = min(2*time.Second, d<<1)
+				}
+				var ctxDone <-chan struct{}
+				if ctx != nil {
+					ctxDone = ctx.Done()
+				}
+				timer := time.NewTimer(d)
+				select {
+				case <-ctxDone:
+				case <-p.drainCtx.Done():
+				case <-p.stopCh:
+				case <-timer.C:
+				}
+				timer.Stop()
+			}
+			job.attempt++
+			if perr := p.push(job); perr == nil {
+				p.notifyError(job, err, false)
+				return
+			} else if errors.Is(perr, ErrQueueClosed) && p.drainCtx.Err() == nil {
+				p.notifyError(job, err, false)
+				continue
+			}
+			dead = true
+		}
+		p.notifyError(job, err, dead)
+		return
 	}
 }
 
@@ -381,7 +423,10 @@ func (p *Pool) Drain(ctx context.Context) error {
 		return errors.New("jobs: nil context")
 	}
 	p.closeQueue()
-	defer p.drainCancel()
+	defer func() {
+		p.drainCancel()
+		p.flushDropped(p.drainCtx.Err())
+	}()
 	timer := time.NewTimer(p.drainTimeout)
 	defer timer.Stop()
 	select {

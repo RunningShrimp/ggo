@@ -20,11 +20,15 @@ func WriteSSE(ctx context.Context, w http.ResponseWriter, src <-chan SSEEvent) e
 	if ctx == nil {
 		return errors.New("httpx: nil context")
 	}
+	if w == nil {
+		return errors.New("httpx: nil response writer")
+	}
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Accel-Buffering", "no")
 	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
 	// Interrupt a blocked network write and join before the writer is reused.
 	done := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
@@ -37,14 +41,23 @@ func WriteSSE(ctx context.Context, w http.ResponseWriter, src <-chan SSEEvent) e
 			<-done
 		}
 	}()
+	ctxOr := func(err error) error {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		return err
+	}
+	flush := func() error {
+		if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return ctxOr(err)
+		}
+		return nil
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusOK)
-	if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		if cerr := ctx.Err(); cerr != nil {
-			return cerr
-		}
+	if err := flush(); err != nil {
 		return err
 	}
 	for {
@@ -69,11 +82,7 @@ func WriteSSE(ctx context.Context, w http.ResponseWriter, src <-chan SSEEvent) e
 				fmt.Fprintf(&frame, "event: %s\n", e.Event)
 			}
 			if e.Retry > 0 {
-				ms := e.Retry.Milliseconds()
-				if ms == 0 {
-					ms = 1
-				}
-				fmt.Fprintf(&frame, "retry: %d\n", ms)
+				fmt.Fprintf(&frame, "retry: %d\n", max(e.Retry.Milliseconds(), 1))
 			}
 			data := strings.ReplaceAll(strings.ReplaceAll(e.Data, "\r\n", "\n"), "\r", "\n")
 			for line := range strings.SplitSeq(data, "\n") {
@@ -81,15 +90,9 @@ func WriteSSE(ctx context.Context, w http.ResponseWriter, src <-chan SSEEvent) e
 			}
 			frame.WriteByte('\n')
 			if _, err := w.Write([]byte(frame.String())); err != nil {
-				if cerr := ctx.Err(); cerr != nil {
-					return cerr
-				}
-				return err
+				return ctxOr(err)
 			}
-			if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
-				if cerr := ctx.Err(); cerr != nil {
-					return cerr
-				}
+			if err := flush(); err != nil {
 				return err
 			}
 		}

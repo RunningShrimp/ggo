@@ -48,12 +48,21 @@ func TestGRPCResolverAdapterIntegration(t *testing.T) {
 		h := health.NewServer()
 		h.SetServingStatus("", status)
 		pb.RegisterHealthServer(s, h)
-		go func() {
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("grpc serve panic: %v", r)
+				}
+			}()
 			if err := s.Serve(ln); err != nil {
 				t.Error(err)
 			}
-		}()
-		t.Cleanup(s.Stop)
+		})
+		t.Cleanup(func() {
+			s.Stop()
+			wg.Wait()
+		})
 		return []spi.ServiceInstance{{Endpoints: []string{"http://127.0.0.1:1", "grpc://" + ln.Addr().String()}, Metadata: map[string]string{"zone": "west"}}}
 	}
 	disc := &resolverDiscovery{serve(pb.HealthCheckResponse_SERVING), make(chan []spi.ServiceInstance, 1), make(chan struct{})}

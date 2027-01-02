@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/mod/modfile"
@@ -42,15 +43,21 @@ func cmdAdd(args []string) int {
 			if err = addAdapter(root, args[0], *dry); err != nil {
 				return failMsg("ggo add", err)
 			}
+			before := strings.TrimSpace(fields[4])
+			ctor := strings.TrimSpace(fields[2])
+			suite := strings.TrimSpace(fields[3])
+			imports := fmt.Sprintf("import adapter %q\nimport %q\n", framework+"contrib/"+args[0], framework+"core/host")
+			if strings.Contains(ctor+suite+before, "contract.") {
+				imports += fmt.Sprintf("import %q\n", framework+"core/contract")
+			}
+			if strings.Contains(ctor+suite+before, "httpx.") {
+				imports += fmt.Sprintf("import %q\n", framework+"core/httpx")
+			}
 			fmt.Printf(
 				"// main.go — supply your application settings and handlers\n"+
-					"import adapter %q\nimport %q\n\ndep, err := %s\nif err != nil { return err }\n"+
+					"%s\ndep, err := %s\nif err != nil { return err }\n"+
 					"%s\nh, err := host.New(host.WithSuite(%s))\nif err != nil { return err }\nreturn h.Run(ctx)\n",
-				framework+"contrib/"+args[0],
-				framework+"core/host",
-				strings.TrimSpace(fields[2]),
-				strings.TrimSpace(fields[4]),
-				strings.TrimSpace(fields[3]),
+				imports, ctor, before, suite,
 			)
 			return 0
 		}
@@ -80,6 +87,17 @@ func releaseVersion(root *os.Root) (string, error) {
 	return "v" + version, nil
 }
 
+func adapterModuleRelPath(name string) string {
+	switch {
+	case strings.HasPrefix(name, "obs/"):
+		return "contrib/obs"
+	case strings.HasPrefix(name, "nacos/"):
+		return "contrib/nacos"
+	default:
+		return "contrib"
+	}
+}
+
 func addAdapter(root *os.Root, name string, dry bool) error {
 	raw, err := root.ReadFile("go.mod")
 	if err != nil {
@@ -89,7 +107,7 @@ func addAdapter(root *os.Root, name string, dry bool) error {
 	if err != nil {
 		return err
 	}
-	path := "contrib/" + name
+	path := adapterModuleRelPath(name)
 	dep := framework + path
 	if mod.Module == nil || mod.Module.Mod.Path == dep {
 		return errors.New("missing module or self-dependency")
@@ -190,7 +208,13 @@ func generateAdapter(root *os.Root, path, port, name string) (err error) {
 			err = errors.Join(err, root.RemoveAll(path))
 		}
 	}()
-	data := struct{ Module, Port, Name, Version string }{framework + path, port, name, version}
+	modPrefix := framework
+	if raw, rerr := root.ReadFile("go.mod"); rerr == nil {
+		if m := modfile.ModulePath(raw); m != "" {
+			modPrefix = strings.TrimSuffix(m, "/") + "/"
+		}
+	}
+	data := struct{ Module, Port, Name, Version string }{modPrefix + path, port, name, version}
 	files := map[string]string{
 		"go.mod": "go.mod", "adapter.go": name + ".go",
 		port + "_test.go": "spitest_test.go", "integration_test.go": "integration_test.go",
@@ -266,9 +290,20 @@ func useAdapter(root *os.Root, path, version string, pins []string) error {
 }
 
 func replaceFile(root *os.Root, name string, data []byte) error {
-	tmp := ".ggo-" + rand.Text() + ".mod"
+	if fi, err := root.Lstat(name); err == nil && !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s must be a regular file", name)
+	}
+	tmp := ".ggo-" + rand.Text() + ".tmp"
+	if dir := filepath.Dir(name); dir != "." {
+		tmp = filepath.Join(dir, ".ggo-"+rand.Text()+".tmp")
+	}
 	defer func() { _ = root.Remove(tmp) }()
-	if err := root.WriteFile(tmp, data, 0644); err != nil {
+	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL|syscall.O_NOFOLLOW, 0644)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(data)
+	if err := errors.Join(werr, f.Close()); err != nil {
 		return err
 	}
 	return root.Rename(tmp, name)

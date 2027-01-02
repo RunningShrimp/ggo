@@ -3,58 +3,27 @@ go 1.26.0
 toolchain go1.27.5
 
 use (
-	.
 	./analyzer
 	./cmd/ggo
-	./contrib/auth/oidc
-	./contrib/broker/kafka
-	./contrib/broker/nats
-	./contrib/config/nacos
-	./contrib/config/yaml
-	./contrib/data/pgx
-	./contrib/obs/otel
-	./contrib/obs/prom
-	./contrib/openapi
-	./contrib/registry/etcd
-	./contrib/registry/nacos
-	./contrib/resilience/redis
-	./contrib/resilience/sentinel
-	./contrib/transport/connect
-	./contrib/transport/grpc
+	./contrib
+	./contrib/nacos
+	./contrib/obs
 	./core
 	./examples
-	./examples/interop-nacos-java
-	./examples/recipes
 	./kit
 	./testkit
 )
 
-replace github.com/RunningShrimp/ggo/analyzer v1.7.0 => ./analyzer
+replace github.com/RunningShrimp/ggo/analyzer v1.8.0 => ./analyzer
 
-replace github.com/RunningShrimp/ggo/core v1.7.0 => ./core
+replace github.com/RunningShrimp/ggo/core v1.8.0 => ./core
 
-replace github.com/RunningShrimp/ggo/testkit v1.7.0 => ./testkit
+replace github.com/RunningShrimp/ggo/kit v1.8.0 => ./kit
 
-replace github.com/RunningShrimp/ggo/kit v1.7.0 => ./kit
+replace github.com/RunningShrimp/ggo/testkit v1.8.0 => ./testkit
 
-replace github.com/RunningShrimp/ggo/contrib/auth/oidc v1.7.0 => ./contrib/auth/oidc
+replace github.com/RunningShrimp/ggo/contrib v1.8.0 => ./contrib
 
-replace github.com/RunningShrimp/ggo/contrib/broker/nats v1.7.0 => ./contrib/broker/nats
+replace github.com/RunningShrimp/ggo/contrib/nacos v1.8.0 => ./contrib/nacos
 
-replace github.com/RunningShrimp/ggo/contrib/config/nacos v1.7.0 => ./contrib/config/nacos
-
-replace github.com/RunningShrimp/ggo/contrib/config/yaml v1.7.0 => ./contrib/config/yaml
-
-replace github.com/RunningShrimp/ggo/contrib/obs/otel v1.7.0 => ./contrib/obs/otel
-
-replace github.com/RunningShrimp/ggo/contrib/obs/prom v1.7.0 => ./contrib/obs/prom
-
-replace github.com/RunningShrimp/ggo/contrib/openapi v1.7.0 => ./contrib/openapi
-
-replace github.com/RunningShrimp/ggo/contrib/registry/nacos v1.7.0 => ./contrib/registry/nacos
-
-replace github.com/RunningShrimp/ggo/contrib/transport/grpc v1.7.0 => ./contrib/transport/grpc
-
-replace github.com/RunningShrimp/ggo/contrib/resilience/sentinel v1.7.0 => ./contrib/resilience/sentinel
-
-replace github.com/RunningShrimp/ggo/contrib/data/pgx v1.7.0 => ./contrib/data/pgx
+replace github.com/RunningShrimp/ggo/contrib/obs v1.8.0 => ./contrib/obs

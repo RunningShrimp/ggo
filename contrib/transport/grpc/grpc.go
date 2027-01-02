@@ -31,9 +31,10 @@ import (
 )
 
 const (
-	defaultName          = "grpc"
-	defaultAddr          = "127.0.0.1:9090"
-	internalErrorMessage = "internal server error"
+	defaultName             = "grpc"
+	defaultAddr             = "127.0.0.1:9090"
+	internalErrorMessage    = "internal server error"
+	unavailableErrorMessage = "service unavailable"
 )
 
 var _ host.Transport = (*Transport)(nil)
@@ -51,6 +52,8 @@ type Verifier func(ctx context.Context, md metadata.MD) (contract.Principal, err
 func HTTPVerifierAdapter(v contract.AuthVerifier) Verifier {
 	return AuthenticatorAdapter(contract.HTTPAuthAdapter(v))
 }
+
+// AuthenticatorAdapter adapts a transport-neutral contract.Authenticator into a gRPC Verifier.
 func AuthenticatorAdapter(a contract.Authenticator) Verifier {
 	if contract.IsNil(a) {
 		return nil
@@ -89,56 +92,42 @@ type config struct {
 	register           func(*grpc.Server)
 }
 
+// WithName sets the transport component name reported to host.Host.
 func WithName(name string) Option {
-	return func(c *config) error {
-		if name == "" {
-			return errors.New("grpctransport: name must be non-empty")
-		}
+	return contract.CheckedOption(name != "", "grpctransport: name must be non-empty", func(c *config) {
 		c.name = name
-		return nil
-	}
+	})
 }
 
+// WithAddr sets the TCP listen address used when Bind creates a listener.
 func WithAddr(addr string) Option {
-	return func(c *config) error {
-		if addr == "" {
-			return errors.New("grpctransport: addr must be non-empty")
-		}
+	return contract.CheckedOption(addr != "", "grpctransport: addr must be non-empty", func(c *config) {
 		c.addr = addr
-		return nil
-	}
+	})
 }
 
+// WithListener supplies a pre-bound net.Listener (such as bufconn in tests).
 func WithListener(l net.Listener) Option {
-	return func(c *config) error {
-		if l == nil {
-			return errors.New("grpctransport: listener must not be nil")
-		}
+	return contract.CheckedOption(l != nil, "grpctransport: listener must not be nil", func(c *config) {
 		c.listener = l
-		return nil
-	}
+	})
 }
 
+// WithLogger sets the structured logger used for panic recovery and auth warnings.
 func WithLogger(l *slog.Logger) Option {
-	return func(c *config) error {
-		if l == nil {
-			return errors.New("grpctransport: logger must not be nil")
-		}
+	return contract.CheckedOption(l != nil, "grpctransport: logger must not be nil", func(c *config) {
 		c.logger = l
-		return nil
-	}
+	})
 }
 
+// WithVerifier sets the gRPC metadata authenticator required for protected methods.
 func WithVerifier(v Verifier) Option {
-	return func(c *config) error {
-		if v == nil {
-			return errors.New("grpctransport: verifier must not be nil")
-		}
+	return contract.CheckedOption(v != nil, "grpctransport: verifier must not be nil", func(c *config) {
 		c.verifier = v
-		return nil
-	}
+	})
 }
 
+// WithMethodPolicy registers an explicit authentication policy for fullMethod.
 func WithMethodPolicy(fullMethod string, policy MethodPolicy) Option {
 	return func(c *config) error {
 		if fullMethod == "" {
@@ -161,16 +150,14 @@ func WithMethodPolicy(fullMethod string, policy MethodPolicy) Option {
 	}
 }
 
+// WithErrorMapper sets a custom domain-to-contract.Error mapper.
 func WithErrorMapper(mapper contract.ErrorMapper) Option {
-	return func(c *config) error {
-		if mapper == nil {
-			return errors.New("grpctransport: error mapper must not be nil")
-		}
+	return contract.CheckedOption(mapper != nil, "grpctransport: error mapper must not be nil", func(c *config) {
 		c.errorMapper = mapper
-		return nil
-	}
+	})
 }
 
+// WithServerOptions appends native gRPC server options.
 func WithServerOptions(opts ...grpc.ServerOption) Option {
 	return func(c *config) error {
 		for _, opt := range opts {
@@ -185,7 +172,7 @@ func WithServerOptions(opts ...grpc.ServerOption) Option {
 
 func isSensitiveHeader(k string) bool {
 	switch k {
-	case "authorization", "cookie", "proxy-authorization", "x-api-key", "baggage":
+	case "authorization", "cookie", "proxy-authorization", "x-api-key":
 		return true
 	default:
 		return false
@@ -285,14 +272,19 @@ func validateNoSingularInterceptor(opts []grpc.ServerOption) (err error) {
 	}
 	defer func() {
 		if rec := recover(); rec != nil {
-			err = errors.New("grpctransport: use WithUnaryInterceptors/WithStreamInterceptors instead of grpc.UnaryInterceptor/grpc.StreamInterceptor")
+			err = errors.New("grpctransport: use WithUnaryInterceptors/WithStreamInterceptors " +
+				"instead of singular grpc interceptors")
 		}
 	}()
 	probe := append([]grpc.ServerOption{
-		grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		grpc.UnaryInterceptor(func(
+			ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler,
+		) (any, error) {
 			return handler(ctx, req)
 		}),
-		grpc.StreamInterceptor(func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		grpc.StreamInterceptor(func(
+			srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler,
+		) error {
 			return handler(srv, ss)
 		}),
 	}, opts...)
@@ -301,6 +293,7 @@ func validateNoSingularInterceptor(opts []grpc.ServerOption) (err error) {
 	return nil
 }
 
+// WithRegister registers gRPC services on the constructed server.
 func WithRegister(fn func(*grpc.Server)) Option {
 	return func(c *config) error {
 		if fn == nil {
@@ -328,13 +321,8 @@ func New(opts ...Option) (*Transport, error) {
 		logger:   slog.Default(),
 		policies: make(map[string]MethodPolicy),
 	}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, errors.New("grpctransport: nil option")
-		}
-		if err := opt(&cfg); err != nil {
-			return nil, err
-		}
+	if err := contract.ApplyOptions(&cfg, opts, "grpctransport: nil option"); err != nil {
+		return nil, err
 	}
 
 	for method, policy := range cfg.policies {
@@ -350,7 +338,7 @@ func New(opts ...Option) (*Transport, error) {
 	chain := make([]grpc.UnaryServerInterceptor, 0, len(cfg.interceptors)+3)
 	chain = append(chain,
 		recoveryInterceptor(cfg.logger),
-		authInterceptor(policies, cfg.verifier, cfg.errorMapper),
+		authInterceptor(policies, cfg.verifier, cfg.errorMapper, cfg.logger),
 		errorMappingInterceptor(cfg.errorMapper),
 	)
 	chain = append(chain, cfg.interceptors...)
@@ -358,7 +346,7 @@ func New(opts ...Option) (*Transport, error) {
 	streamChain := make([]grpc.StreamServerInterceptor, 0, len(cfg.streamInterceptors)+3)
 	streamChain = append(streamChain,
 		streamRecoveryInterceptor(cfg.logger),
-		streamAuthInterceptor(policies, cfg.verifier, cfg.errorMapper),
+		streamAuthInterceptor(policies, cfg.verifier, cfg.errorMapper, cfg.logger),
 		streamErrorMappingInterceptor(cfg.errorMapper),
 	)
 	streamChain = append(streamChain, cfg.streamInterceptors...)
@@ -374,10 +362,16 @@ func New(opts ...Option) (*Transport, error) {
 	return &Transport{cfg: cfg, server: srv, listener: cfg.listener}, nil
 }
 
-func (t *Transport) Name() string             { return t.cfg.name }
-func (t *Transport) Role() host.TransportRole { return host.RoleEntry }
-func (t *Transport) Server() *grpc.Server     { return t.server }
+// Name returns the configured transport name.
+func (t *Transport) Name() string { return t.cfg.name }
 
+// Role returns host.RoleEntry for ingress gRPC servers.
+func (t *Transport) Role() host.TransportRole { return host.RoleEntry }
+
+// Server returns the underlying *grpc.Server.
+func (t *Transport) Server() *grpc.Server { return t.server }
+
+// Bind acquires the TCP listener if not already provided and returns its endpoint address.
 func (t *Transport) Bind(ctx context.Context) (host.EndpointAddr, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -392,6 +386,7 @@ func (t *Transport) Bind(ctx context.Context) (host.EndpointAddr, error) {
 	return host.EndpointAddr{Protocol: "grpc", Addr: t.listener.Addr().String()}, nil
 }
 
+// Serve serves gRPC requests on the bound listener until stopped.
 func (t *Transport) Serve(_ context.Context) error {
 	t.mu.Lock()
 	l := t.listener
@@ -407,6 +402,7 @@ func (t *Transport) Serve(_ context.Context) error {
 	return nil
 }
 
+// Drain gracefully stops the gRPC server within ctx or forces Stop on deadline expiry.
 func (t *Transport) Drain(ctx context.Context) error {
 	t.mu.Lock()
 	l, served := t.listener, t.served
@@ -420,11 +416,17 @@ func (t *Transport) Drain(ctx context.Context) error {
 		}
 		return nil
 	}
+	var drainWG sync.WaitGroup
 	done := make(chan struct{})
-	go func() {
+	drainWG.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.cfg.logger.ErrorContext(ctx, "grpc graceful stop panicked", "panic", r)
+			}
+			close(done)
+		}()
 		t.server.GracefulStop()
-		close(done)
-	}()
+	})
 	select {
 	case <-done:
 		return nil
@@ -447,6 +449,9 @@ func ToGRPCStatus(err error, mapper contract.ErrorMapper) *status.Status {
 	}
 	if httpStatus == 499 && ce.Code() == "REQUEST_CANCELED" {
 		return status.New(codes.Canceled, "request canceled")
+	}
+	if ce.Kind() == contract.KindUnavailable {
+		return status.New(codes.Unavailable, unavailableErrorMessage)
 	}
 	if !ce.Kind().Public() {
 		return status.New(kindToCode(ce.Kind()), internalErrorMessage)
@@ -475,13 +480,18 @@ func FromGRPCError(err error) *contract.Error {
 		return contract.NewError(contract.KindInternal, "INTERNAL_ERROR", internalErrorMessage).WithCause(err)
 	}
 	if st.Code() == codes.Canceled {
-		return contract.NewError(contract.KindUnknown, "REQUEST_CANCELED", cmp.Or(st.Message(), "request canceled")).WithCause(err)
+		msg := cmp.Or(st.Message(), "request canceled")
+		return contract.NewError(contract.KindUnknown, "REQUEST_CANCELED", msg).WithCause(err)
 	}
 	if st.Code() == codes.DeadlineExceeded {
-		return contract.NewError(contract.KindUnavailable, "GATEWAY_TIMEOUT", cmp.Or(st.Message(), "deadline exceeded")).WithCause(err)
+		msg := cmp.Or(st.Message(), "deadline exceeded")
+		return contract.NewError(contract.KindUnavailable, "GATEWAY_TIMEOUT", msg).WithCause(err)
 	}
 	kind := codeToKind(st.Code())
 	msg := st.Message()
+	if kind == contract.KindUnavailable {
+		return contract.NewError(kind, kind.DefaultCode(), unavailableErrorMessage).WithCause(err)
+	}
 	if !kind.Public() {
 		return contract.NewError(kind, kind.DefaultCode(), internalErrorMessage).WithCause(err)
 	}
@@ -555,7 +565,9 @@ func codeToKind(c codes.Code) contract.ErrorKind {
 }
 
 func recoveryInterceptor(logger *slog.Logger) grpc.UnaryServerInterceptor {
-	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
+	return func(
+		ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler,
+	) (resp any, err error) {
 		defer func() {
 			if rec := recover(); rec != nil {
 				logger.ErrorContext(ctx, "grpc handler panic",
@@ -568,25 +580,52 @@ func recoveryInterceptor(logger *slog.Logger) grpc.UnaryServerInterceptor {
 }
 
 func mapGRPCError(err error, mapper contract.ErrorMapper) error {
-	if st, isStatus := status.FromError(err); isStatus {
-		switch st.Code() {
-		case codes.Internal, codes.Unknown, codes.DataLoss:
-			return status.Error(st.Code(), internalErrorMessage)
+	if mapper == nil {
+		if _, isCE := errors.AsType[*contract.Error](err); !isCE {
+			if direct, ok := err.(interface{ GRPCStatus() *status.Status }); ok {
+				st := direct.GRPCStatus()
+				if st != nil {
+					switch st.Code() {
+					case codes.Internal, codes.Unknown, codes.DataLoss:
+						return status.Error(st.Code(), internalErrorMessage)
+					case codes.Unavailable:
+						return status.Error(codes.Unavailable, unavailableErrorMessage)
+					case codes.DeadlineExceeded:
+						return status.Error(codes.DeadlineExceeded, "deadline exceeded")
+					case codes.Canceled:
+						return status.Error(codes.Canceled, "request canceled")
+					default:
+						return err
+					}
+				}
+			}
 		}
-		return err
 	}
 	return ToGRPCStatus(err, mapper).Err()
 }
 
-func authError(err error, mapper contract.ErrorMapper) error {
-	if _, ok := errors.AsType[*contract.Error](err); !ok &&
-		!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
-		return status.Error(codes.Unauthenticated, "authentication required")
+func authError(
+	ctx context.Context, logger *slog.Logger, method string, err error, mapper contract.ErrorMapper,
+) error {
+	if logger != nil {
+		logger.WarnContext(ctx, "grpc auth verification failed", "method", method, "error", err)
 	}
-	return ToGRPCStatus(err, mapper).Err()
+	ce, httpStatus := contract.ResolveError(err, mapper)
+	if httpStatus == http.StatusGatewayTimeout && ce.Code() == "GATEWAY_TIMEOUT" {
+		return status.Error(codes.DeadlineExceeded, "deadline exceeded")
+	}
+	if httpStatus == 499 && ce.Code() == "REQUEST_CANCELED" {
+		return status.Error(codes.Canceled, "request canceled")
+	}
+	if ce.Kind() == contract.KindUnavailable {
+		return status.Error(codes.Unavailable, unavailableErrorMessage)
+	}
+	return status.Error(codes.Unauthenticated, "authentication required")
 }
 
-func authInterceptor(policies map[string]MethodPolicy, verifier Verifier, mapper contract.ErrorMapper) grpc.UnaryServerInterceptor {
+func authInterceptor(
+	policies map[string]MethodPolicy, verifier Verifier, mapper contract.ErrorMapper, logger *slog.Logger,
+) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		ctx = contract.ClearPrincipal(ctx)
 		policy, ok := policies[info.FullMethod]
@@ -602,7 +641,7 @@ func authInterceptor(policies map[string]MethodPolicy, verifier Verifier, mapper
 		md, _ := metadata.FromIncomingContext(ctx)
 		p, err := verifier(ctx, md)
 		if err != nil {
-			return nil, authError(err, mapper)
+			return nil, authError(ctx, logger, info.FullMethod, err, mapper)
 		}
 		if policy.Policy == contract.PolicyRequirePerm && !p.HasPerm(policy.Perm) {
 			return nil, status.Error(codes.PermissionDenied, "permission denied")
@@ -626,6 +665,7 @@ type wrappedServerStream struct {
 	ctx context.Context
 }
 
+// Context returns the wrapped stream context.
 func (w wrappedServerStream) Context() context.Context { return w.ctx }
 
 func streamRecoveryInterceptor(logger *slog.Logger) grpc.StreamServerInterceptor {
@@ -641,7 +681,9 @@ func streamRecoveryInterceptor(logger *slog.Logger) grpc.StreamServerInterceptor
 	}
 }
 
-func streamAuthInterceptor(policies map[string]MethodPolicy, verifier Verifier, mapper contract.ErrorMapper) grpc.StreamServerInterceptor {
+func streamAuthInterceptor(
+	policies map[string]MethodPolicy, verifier Verifier, mapper contract.ErrorMapper, logger *slog.Logger,
+) grpc.StreamServerInterceptor {
 	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 		ctx := contract.ClearPrincipal(ss.Context())
 		policy, ok := policies[info.FullMethod]
@@ -657,7 +699,7 @@ func streamAuthInterceptor(policies map[string]MethodPolicy, verifier Verifier, 
 		md, _ := metadata.FromIncomingContext(ctx)
 		p, err := verifier(ctx, md)
 		if err != nil {
-			return authError(err, mapper)
+			return authError(ctx, logger, info.FullMethod, err, mapper)
 		}
 		if policy.Policy == contract.PolicyRequirePerm && !p.HasPerm(policy.Perm) {
 			return status.Error(codes.PermissionDenied, "permission denied")

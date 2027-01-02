@@ -41,6 +41,11 @@ func NewTxManager(opts ...TxManagerOption) (spi.TxManager, error) {
 }
 
 type txOptsKey struct{}
+type txOptsEntry struct {
+	db   *sql.DB
+	opts spi.TxOptions
+	prev *txOptsEntry
+}
 
 type sqlTxManager struct {
 	db      *sql.DB
@@ -61,14 +66,11 @@ func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(context.Context) er
 	if err := contract.ApplyOptions(&o, opts, "data: nil TxOption"); err != nil {
 		return err
 	}
-	if cur := sqltx.Current(ctx); cur != nil {
-		if sqltx.Executor(ctx, m.db) != cur {
-			return errors.New("data: cross-pool nested tx")
+	if cur, ok := sqltx.Executor(ctx, m.db).(*sql.Tx); ok && cur != nil {
+		if err := checkNestedTxOptions(ctx, m.db, o); err != nil {
+			return err
 		}
 		if !o.Savepoint {
-			if err := checkNestedTxOptions(ctx, o); err != nil {
-				return err
-			}
 			return fn(ctx)
 		}
 		sp := fmt.Sprintf("ggo_sp_%d", m.spSeq.Add(1))
@@ -89,13 +91,15 @@ func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(context.Context) er
 				return e
 			},
 			func() error { return fn(ctx) },
+			true,
 		)
 	}
 	tx, err := m.db.BeginTx(ctx, &sql.TxOptions{Isolation: mapIsolation(o.Isolation), ReadOnly: o.ReadOnly})
 	if err != nil {
 		return fmt.Errorf("data: begin: %w", err)
 	}
-	txCtx := context.WithValue(sqltx.WithTx(ctx, m.db, tx), txOptsKey{}, o)
+	prevOpts, _ := ctx.Value(txOptsKey{}).(*txOptsEntry)
+	txCtx := context.WithValue(sqltx.WithTx(ctx, m.db, tx), txOptsKey{}, &txOptsEntry{db: m.db, opts: o, prev: prevOpts})
 	return m.guard(
 		ctx,
 		func(context.Context) error { return tx.Rollback() },
@@ -106,6 +110,7 @@ func (m *sqlTxManager) WithinTx(ctx context.Context, fn func(context.Context) er
 			return tx.Commit()
 		},
 		func() error { return fn(txCtx) },
+		false,
 	)
 }
 
@@ -132,14 +137,21 @@ func mapIsolation(level spi.IsolationLevel) sql.IsolationLevel {
 	}
 }
 
-func checkNestedTxOptions(ctx context.Context, inner spi.TxOptions) error {
-	outer, hasOuter := ctx.Value(txOptsKey{}).(spi.TxOptions)
+func checkNestedTxOptions(ctx context.Context, db *sql.DB, inner spi.TxOptions) error {
+	var outer spi.TxOptions
+	hasOuter := false
+	for e, _ := ctx.Value(txOptsKey{}).(*txOptsEntry); e != nil; e = e.prev {
+		if e.db == db {
+			outer, hasOuter = e.opts, true
+			break
+		}
+	}
 	if !hasOuter {
 		if inner.Isolation != spi.IsolationDefault {
-			return fmt.Errorf("data: nested tx isolation %s requires savepoint", inner.Isolation)
+			return fmt.Errorf("data: nested tx isolation %s requires matching outer tx", inner.Isolation)
 		}
 		if inner.ReadOnly {
-			return errors.New("data: nested read-only tx requires savepoint")
+			return errors.New("data: nested read-only tx requires matching outer tx")
 		}
 		return nil
 	}
@@ -155,7 +167,9 @@ func checkNestedTxOptions(ctx context.Context, inner spi.TxOptions) error {
 	return nil
 }
 
-func (m *sqlTxManager) guard(ctx context.Context, rb func(context.Context) error, commit, fn func() error) error {
+func (m *sqlTxManager) guard(
+	ctx context.Context, rb func(context.Context) error, commit, fn func() error, rbOnCommitErr bool,
+) error {
 	defer func() {
 		if r := recover(); r != nil {
 			_ = m.rollbackTx(ctx, rb)
@@ -170,7 +184,7 @@ func (m *sqlTxManager) guard(ctx context.Context, rb func(context.Context) error
 		return err
 	}
 	if err := commit(); err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if rbOnCommitErr || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			_ = m.rollbackTx(ctx, rb)
 		}
 		return fmt.Errorf("data: commit: %w", err)

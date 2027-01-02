@@ -18,7 +18,7 @@ import (
 type WorkerTransport struct {
 	name       string
 	run        func(context.Context, <-chan struct{}) error
-	health     func(context.Context) error
+	logger     *slog.Logger
 	timeout    time.Duration
 	stop, done chan struct{}
 	once       sync.Once
@@ -43,14 +43,21 @@ func WithDrainTimeout(d time.Duration) WorkerOption {
 	return func(w *WorkerTransport) error { w.timeout = d; return nil }
 }
 
-// WithWorkerHealth sets the optional readiness hook for the worker.
-func WithWorkerHealth(fn func(context.Context) error) WorkerOption {
-	return func(w *WorkerTransport) error { w.health = fn; return nil }
+// WithWorkerLogger sets the logger used by WorkerTransport panic recovery logs.
+func WithWorkerLogger(l *slog.Logger) WorkerOption {
+	return contract.CheckedOption(l != nil, "host: worker logger must not be nil", func(w *WorkerTransport) {
+		w.logger = l
+	})
 }
 
 // NewWorkerTransport constructs a validated WorkerTransport.
 func NewWorkerTransport(opts ...WorkerOption) (*WorkerTransport, error) {
-	w := &WorkerTransport{health: noop, timeout: 10 * time.Second, stop: make(chan struct{}), done: make(chan struct{})}
+	w := &WorkerTransport{
+		logger:  slog.Default(),
+		timeout: 10 * time.Second,
+		stop:    make(chan struct{}),
+		done:    make(chan struct{}),
+	}
 	if err := contract.ApplyOptions(w, opts, "host: nil option"); err != nil {
 		return nil, err
 	}
@@ -63,9 +70,6 @@ func NewWorkerTransport(opts ...WorkerOption) (*WorkerTransport, error) {
 	if w.timeout <= 0 {
 		return nil, errors.New("host: worker drain timeout must be positive")
 	}
-	if w.health == nil {
-		return nil, errors.New("host: worker health hook must not be nil")
-	}
 	return w, nil
 }
 
@@ -75,8 +79,8 @@ func (w *WorkerTransport) Name() string { return w.name }
 // Role returns RoleWorker.
 func (w *WorkerTransport) Role() TransportRole { return RoleWorker }
 
-// Health executes the configured worker health probe.
-func (w *WorkerTransport) Health(ctx context.Context) error { return w.health(ctx) }
+// Health reports the worker as healthy.
+func (w *WorkerTransport) Health(context.Context) error { return nil }
 
 // Bind returns an in-process endpoint descriptor for the worker.
 func (w *WorkerTransport) Bind(context.Context) (EndpointAddr, error) {
@@ -97,7 +101,8 @@ func (w *WorkerTransport) Serve(ctx context.Context) (err error) {
 	defer context.AfterFunc(ctx, w.signal)()
 	defer func() {
 		if rec := recover(); rec != nil {
-			slog.ErrorContext(ctx, "worker panicked", "worker", w.name, "panic", rec, "stack", string(debug.Stack()))
+			w.logger.ErrorContext(ctx, "worker panicked",
+				"worker", w.name, "panic", rec, "stack", string(debug.Stack()))
 			err = fmt.Errorf("host: worker %s panicked: %v", w.name, rec)
 		}
 	}()

@@ -35,14 +35,22 @@ func (s *Snapshot) CheckResponse(method, path string, status int, mediaType stri
 	if best < 0 || ambiguous {
 		return fmt.Errorf("no unique operation for %s %s", method, path)
 	}
+	resolver := schemaResolver{maxDepth: 32}
+	if err := decodeObject(s.Raw, &resolver.doc); err != nil {
+		return err
+	}
 	var res response
 	code := strconv.Itoa(status)
 	for _, key := range []string{code, code[:1] + "XX", "default"} {
 		if raw, ok := op.Responses[key]; ok {
-			if err := json.Unmarshal(raw, &res); err != nil {
+			resolved, err := resolver.resolveRawRef(raw, "#/components/responses/")
+			if err != nil {
 				return fmt.Errorf("invalid response %d: %w", status, err)
 			}
-			return s.checkBody(method, mediaType, body, res)
+			if err := json.Unmarshal(resolved, &res); err != nil {
+				return fmt.Errorf("invalid response %d: %w", status, err)
+			}
+			return s.checkBody(method, mediaType, body, res, &resolver)
 		}
 	}
 	return fmt.Errorf("undeclared response status %d", status)
@@ -81,7 +89,7 @@ func matchRoutePattern(pattern string, segments []string) (int, bool) {
 	return literals*2 + exactBonus, true
 }
 
-func (s *Snapshot) checkBody(method, mediaType string, body []byte, res response) error {
+func (s *Snapshot) checkBody(method, mediaType string, body []byte, res response, resolver *schemaResolver) error {
 	if method == "HEAD" || len(res.Content) == 0 {
 		return nil
 	}
@@ -91,10 +99,6 @@ func (s *Snapshot) checkBody(method, mediaType string, body []byte, res response
 	}
 	if mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json") {
 		return nil
-	}
-	resolver := schemaResolver{maxDepth: 32}
-	if err := decodeObject(s.Raw, &resolver.doc); err != nil {
-		return err
 	}
 	schema, _, err := resolver.resolve(content.Schema)
 	if err != nil {

@@ -1,5 +1,6 @@
 // Package kafkabroker implements ordered, at-least-once Kafka consumption with
-// franz-go. The broker owns its producer, including one supplied by the caller.
+// franz-go. The broker closes only producers it creates; borrowed producers
+// remain owned by the caller.
 package kafkabroker
 
 import (
@@ -25,13 +26,16 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
+// Option configures a Kafka Broker.
 type Option func(*config) error
 type config struct {
 	name, group, dlq string
 	brokers          []string
+	producerOpts     []kgo.Opt
 	opts             []kgo.Opt
 	invokers         []spi.Middleware
 	producer         *kgo.Client
+	ownedProducer    bool
 	limit            int
 	log              *slog.Logger
 }
@@ -45,26 +49,49 @@ func option(ok bool, set func(*config)) Option {
 		return nil
 	}
 }
+
+// WithName overrides the component and transport name.
 func WithName(name string) Option {
 	return option(strings.TrimSpace(name) != "", func(c *config) { c.name = name })
 }
+
+// WithBrokers sets the Kafka seed broker addresses.
 func WithBrokers(brokers ...string) Option {
-	valid := len(brokers) > 0 && !slices.ContainsFunc(brokers, func(s string) bool { return strings.TrimSpace(s) == "" })
+	valid := len(brokers) > 0 && !slices.ContainsFunc(brokers, func(s string) bool {
+		return strings.TrimSpace(s) == ""
+	})
 	return option(valid, func(c *config) { c.brokers = slices.Clone(brokers) })
 }
+
+// WithClientOptions appends franz-go options applied to created clients.
 func WithClientOptions(opts ...kgo.Opt) Option {
-	return option(!slices.ContainsFunc(opts, func(o kgo.Opt) bool { return contract.IsNil(o) }), func(c *config) { c.opts = append(c.opts, opts...) })
+	valid := !slices.ContainsFunc(opts, func(o kgo.Opt) bool { return contract.IsNil(o) })
+	return option(valid, func(c *config) { c.opts = append(c.opts, opts...) })
 }
+
+// WithProducerClient borrows a caller-managed producer client. OnStop flushes
+// pending records but does not close a borrowed client.
 func WithProducerClient(cl *kgo.Client) Option {
-	return option(cl != nil, func(c *config) { c.producer = cl })
+	return option(cl != nil, func(c *config) {
+		c.producer = cl
+		c.ownedProducer = false
+	})
 }
+
+// WithConsumerGroup sets the default consumer group ID for subscriptions.
 func WithConsumerGroup(group string) Option {
 	return option(strings.TrimSpace(group) != "", func(c *config) { c.group = group })
 }
+
+// WithMaxInFlight limits concurrent partition workers across subscriptions.
 func WithMaxInFlight(n int) Option { return option(n > 0, func(c *config) { c.limit = n }) }
+
+// WithDLQTopic sets the dead-letter topic for rejected or exhausted messages.
 func WithDLQTopic(topic string) Option {
 	return option(strings.TrimSpace(topic) != "", func(c *config) { c.dlq = topic })
 }
+
+// WithLogger sets the structured logger used by the broker.
 func WithLogger(l *slog.Logger) Option { return option(l != nil, func(c *config) { c.log = l }) }
 
 // WithInvokerMiddleware installs SPI middleware invoked around Kafka message handlers.
@@ -89,6 +116,8 @@ func isSensitiveHeader(k string) bool {
 	}
 }
 
+// Broker implements spi.Publisher, spi.Subscriber, spi.DeliverySubscriber,
+// and host.Transport (RoleWorker) backed by Kafka.
 type Broker struct {
 	cfg      config
 	pulls    context.Context
@@ -98,25 +127,25 @@ type Broker struct {
 	idle     chan struct{}
 	workers  chan struct{}
 	once     sync.Once
+	stopWG   sync.WaitGroup
 	stopDone chan struct{}
 	closeErr error
 }
 
+// New constructs a validated Kafka Broker.
 func New(opts ...Option) (*Broker, error) {
 	c := config{name: "kafka", limit: 64, log: slog.Default()}
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, errors.New("kafka: nil option")
-		}
-		if err := opt(&c); err != nil {
-			return nil, err
-		}
+	if err := contract.ApplyOptions(&c, opts, "kafka: nil option"); err != nil {
+		return nil, err
 	}
 	if len(c.brokers) == 0 && c.producer == nil {
 		return nil, errors.New("kafka: seed brokers or producer required")
 	}
 	if c.producer != nil {
-		c.opts = slices.Concat(c.producer.Opts(), c.opts)
+		c.producerOpts = slices.Clone(c.producer.Opts())
+		c.ownedProducer = false
+	} else {
+		c.ownedProducer = true
 	}
 	if len(c.brokers) > 0 {
 		c.opts = append(c.opts, kgo.SeedBrokers(c.brokers...))
@@ -128,19 +157,37 @@ func New(opts ...Option) (*Broker, error) {
 		}
 		c.producer = cl
 	}
-	b := &Broker{cfg: c, idle: make(chan struct{}), stopDone: make(chan struct{}), workers: make(chan struct{}, c.limit)}
+	b := &Broker{
+		cfg:      c,
+		idle:     make(chan struct{}),
+		stopDone: make(chan struct{}),
+		workers:  make(chan struct{}, c.limit),
+	}
 	b.pulls, b.stop = context.WithCancel(context.Background())
 	return b, nil
 }
 
-func (b *Broker) Client() *kgo.Client               { return b.cfg.producer }
+// Client returns the broker's underlying franz-go producer client.
+func (b *Broker) Client() *kgo.Client { return b.cfg.producer }
+
+// AsWorkerTransport returns the broker as a host.Transport with RoleWorker.
 func (b *Broker) AsWorkerTransport() host.Transport { return b }
-func (b *Broker) Health(ctx context.Context) error  { return b.Client().Ping(ctx) }
-func (b *Broker) Name() string                      { return b.cfg.name }
-func (b *Broker) Role() host.TransportRole          { return host.RoleWorker }
+
+// Health pings the Kafka cluster using the producer client.
+func (b *Broker) Health(ctx context.Context) error { return b.Client().Ping(ctx) }
+
+// Name returns the configured broker component name.
+func (b *Broker) Name() string { return b.cfg.name }
+
+// Role returns host.RoleWorker.
+func (b *Broker) Role() host.TransportRole { return host.RoleWorker }
+
+// Bind verifies connectivity and returns the Kafka endpoint descriptor.
 func (b *Broker) Bind(ctx context.Context) (host.EndpointAddr, error) {
 	return host.EndpointAddr{Protocol: "kafka", Addr: b.cfg.name}, b.Health(ctx)
 }
+
+// Serve blocks until ctx is canceled or the broker begins draining.
 func (b *Broker) Serve(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
@@ -177,11 +224,15 @@ func (b *Broker) end() {
 	}
 }
 
+// Drain stops accepting new work and flushes pending messages, delegating to OnStop.
 func (b *Broker) Drain(ctx context.Context) error { return b.OnStop(ctx) }
+
+// OnStop waits for active operations to drain, flushes pending records, and
+// closes the producer client only when this broker created it.
 func (b *Broker) OnStop(ctx context.Context) error {
 	b.once.Do(func() {
 		b.signal()
-		go func() {
+		b.stopWG.Go(func() {
 			defer close(b.stopDone)
 			defer func() {
 				if rec := recover(); rec != nil {
@@ -193,8 +244,10 @@ func (b *Broker) OnStop(ctx context.Context) error {
 			flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			b.closeErr = b.Client().Flush(flushCtx)
-			b.Client().Close()
-		}()
+			if b.cfg.ownedProducer {
+				b.Client().Close()
+			}
+		})
 	})
 	select {
 	case <-b.stopDone:
@@ -204,6 +257,7 @@ func (b *Broker) OnStop(ctx context.Context) error {
 	}
 }
 
+// Publish synchronously produces m to Kafka with CloudEvents headers.
 func (b *Broker) Publish(ctx context.Context, m spi.Message) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -230,7 +284,14 @@ func (b *Broker) send(ctx context.Context, m spi.Message) error {
 	h["ce-type"] = cmp.Or(m.Type, h["ce-type"], m.Topic)
 	h["ce-source"] = cmp.Or(m.Source, h["ce-source"], "/"+b.cfg.name)
 	h["ce-time"] = m.Time.Format(time.RFC3339Nano)
-	for k, v := range map[string]string{"ce-id": m.ID, "ce-subject": m.Subject, "content-type": m.ContentType, "ce-idempotencykey": m.IdempotencyKey, "traceparent": m.TraceParent} {
+	headers := map[string]string{
+		"ce-id":             m.ID,
+		"ce-subject":        m.Subject,
+		"content-type":      m.ContentType,
+		"ce-idempotencykey": m.IdempotencyKey,
+		"traceparent":       m.TraceParent,
+	}
+	for k, v := range headers {
 		if v != "" {
 			h[k] = v
 		}
@@ -267,6 +328,7 @@ const (
 	rejected
 )
 
+// Message returns the decoded Kafka message.
 func (d *delivery) Message() spi.Message { return d.msg }
 func (d *delivery) settle(ctx context.Context, state uint32) error {
 	if err := ctx.Err(); err != nil {
@@ -279,6 +341,8 @@ func (d *delivery) settle(ctx context.Context, state uint32) error {
 // Ack marks the offset as committable. The poll loop commits each partition's
 // contiguous acknowledged prefix synchronously before permitting rebalances.
 func (d *delivery) Ack(ctx context.Context) error { return d.settle(ctx, acked) }
+
+// Nack schedules retry when requeue is true, or rejects to the DLQ otherwise.
 func (d *delivery) Nack(ctx context.Context, requeue bool) error {
 	if requeue {
 		return d.settle(ctx, retry)
@@ -286,6 +350,7 @@ func (d *delivery) Nack(ctx context.Context, requeue bool) error {
 	return d.settle(ctx, rejected)
 }
 
+// Subscribe consumes messages from topic with automatic Ack on nil error.
 func (b *Broker) Subscribe(ctx context.Context, topic string, fn func(context.Context, spi.Message) error) error {
 	if fn == nil {
 		return errors.New("kafka: nil handler")
@@ -313,9 +378,16 @@ const (
 	maxPartitionBackoff = time.Second
 )
 
-func consumerClientOpts(base []kgo.Opt, group, topic string) []kgo.Opt {
-	out := make([]kgo.Opt, 0, len(base)+4)
-	for _, opt := range base {
+func consumerClientOpts(producerOpts, extraOpts []kgo.Opt, group, topic string) []kgo.Opt {
+	out := make([]kgo.Opt, 0, len(producerOpts)+len(extraOpts)+4)
+	for _, opt := range producerOpts {
+		switch opt.(type) {
+		case kgo.ProducerOpt, kgo.ConsumerOpt, kgo.GroupOpt:
+			continue
+		}
+		out = append(out, opt)
+	}
+	for _, opt := range extraOpts {
 		if _, isProducerOnly := opt.(kgo.ProducerOpt); isProducerOnly {
 			continue
 		}
@@ -351,18 +423,20 @@ func (b *Broker) invoke(ctx context.Context, msg spi.Message, fn spi.Invoker, re
 	return err
 }
 
-func (b *Broker) SubscribeDelivery(ctx context.Context, topic string, fn func(context.Context, spi.Delivery) error, opts ...spi.SubscribeOption) error {
+// SubscribeDelivery consumes messages from topic with explicit Ack/Nack settlement.
+func (b *Broker) SubscribeDelivery(
+	ctx context.Context,
+	topic string,
+	fn func(context.Context, spi.Delivery) error,
+	opts ...spi.SubscribeOption,
+) error {
 	if topic == "" || fn == nil {
 		return errors.New("kafka: topic and handler required")
 	}
+	ctx = contract.ClearPrincipal(ctx)
 	o := spi.SubscribeOptions{ConsumerGroup: cmp.Or(b.cfg.group, b.cfg.name), Concurrency: 1, Prefetch: 16}
-	for _, opt := range opts {
-		if opt == nil {
-			return errors.New("kafka: nil subscription option")
-		}
-		if err := opt(&o); err != nil {
-			return err
-		}
+	if err := contract.ApplyOptions(&o, opts, "kafka: nil subscription option"); err != nil {
+		return err
 	}
 	if o.ConsumerGroup == "" || o.Concurrency < 1 || o.Prefetch < 1 {
 		return errors.New("kafka: invalid subscription")
@@ -374,7 +448,7 @@ func (b *Broker) SubscribeDelivery(ctx context.Context, topic string, fn func(co
 	pull, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(b.pulls, cancel)()
-	clientOpts := consumerClientOpts(b.cfg.opts, o.ConsumerGroup, topic)
+	clientOpts := consumerClientOpts(b.cfg.producerOpts, b.cfg.opts, o.ConsumerGroup, topic)
 	var assignMu sync.Mutex
 	assigned := make(map[topicPartition]struct{})
 	paused := make(map[topicPartition]time.Time)
@@ -561,8 +635,11 @@ func (b *Broker) process(
 	fn func(context.Context, spi.Delivery) error,
 	limit int,
 ) (map[string]map[int32]kgo.EpochOffset, []topicPartition, error) {
-	groups := make(map[int32][]*kgo.Record)
-	fs.EachRecord(func(r *kgo.Record) { groups[r.Partition] = append(groups[r.Partition], r) })
+	groups := make(map[topicPartition][]*kgo.Record)
+	fs.EachRecord(func(r *kgo.Record) {
+		tp := topicPartition{topic: r.Topic, partition: r.Partition}
+		groups[tp] = append(groups[tp], r)
+	})
 	slots := make(chan struct{}, min(limit, len(groups)))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -581,10 +658,10 @@ func (b *Broker) process(
 			<-slots
 			continue
 		}
+		var err error
+		var prefix *kgo.Record
+		var retryRec *kgo.Record
 		wg.Go(func() {
-			var err error
-			var prefix *kgo.Record
-			var retryRec *kgo.Record
 			defer func() {
 				if rec := recover(); rec != nil {
 					b.cfg.log.ErrorContext(ctx, "kafka: worker panic", "panic", rec, "stack", string(debug.Stack()))
@@ -651,7 +728,11 @@ func (b *Broker) isStopping(ctx context.Context) bool {
 	return ctx.Err() != nil || b.pulls.Err() != nil
 }
 
-func (b *Broker) handle(ctx context.Context, r *kgo.Record, fn func(context.Context, spi.Delivery) error) (advance, retryLater bool, err error) {
+func (b *Broker) handle(
+	ctx context.Context,
+	r *kgo.Record,
+	fn func(context.Context, spi.Delivery) error,
+) (advance, retryLater bool, err error) {
 	for attempt := 0; ; attempt++ {
 		d := &delivery{msg: decode(r)}
 		callErr := func() (err error) {
@@ -683,7 +764,9 @@ func (b *Broker) handle(ctx context.Context, r *kgo.Record, fn func(context.Cont
 			return b.deadLetterOrSkip(ctx, r, callErr)
 		}
 		if state == 0 && callErr == nil {
-			return false, false, fmt.Errorf("kafka: unsettled %s[%d] offset %d", r.Topic, r.Partition, r.Offset)
+			b.cfg.log.ErrorContext(ctx, "kafka: unsettled delivery returned nil error, rewinding partition",
+				"topic", r.Topic, "partition", r.Partition, "offset", r.Offset)
+			return false, true, nil
 		}
 		if attempt < 2 {
 			select {
@@ -707,20 +790,23 @@ func (b *Broker) handle(ctx context.Context, r *kgo.Record, fn func(context.Cont
 	}
 }
 
-func (b *Broker) deadLetterOrSkip(ctx context.Context, r *kgo.Record, cause error) (advance, retryLater bool, err error) {
+func (b *Broker) deadLetterOrSkip(
+	ctx context.Context,
+	r *kgo.Record,
+	cause error,
+) (advance, retryLater bool, err error) {
 	if b.isStopping(ctx) {
 		return false, false, nil
 	}
 	if b.cfg.dlq == "" || r.Topic == b.cfg.dlq {
-		if cause != nil {
-			b.cfg.log.WarnContext(ctx, "kafka: rejected message skipped without DLQ",
-				"topic", r.Topic, "partition", r.Partition, "offset", r.Offset, "error", cause)
-		}
+		b.cfg.log.WarnContext(ctx, "kafka: rejected message skipped without DLQ",
+			"topic", r.Topic, "partition", r.Partition, "offset", r.Offset, "error", cause)
 		return true, false, nil
 	}
 	dead := decode(r)
 	dead.Topic = b.cfg.dlq
 	dead.Headers["x-original-topic"] = r.Topic
+	dead.Type = cmp.Or(dead.Type, dead.Headers["ce-type"], r.Topic)
 	if sendErr := b.send(ctx, dead); sendErr != nil {
 		if b.isStopping(ctx) {
 			return false, false, nil

@@ -204,11 +204,11 @@ python3 -B -m unittest discover -s evals -p '*_test.py'
 
 本机 v3 执行器使用 macOS 的 `sandbox-exec` 与 APFS 写时复制。预热只在可信副本进行，各样本单独复制 Go 编译缓存。模型命令默认断网。仅题集登记的精确验证命令和探针可启用本机 IPv4 TCP。Darwin 的 localhost 规则仍可能允许通配监听，固定验证命令也会运行样本中的代码。请在受控开发机运行。其他系统可执行校准器和统计脚本，在线执行器缺少隔离能力会退出。模型只接收任务所需的仓库内容与工具输出，副本排除 `.env`、评测答案和历史结果。原始记录保留在忽略目录内。
 
-在线评测会向配置的模型服务发送提示词和工具结果，并消耗额度。当前活动题集为 19 题（`tasks_v3.json`）；下方历史 v1.6.0 存档窗口仍保留 21 题 × 2 组 × 5 轮 = 105 对（含已退役 `T14a`/`T14b`），沿用 S 级每样本 120,000、M 级 250,000 tokens。每次请求返回后检查用量，最后一次回复可能超出预算。达到上限的样本保留并标注。复跑时匹配的已完成样本可跳过。传输错误、审计失败或配对缺失时禁止发布结论。注意：`evals/paired.py` 仅将第 59–60 行的任务数守卫从 `21` 调整为 `19` 以对齐已退役的 `T14a`/`T14b`，全部统计检验与 ROI 门禁阈值相对 `f5a9868` 保持字节级不变。
+在线评测会向配置的模型服务发送提示词和工具结果，并消耗额度。当前活动题集为 19 题（`tasks_v3.json`；原已退役 `T14a`/`T14b` 的 40 个样本与日志已移至 `evals/results-v3/archived-t14/`），`evals/results-v3/` 活动窗口为 19 题 × 2 组 × 5 轮 = 95 对，沿用 S 级每样本 120,000、M 级 250,000 tokens。每次请求返回后检查用量，最后一次回复可能超出预算。达到上限的样本保留并标注。复跑时匹配的已完成样本可跳过。传输错误、审计失败或配对缺失时禁止发布结论。注意：`evals/paired.py` 仅将第 59–60 行的任务数守卫从 `21` 调整为 `19` 以对齐已退役的 `T14a`/`T14b`，全部统计检验与 ROI 门禁阈值相对 `f5a9868` 保持字节级不变。
 
 ```sh
 python3 evals/runner.py --protocol v3 --tasks evals/tasks_v3.json --out evals/results-v3 --rounds 5 --workers 3 --channel glm --thinking off
-python3 evals/summarize.py --protocol v3 --input evals/results-v3 --rounds 5 --require-pairs 105 --tie-epsilon 0.05 --require-gates --out evals/baseline-v3.md
+python3 evals/summarize.py --protocol v3 --input evals/results-v3 --rounds 5 --require-pairs 95 --tie-epsilon 0.05 --require-gates --out evals/baseline-v3.md
 ```
 
 ### 统计和判定

@@ -50,7 +50,9 @@ func readHeaders(r workflow.HeaderReader) (business.WorkflowEnvelope, error) {
 	var p actor
 	for _, f := range headerFields(&in, &p) {
 		payload, ok := r.Get(f.name)
-		if !ok || payload == nil || len(payload.Data) > 8192 || converter.GetDefaultDataConverter().FromPayload(payload, f.value) != nil {
+		invalid := !ok || payload == nil || len(payload.Data) > 8192 ||
+			converter.GetDefaultDataConverter().FromPayload(payload, f.value) != nil
+		if invalid {
 			return in, errors.New("invalid workflow header " + f.name)
 		}
 	}

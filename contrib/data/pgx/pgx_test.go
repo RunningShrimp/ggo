@@ -190,34 +190,32 @@ func TestConcurrentEnsurePoolClosesDuplicates(t *testing.T) {
 	var wg sync.WaitGroup
 	got := make([]poolIface, 4)
 	for i := range got {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
+		idx := i
+		wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("ensurePool[%d] panic: %v", idx, r)
+				}
+			}()
 			p, err := mgr.ensurePool(context.Background())
 			if err != nil {
 				t.Errorf("ensurePool[%d]: %v", idx, err)
 			}
 			got[idx] = p
-		}(i)
+		})
 	}
 	close(start)
 	wg.Wait()
 
-	// All callers must receive the exact same surviving pool, and all duplicates must be closed.
+	// Singleflight must construct exactly one pool instance shared by all callers.
+	if len(created) != 1 {
+		t.Fatalf("expected 1 pool created via singleflight, got %d", len(created))
+	}
 	survivor := got[0]
 	for i, p := range got {
 		if p != survivor {
 			t.Fatalf("caller %d received a different pool instance", i)
 		}
-	}
-	closedCount := 0
-	for _, fp := range created {
-		if fp.closed.Load() {
-			closedCount++
-		}
-	}
-	if closedCount != len(created)-1 {
-		t.Fatalf("expected %d closed duplicate pools, got %d (created=%d)", len(created)-1, closedCount, len(created))
 	}
 }
 
@@ -248,12 +246,18 @@ func TestNestedTxRejectsStricterOptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error for compatible nesting: %v", err)
 	}
-	// Default nested tx inside read-only outer tx must still succeed.
+	// Read-write inner tx inside read-only outer tx must fail closed (with and without savepoint).
 	err = mgr.WithinTx(t.Context(), func(ctx context.Context) error {
-		return mgr.WithinTx(ctx, func(context.Context) error { return nil })
+		if err := mgr.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithReadOnly(false)); err == nil {
+			t.Fatal("expected read-write nested inside read-only rejected")
+		}
+		if err := mgr.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithReadOnly(false), spi.WithSavepoint(true)); err == nil {
+			t.Fatal("expected read-write savepoint nested inside read-only rejected")
+		}
+		return mgr.WithinTx(ctx, func(context.Context) error { return nil }, spi.WithReadOnly(true))
 	}, spi.WithReadOnly(true))
 	if err != nil {
-		t.Fatalf("unexpected error inside read-only outer tx: %v", err)
+		t.Fatalf("unexpected error for matching read-only nesting: %v", err)
 	}
 	// Any non-default isolation differing from outer must be rejected (matches kit/data).
 	err = mgr.WithinTx(t.Context(), func(ctx context.Context) error {
@@ -473,21 +477,105 @@ func TestNilContextAndPoolTuningOptions(t *testing.T) {
 
 func TestMapIsoLevel(t *testing.T) {
 	cases := []struct {
-		level spi.IsolationLevel
-		want  pgx.TxIsoLevel
+		level   spi.IsolationLevel
+		want    pgx.TxIsoLevel
+		wantErr bool
 	}{
-		{spi.IsolationDefault, ""},
-		{spi.IsolationReadUncommitted, pgx.ReadUncommitted},
-		{spi.IsolationReadCommitted, pgx.ReadCommitted},
-		{spi.IsolationWriteCommitted, ""},
-		{spi.IsolationRepeatableRead, pgx.RepeatableRead},
-		{spi.IsolationSnapshot, ""},
-		{spi.IsolationSerializable, pgx.Serializable},
-		{spi.IsolationLinearizable, pgx.Serializable},
+		{spi.IsolationDefault, "", false},
+		{spi.IsolationReadUncommitted, pgx.ReadUncommitted, false},
+		{spi.IsolationReadCommitted, pgx.ReadCommitted, false},
+		{spi.IsolationWriteCommitted, "", true},
+		{spi.IsolationRepeatableRead, pgx.RepeatableRead, false},
+		{spi.IsolationSnapshot, pgx.RepeatableRead, false},
+		{spi.IsolationSerializable, pgx.Serializable, false},
+		{spi.IsolationLinearizable, pgx.Serializable, false},
 	}
 	for _, tc := range cases {
-		if got := mapIsoLevel(tc.level); got != tc.want {
+		got, err := mapIsoLevel(tc.level)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("mapIsoLevel(%s) err=%v wantErr=%v", tc.level, err, tc.wantErr)
+		}
+		if got != tc.want {
 			t.Errorf("mapIsoLevel(%s) = %q, want %q", tc.level, got, tc.want)
 		}
+	}
+}
+
+type releaseFailTx struct {
+	fakeTx
+	rbCalled      bool
+	rbHasDeadline bool
+}
+
+func (t *releaseFailTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+	t.execs = append(t.execs, sql)
+	if strings.HasPrefix(sql, "RELEASE SAVEPOINT") {
+		return pgconn.CommandTag{}, errors.New("release failed")
+	}
+	return pgconn.CommandTag{}, nil
+}
+
+func (t *releaseFailTx) Rollback(ctx context.Context) error {
+	t.rbCalled = true
+	_, t.rbHasDeadline = ctx.Deadline()
+	return nil
+}
+
+type deadlinePingPool struct {
+	fakePool
+	hasDeadline bool
+}
+
+func (p *deadlinePingPool) Ping(ctx context.Context) error {
+	_, p.hasDeadline = ctx.Deadline()
+	return nil
+}
+
+func TestInvalidDSNHealthTimeoutCommitAndReleaseSavepointRollback(t *testing.T) {
+	if _, err := New(WithDSN("://bad dsn")); err == nil {
+		t.Fatal("expected invalid DSN rejected in New")
+	}
+
+	dp := &deadlinePingPool{}
+	mHealth, err := New(withPool(dp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mHealth.Health(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !dp.hasDeadline {
+		t.Fatal("expected Health to apply a default timeout deadline")
+	}
+
+	// Non-canceled Commit error must still trigger Rollback with a deadline.
+	cfTx := &commitFailTx{commitErr: errors.New("serialization failure")}
+	mCommit, err := New(withPool(&singleTxPool{tx: cfTx}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mCommit.WithinTx(t.Context(), func(context.Context) error { return nil }); err == nil {
+		t.Fatal("expected commit failure")
+	}
+	if !cfTx.rbCalled || !cfTx.rbHasDeadline {
+		t.Fatalf("expected rollback on any commit failure, got called=%t deadline=%t", cfTx.rbCalled, cfTx.rbHasDeadline)
+	}
+
+	// Failed RELEASE SAVEPOINT must trigger Rollback with a deadline.
+	rfTx := &releaseFailTx{}
+	mRel, err := New(withPool(&singleTxPool{tx: rfTx}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = mRel.WithinTx(t.Context(), func(txCtx context.Context) error {
+		return mRel.WithinTx(txCtx, func(context.Context) error { return nil }, spi.WithSavepoint(true))
+	})
+	if !rfTx.rbCalled || !rfTx.rbHasDeadline {
+		t.Fatalf("expected rollback on failed RELEASE SAVEPOINT, got called=%t deadline=%t", rfTx.rbCalled, rfTx.rbHasDeadline)
+	}
+
+	// Unsupported IsolationWriteCommitted must fail in WithinTx.
+	if err := mHealth.WithinTx(t.Context(), func(context.Context) error { return nil }, spi.WithIsolation(spi.IsolationWriteCommitted)); err == nil {
+		t.Fatal("expected IsolationWriteCommitted rejected in WithinTx")
 	}
 }

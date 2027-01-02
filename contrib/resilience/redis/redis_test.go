@@ -176,6 +176,13 @@ func TestNewRejectsEmissionAndBurstOverflow(t *testing.T) {
 	if _, err := New(WithRate(1), WithBurst(math.MaxInt), withClient(&fakeRedis{})); err == nil {
 		t.Fatal("expected error for huge burst overflowing int64")
 	}
+	// Exceeds 365-day Lua 5.1 exact-integer precision horizon.
+	if _, err := New(WithRate(1e-8), WithBurst(1), withClient(&fakeRedis{})); err == nil {
+		t.Fatal("expected error for rate exceeding Lua 5.1 precision horizon")
+	}
+	if _, err := New(WithRate(1), WithBurst(366*24*3600), withClient(&fakeRedis{})); err == nil {
+		t.Fatal("expected error for burst exceeding Lua 5.1 precision horizon")
+	}
 }
 
 func TestLimiterDoesNotCloseBorrowedClientOnStop(t *testing.T) {

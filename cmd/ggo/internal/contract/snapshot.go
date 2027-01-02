@@ -22,11 +22,14 @@ const (
 	Deadline         = 5 * time.Second
 )
 
+// Error reports contract validation or snapshot loading refusals.
 type Error struct{ Msg string }
 
+// Error returns the underlying refusal message.
 func (e *Error) Error() string        { return e.Msg }
 func refuse(f string, a ...any) error { return &Error{Msg: fmt.Sprintf(f, a...)} }
 
+// LoadOptions configures root confinement and auth strictness when loading a snapshot.
 type LoadOptions struct {
 	Root                                        string
 	AllowIncompleteAuth, RequireDeclaredSchemes bool
@@ -59,6 +62,7 @@ type Operation struct {
 	Parameters  []Parameter                `json:"parameters"`
 }
 
+// Snapshot holds a parsed OpenAPI 3.1.0 document and indexed operations.
 type Snapshot struct {
 	resolver     schemaResolver
 	OpenAPI      string                                `json:"openapi"`
@@ -72,6 +76,7 @@ type Snapshot struct {
 	Ops map[string]map[string]Operation `json:"-"`
 }
 
+// Endpoint summarizes an operation's auth scheme, permissions, and success codes.
 type Endpoint struct {
 	Method       string   `json:"method"`
 	Path         string   `json:"path"`
@@ -81,6 +86,7 @@ type Endpoint struct {
 	Incomplete   string   `json:"incomplete,omitempty"`
 }
 
+// Security extracts a single supported OpenAPI security scheme and scopes.
 func Security(sec []map[string][]string) (string, []string, bool) {
 	if len(sec) == 0 {
 		return "", nil, sec != nil
@@ -93,6 +99,7 @@ func Security(sec []map[string][]string) (string, []string, bool) {
 	return "", nil, false
 }
 
+// ResolveConfined resolves path and verifies it remains inside root when non-empty.
 func ResolveConfined(root, path string) (string, string, error) {
 	if path == "" {
 		return "", "", fmt.Errorf("snapshot path is required")
@@ -155,6 +162,7 @@ func readSnapshot(path, root string, out any) ([]byte, fs.FileInfo, error) {
 	return raw, fi, nil
 }
 
+// Load reads, validates, and indexes an OpenAPI 3.1.0 snapshot file.
 func Load(path string, opt LoadOptions) (*Snapshot, []Endpoint, fs.FileInfo, error) {
 	start := time.Now()
 	var doc Snapshot

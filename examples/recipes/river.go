@@ -65,5 +65,9 @@ func riverTransport(client *river.Client[pgx.Tx]) (*host.WorkerTransport, error)
 		defer cancel()
 		return client.Stop(drain)
 	}
-	return host.NewWorkerTransport(host.WithWorkerName("river"), host.WithWorkerRun(run), host.WithDrainTimeout(15*time.Second))
+	return host.NewWorkerTransport(
+		host.WithWorkerName("river"),
+		host.WithWorkerRun(run),
+		host.WithDrainTimeout(15*time.Second),
+	)
 }

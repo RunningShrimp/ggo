@@ -55,23 +55,17 @@ type retryCfg struct {
 
 // WithMaxAttempts sets the maximum number of attempts including the initial call.
 func WithMaxAttempts(n int) RetryOption {
-	return contract.CheckedOption(n >= 1, "resilience: maxAttempts < 1", func(c *retryCfg) {
-		c.maxAttempts = n
-	})
+	return contract.CheckedOption(n >= 1, "resilience: maxAttempts < 1", func(c *retryCfg) { c.maxAttempts = n })
 }
 
 // WithBaseDelay sets the initial exponential backoff upper bound.
 func WithBaseDelay(d time.Duration) RetryOption {
-	return contract.CheckedOption(d >= 0, "resilience: baseDelay < 0", func(c *retryCfg) {
-		c.baseDelay = d
-	})
+	return contract.CheckedOption(d >= 0, "resilience: baseDelay < 0", func(c *retryCfg) { c.baseDelay = d })
 }
 
 // WithMaxDelay sets the maximum exponential backoff upper bound.
 func WithMaxDelay(d time.Duration) RetryOption {
-	return contract.CheckedOption(d >= 0, "resilience: maxDelay < 0", func(c *retryCfg) {
-		c.maxDelay = d
-	})
+	return contract.CheckedOption(d >= 0, "resilience: maxDelay < 0", func(c *retryCfg) { c.maxDelay = d })
 }
 
 // WithIdempotent explicitly declares that the retried operation is safe to retry.
@@ -188,25 +182,18 @@ type OutboundOption func(*outboundRT) error
 
 // WithOutboundBreaker wraps each attempt with b.
 func WithOutboundBreaker(b *CircuitBreaker) OutboundOption {
-	return func(rt *outboundRT) error {
-		rt.breaker = b
-		return nil
-	}
+	return func(rt *outboundRT) error { rt.breaker = b; return nil }
 }
 
 // WithAttemptTimeout sets a per-attempt deadline applied to each upstream RoundTrip.
 func WithAttemptTimeout(d time.Duration) OutboundOption {
-	return contract.CheckedOption(d > 0, "resilience: attemptTimeout <= 0", func(rt *outboundRT) {
-		rt.attemptTimeout = d
-	})
+	return contract.CheckedOption(d > 0, "resilience: attemptTimeout <= 0", func(rt *outboundRT) { rt.attemptTimeout = d })
 }
 
 // WithMinRemainingBudget fails fast with context.DeadlineExceeded when less than d remains
 // before any attempt starts.
 func WithMinRemainingBudget(d time.Duration) OutboundOption {
-	return contract.CheckedOption(d >= 0, "resilience: minRemainingBudget < 0", func(rt *outboundRT) {
-		rt.minBudget = d
-	})
+	return contract.CheckedOption(d >= 0, "resilience: minRemainingBudget < 0", func(rt *outboundRT) { rt.minBudget = d })
 }
 
 // WithOutboundRetry configures retries for idempotent HTTP requests.
@@ -344,7 +331,11 @@ func (rt *outboundRT) RoundTrip(req *http.Request) (*http.Response, error) {
 			err = do(aCtx)
 		}
 		if statusErr != nil && errors.Is(err, statusErr) {
-			if isRetryStatus(statusErr.StatusCode) && canRetry && attempt < rt.retryCfg.maxAttempts {
+			shouldRetry := isRetryStatus(statusErr.StatusCode)
+			if rt.retryCfg.isRetryable != nil {
+				shouldRetry = rt.retryCfg.isRetryable(statusErr)
+			}
+			if shouldRetry && canRetry && attempt < rt.retryCfg.maxAttempts {
 				if resp.Body != nil {
 					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 					_ = resp.Body.Close()
@@ -356,7 +347,11 @@ func (rt *outboundRT) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		if err == nil && cancel != nil && resp != nil && resp.Body != nil {
 			keep = true
-			resp.Body = cancelBody{ReadCloser: resp.Body, cancel: cancel}
+			if rw, ok := resp.Body.(io.ReadWriteCloser); ok && resp.StatusCode == http.StatusSwitchingProtocols {
+				resp.Body = cancelRWBody{ReadWriteCloser: rw, cancel: cancel}
+			} else {
+				resp.Body = cancelBody{ReadCloser: resp.Body, cancel: cancel}
+			}
 		}
 		return err
 	}
@@ -366,11 +361,11 @@ func (rt *outboundRT) RoundTrip(req *http.Request) (*http.Response, error) {
 		return resp, unwrapNoRetry(exec(parentCtx, 1))
 	}
 	err := retryLoop(parentCtx, exec, rt.retryCfg, func(err error) bool {
-		if se, ok := errors.AsType[*HTTPStatusError](err); ok {
-			return isRetryStatus(se.StatusCode)
-		}
 		if rt.retryCfg.isRetryable != nil {
 			return rt.retryCfg.isRetryable(err)
+		}
+		if se, ok := errors.AsType[*HTTPStatusError](err); ok {
+			return isRetryStatus(se.StatusCode)
 		}
 		return isTransientTransportErr(parentCtx, err)
 	})
@@ -384,6 +379,17 @@ type cancelBody struct {
 
 func (b cancelBody) Close() error {
 	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
+}
+
+type cancelRWBody struct {
+	io.ReadWriteCloser
+	cancel context.CancelFunc
+}
+
+func (b cancelRWBody) Close() error {
+	err := b.ReadWriteCloser.Close()
 	b.cancel()
 	return err
 }

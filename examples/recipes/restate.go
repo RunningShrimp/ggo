@@ -39,13 +39,18 @@ func restateError(err error) error {
 	return restate.ToRetryableError(safe, status)
 }
 
-func receiptHandler(authorizeAndSend func(context.Context, string) error) restate.ServiceHandlerFn[business.WorkflowEnvelope, bool] {
+func receiptHandler(
+	authorizeAndSend func(context.Context, string) error,
+) restate.ServiceHandlerFn[business.WorkflowEnvelope, bool] {
 	return func(ctx restate.Context, in business.WorkflowEnvelope) (bool, error) {
 		if err := validate(in); err != nil {
 			return false, restateError(err)
 		}
 		r := ctx.Request()
-		if r == nil || r.Headers == nil || r.IdempotencyKey != in.IdempotencyKey || r.Headers.Get("traceparent") != in.TraceParent {
+		badReq := r == nil || r.Headers == nil ||
+			r.IdempotencyKey != in.IdempotencyKey ||
+			r.Headers.Get("traceparent") != in.TraceParent
+		if badReq {
 			return false, restateError(contract.NewError(contract.KindInvalidArgument, "", "ingress mismatch"))
 		}
 		return restate.Run(ctx, func(run restate.RunContext) (bool, error) {

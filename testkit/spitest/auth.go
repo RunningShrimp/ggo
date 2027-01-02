@@ -121,6 +121,13 @@ func TestAuthenticator(t *testing.T, factory func(t *testing.T) (contract.Authen
 		)
 		for range workers {
 			wg.Go(func() {
+				defer func() {
+					if r := recover(); r != nil {
+						mu.Lock()
+						errs = append(errs, fmt.Errorf("auth worker panic: %v", r))
+						mu.Unlock()
+					}
+				}()
 				<-start
 				p, err := auth.Authenticate(ctx, cloneCredentials(valid))
 				if err != nil {

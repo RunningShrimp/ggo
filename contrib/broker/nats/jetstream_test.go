@@ -140,6 +140,11 @@ func TestDeliverySettlesOnce(t *testing.T) {
 			var wg sync.WaitGroup
 			for range 32 {
 				wg.Go(func() {
+					defer func() {
+						if r := recover(); r != nil {
+							t.Errorf("settle panic: %v", r)
+						}
+					}()
 					var err error
 					if action == "ack" {
 						err = d.Ack(t.Context())
@@ -416,9 +421,15 @@ func TestJetStreamCanceledConsumeNaksDroppedMessage(t *testing.T) {
 	b.js = &probeJS{consumer: handlerCaptureConsumer{onMsg: onMsg}}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("subscribe panic: %v", r)
+			}
+		}()
 		done <- b.SubscribeDelivery(ctx, "orders", func(context.Context, spi.Delivery) error { return nil })
-	}()
+	})
 	h := <-onMsg
 	cancel()
 	raw := &probeMsg{delivered: 1}
@@ -429,6 +440,7 @@ func TestJetStreamCanceledConsumeNaksDroppedMessage(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+	wg.Wait()
 }
 
 func TestJetStreamValidateResolvedOptionsBeforeIO(t *testing.T) {
@@ -480,14 +492,15 @@ func TestJetStreamDrainWithoutCancelingComponent(t *testing.T) {
 	ctx, stop := context.WithTimeout(t.Context(), time.Second)
 	defer stop()
 	done := make(chan error, 1)
-	go func() {
+	var wg sync.WaitGroup
+	wg.Go(func() {
 		defer func() {
-			if rec := recover(); rec != nil {
+			if v := recover(); v != nil {
 				done <- errors.New("subscription panic")
 			}
 		}()
 		done <- b.SubscribeDelivery(comp, "orders", func(context.Context, spi.Delivery) error { return nil }, spi.WithConcurrency(3))
-	}()
+	})
 	for range 3 {
 		select {
 		case w := <-started:
@@ -513,6 +526,7 @@ func TestJetStreamDrainWithoutCancelingComponent(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	wg.Wait()
 	if comp.Err() != nil || js.consumerCfg.MaxDeliver != 5 || js.consumerCfg.MaxAckPending != 16 {
 		t.Fatal("component canceled prematurely or invalid consumer defaults")
 	}
@@ -636,11 +650,17 @@ func TestJetStreamTransientDLQFailureDoesNotKillConsume(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("subscribe panic: %v", r)
+			}
+		}()
 		done <- b.Subscribe(ctx, "orders", func(context.Context, spi.Message) error {
 			return errors.New("poison")
 		})
-	}()
+	})
 	h := <-onMsg
 	js.fail = errors.New("temporary dlq outage")
 	raw := &probeMsg{delivered: 5}
@@ -656,5 +676,65 @@ func TestJetStreamTransientDLQFailureDoesNotKillConsume(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+	wg.Wait()
+}
+
+func TestJetStreamAutoAckSucceedsAfterContextCanceled(t *testing.T) {
+	b, err := New(WithJetStream(WithStream("orders", "orders")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	raw := &probeMsg{delivered: 1}
+	err = b.dispatchJS(ctx, raw, func(context.Context, *spi.CallMeta, any) (any, error) {
+		cancel()
+		return nil, nil
+	}, true)
+	if err != nil || raw.ack.Load() != 1 || raw.nak.Load() != 0 {
+		t.Fatalf("expected Ack even when ctx canceled as handler returned nil: err=%v ack=%d nak=%d",
+			err, raw.ack.Load(), raw.nak.Load())
+	}
+}
+
+func TestJetStreamMaxDeliverExhaustedLogsAndRecoversOnPoisonPanic(t *testing.T) {
+	var logs syncBuf
+	js := new(probeJS)
+	b, err := New(
+		WithJetStream(WithStream("orders", "orders"), WithMaxDeliver(2)),
+		WithDLQTopic("orders.dlq"),
+		WithLogger(slog.New(slog.NewTextHandler(&logs, nil))),
+		WithOnPoison(func(context.Context, spi.Message, error) { panic("poison hook boom") }),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.js = js
+	raw := &probeMsg{delivered: 2}
+	err = b.dispatchJS(t.Context(), raw, func(context.Context, *spi.CallMeta, any) (any, error) {
+		return nil, errors.New("permanent")
+	}, true)
+	if err != nil || js.dlq == nil || raw.term.Load() != 1 {
+		t.Fatalf("onPoison panic blocked DLQ/Term: err=%v dlq=%+v term=%d", err, js.dlq, raw.term.Load())
+	}
+	if !strings.Contains(logs.String(), "onPoison callback panicked") {
+		t.Fatalf("expected onPoison panic logged, got %s", logs.String())
+	}
+
+	// Missing DLQ at maxDeliver logs warning about potential drop.
+	logs2 := &syncBuf{}
+	noDLQ, err := New(
+		WithJetStream(WithStream("orders", "orders"), WithMaxDeliver(2)),
+		WithLogger(slog.New(slog.NewTextHandler(logs2, nil))),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw2 := &probeMsg{delivered: 2}
+	_ = noDLQ.dispatchJS(t.Context(), raw2, func(context.Context, *spi.CallMeta, any) (any, error) {
+		return nil, errors.New("permanent")
+	}, true)
+	if !strings.Contains(logs2.String(), "maxDeliver reached without DLQ") {
+		t.Fatalf("expected missing-DLQ maxDeliver log, got %s", logs2.String())
 	}
 }

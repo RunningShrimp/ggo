@@ -1,5 +1,8 @@
 # gGo v1.0 → v2.0 战略演进路线图（企业级与分布式微服务）
 
+> [!NOTE] v1.7.0 架构瘦身同步说明
+> 本文保留 Stage 0–3 历史规划与验收记录。自 `v2.0` 工作区收敛起，总模块数已从 31 → 24 精简至 **9 模块**（移除根 `.` 与 `contrib/resilience/sentinel`，`contrib/openapi` 下沉至 `kit/openapi`，合并 `contrib`、`contrib/obs`、`contrib/nacos` 与单一 `examples` 模块；同时移除 `core/spi` 未消费的 `IdempotencyStore`/`FlagEvaluator` 与 `ggo dev`）。最新权威 API 见 [core-api-spec.md](core-api-spec.md) 与 [contrib/CATALOG.md](../contrib/CATALOG.md)。
+
 - 状态：已验收（Stage 0–3 实施完成并以 `v1.6.0` 收口，Go 模块沿用 `v1.x` 零破坏导入路径；修订案 A-1/A-2/A-3 全部落盘，Eval v3 实测与天花板饱和说明见 `evals/PROTOCOL.md`）
 - 基准版本：`v0.6.0-rc`（原 19 模块 → 现 31 模块 `go.work`，模块路径 `github.com/RunningShrimp/ggo`，Go `1.26.0` minimum / `1.27.5` toolchain，容器运行时 `podman`）
 - 上游依据：2026-12-27 五维度专项调研（内核与 SPI 审计、路线图与 Harness 缺口、Go 微服务框架对标、跨语言企业框架对标、中间件适配经济学）
@@ -113,20 +116,20 @@
 
 ---
 
-## 5. 宪法修订案 SLOC 天花板（已批准，修订案 A-5 现行口径）
+## 5. 宪法修订案 SLOC 天花板（已批准，修订案 A-6 现行口径）
 
-**保持不变**：[constitution.md](sdd/constitution.md) 的 9 条工程铁律 `P1`–`P9` 全部保留，尤其是 **`core/` 零第三方依赖**、**`kit/*` 零跨 `kit` 依赖**、**禁 `init()` 与全局可变状态**、**显式鉴权 Fail-Closed** 与 **删除优先**。
+**保持不变**：[constitution.md](sdd/constitution.md) 的 9 条工程铁律 `P1`–`P9` 全部保留，尤其是 **`core/` 零第三方依赖**、**`kit/*` 零跨 `kit` 依赖**、**禁 `init()` 与全局可变状态**、**显式鉴权 Fail-Closed** 与 **删除优先**（`core/httpx/bind.go` 受控偏移计划为 P6 唯一例外）。
 
-**现行 SLOC 天花板（修订案 A-5，替代 A-4 物理行口径，详见 [constitution.md](sdd/constitution.md)）：**
+**现行 SLOC 天花板（修订案 A-6，替代 A-5 24 模块上限，详见 [constitution.md](sdd/constitution.md)）：**
 
-| 模块 | 历史上限 (`v0.6-rc`) | 现行 SLOC 上限 (`A-5`) | 净增额度 | 主要用途 |
+| 模块 | 历史上限 (`v0.6-rc`) | 现行 SLOC 上限 (`A-6`) | 净增额度 | 主要用途 |
 |---|---:|---:|---:|---|
-| `core/` | 2,800 | **4,000** | +1,200 | 跨传输契约、生命周期和 HTTP 扩展（`contract`/`spi`/`host`/`httpx`） |
-| `kit/` | 2,300 | **5,000** | +2,700 | 客户端治理、配置、Outbox、幂等、鉴权、观测与限流熔断 |
-| `analyzer/` | 1,100 | **3,100** | +2,000 | `GGO001`–`GGO014` 分布式规则与 `go.work` 工作区分析 |
-| `cmd/ggo/` | 1,500 | **3,700** | +2,200 | `ggo add`/`gen adapter`/`dev`、`$ref` 递归 diff、分层 `llms.txt`、`--workspace`、`--otel-weaver`、6 工具 MCP |
-| `testkit/` | 350 | **2,400** | +2,050 | `testkit/spitest` 契约 TCK + 多传输测试助手 |
-| **五模块合计** | **8,050** | **18,200** | **+10,150** | 各模块额度独立、不能挪用；总模块数已从 31 收敛至 24 |
+| `core/` | 2,800 | **4,250** | +1,450 | 跨传输契约、生命周期和 HTTP 扩展（`contract`/`spi`/`host`/`httpx`） |
+| `kit/` | 2,300 | **6,200** | +3,900 | 客户端治理、配置、Outbox、鉴权、观测、限流熔断与 `kit/openapi` |
+| `analyzer/` | 1,100 | **3,050** | +1,950 | `GGO001`–`GGO014` 分布式规则与 `go.work` 工作区分析 |
+| `cmd/ggo/` | 1,500 | **3,200** | +1,700 | `ggo add`/`gen adapter`、`$ref` 递归 diff、分层 `llms.txt`、`--workspace`、6 工具 MCP |
+| `testkit/` | 350 | **2,050** | +1,700 | `testkit/spitest` 契约 TCK + 多传输测试助手 |
+| **五模块合计** | **8,050** | **18,750** | **+10,700** | 各模块额度独立、不能挪用；总模块数已从 31 → 24 收敛至 9 |
 
 ---
 

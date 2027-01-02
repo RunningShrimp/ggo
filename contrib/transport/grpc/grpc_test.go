@@ -1,14 +1,17 @@
 package grpctransport
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -75,17 +78,17 @@ func TestBidirectionalErrorMapping(t *testing.T) {
 	cases := []struct {
 		kind     contract.ErrorKind
 		wantCode codes.Code
-		redact   bool
+		redact   string
 	}{
-		{contract.KindInvalidArgument, codes.InvalidArgument, false},
-		{contract.KindUnauthenticated, codes.Unauthenticated, false},
-		{contract.KindForbidden, codes.PermissionDenied, false},
-		{contract.KindNotFound, codes.NotFound, false},
-		{contract.KindConflict, codes.AlreadyExists, false},
-		{contract.KindRateLimited, codes.ResourceExhausted, false},
-		{contract.KindUnavailable, codes.Unavailable, false},
-		{contract.KindInternal, codes.Internal, true},
-		{contract.KindUnknown, codes.Unknown, true},
+		{contract.KindInvalidArgument, codes.InvalidArgument, ""},
+		{contract.KindUnauthenticated, codes.Unauthenticated, ""},
+		{contract.KindForbidden, codes.PermissionDenied, ""},
+		{contract.KindNotFound, codes.NotFound, ""},
+		{contract.KindConflict, codes.AlreadyExists, ""},
+		{contract.KindRateLimited, codes.ResourceExhausted, ""},
+		{contract.KindUnavailable, codes.Unavailable, unavailableErrorMessage},
+		{contract.KindInternal, codes.Internal, internalErrorMessage},
+		{contract.KindUnknown, codes.Unknown, internalErrorMessage},
 	}
 
 	for _, tc := range cases {
@@ -94,10 +97,10 @@ func TestBidirectionalErrorMapping(t *testing.T) {
 		if st.Code() != tc.wantCode {
 			t.Fatalf("kind %s: got code %v, want %v", tc.kind, st.Code(), tc.wantCode)
 		}
-		if tc.redact && st.Message() != "internal server error" {
-			t.Fatalf("kind %s: expected redacted message, got %q", tc.kind, st.Message())
+		if tc.redact != "" && st.Message() != tc.redact {
+			t.Fatalf("kind %s: expected redacted %q, got %q", tc.kind, tc.redact, st.Message())
 		}
-		if !tc.redact && st.Message() != "secret detail" {
+		if tc.redact == "" && st.Message() != "secret detail" {
 			t.Fatalf("kind %s: got message %q", tc.kind, st.Message())
 		}
 		back := FromGRPCError(st.Err())
@@ -215,13 +218,22 @@ func TestAuthPoliciesPanicRecoveryAndHostDrain(t *testing.T) {
 		t.Fatalf("host.New: %v", err)
 	}
 	hostCtx, cancelHost := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
 	done := make(chan error, 1)
-	go func() { done <- h.Run(hostCtx) }()
+	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				done <- fmt.Errorf("host.Run panic: %v", r)
+			}
+		}()
+		done <- h.Run(hostCtx)
+	})
 	defer func() {
 		cancelHost()
 		if err := <-done; err != nil {
 			t.Errorf("host.Run: %v", err)
 		}
+		wg.Wait()
 	}()
 
 	time.Sleep(40 * time.Millisecond)
@@ -319,13 +331,22 @@ func TestStreamInterceptorsFailClosedAndPropagatePrincipal(t *testing.T) {
 		t.Fatalf("host.New: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
 	done := make(chan error, 1)
-	go func() { done <- h.Run(ctx) }()
+	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				done <- fmt.Errorf("host.Run panic: %v", r)
+			}
+		}()
+		done <- h.Run(ctx)
+	})
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Errorf("host.Run: %v", err)
 		}
+		wg.Wait()
 	}()
 	time.Sleep(40 * time.Millisecond)
 
@@ -442,7 +463,7 @@ func TestGRPCAuthClearsPrincipalOnPublicAndUnsetPaths(t *testing.T) {
 	spoofed := contract.ContextWithPrincipal(t.Context(), contract.Principal{Subject: "spoofed"})
 	policies := map[string]MethodPolicy{"/svc/Pub": {Policy: contract.PolicyPublic}}
 	var sawPrincipal bool
-	_, err := authInterceptor(policies, nil, nil)(spoofed, nil, &grpc.UnaryServerInfo{FullMethod: "/svc/Pub"}, func(ctx context.Context, _ any) (any, error) {
+	_, err := authInterceptor(policies, nil, nil, slog.Default())(spoofed, nil, &grpc.UnaryServerInfo{FullMethod: "/svc/Pub"}, func(ctx context.Context, _ any) (any, error) {
 		_, sawPrincipal = contract.PrincipalFromContext(ctx)
 		return "ok", nil
 	})
@@ -450,7 +471,7 @@ func TestGRPCAuthClearsPrincipalOnPublicAndUnsetPaths(t *testing.T) {
 		t.Fatalf("unary public leaked principal: err=%v saw=%v", err, sawPrincipal)
 	}
 	sawPrincipal = false
-	err = streamAuthInterceptor(policies, nil, nil)(nil, wrappedServerStream{ctx: spoofed}, &grpc.StreamServerInfo{FullMethod: "/svc/Pub"}, func(_ any, ss grpc.ServerStream) error {
+	err = streamAuthInterceptor(policies, nil, nil, slog.Default())(nil, wrappedServerStream{ctx: spoofed}, &grpc.StreamServerInfo{FullMethod: "/svc/Pub"}, func(_ any, ss grpc.ServerStream) error {
 		_, sawPrincipal = contract.PrincipalFromContext(ss.Context())
 		return nil
 	})
@@ -547,14 +568,23 @@ func TestGRPCStreamInvokerMiddlewareAndSensitiveHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var wg sync.WaitGroup
 	done := make(chan error, 1)
 	if _, err := tr.Bind(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	go func() { done <- tr.Serve(t.Context()) }()
+	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				done <- fmt.Errorf("serve panic: %v", r)
+			}
+		}()
+		done <- tr.Serve(t.Context())
+	})
 	defer func() {
 		_ = tr.Drain(t.Context())
 		<-done
+		wg.Wait()
 	}()
 	conn, err := grpc.NewClient("passthrough:///bufnet",
 		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),
@@ -584,10 +614,13 @@ func TestGRPCStreamInvokerMiddlewareAndSensitiveHeaders(t *testing.T) {
 	if order != "ahz" || gotMeta == nil || gotMeta.Transport != "grpc" || gotMeta.Operation != "/test.StreamMw/Echo" {
 		t.Fatalf("stream middleware mismatch: order=%q meta=%+v", order, gotMeta)
 	}
-	for _, k := range []string{"authorization", "cookie", "proxy-authorization", "x-api-key", "baggage"} {
+	for _, k := range []string{"authorization", "cookie", "proxy-authorization", "x-api-key"} {
 		if _, exists := gotMeta.Metadata[k]; exists {
 			t.Fatalf("stream CallMeta.Metadata leaked sensitive header %q", k)
 		}
+	}
+	if gotMeta.Metadata["baggage"] != "tenant=secret" {
+		t.Fatalf("expected baggage preserved in stream metadata: %+v", gotMeta.Metadata)
 	}
 	if gotMeta.Metadata["x-safe"] != "yes" {
 		t.Fatalf("missing x-safe in stream metadata: %+v", gotMeta.Metadata)
@@ -668,18 +701,61 @@ func TestGRPCStatusDetailsPriorityAndCanceled(t *testing.T) {
 }
 
 func TestGRPCAuthNonContractErrorNormalizesToUnauthenticated(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
 	verifier := func(context.Context, metadata.MD) (contract.Principal, error) {
 		return contract.Principal{}, errors.New("db password leaked")
 	}
 	policies := map[string]MethodPolicy{"/svc/Sec": {Policy: contract.PolicyRequireAuth}}
-	_, uErr := authInterceptor(policies, verifier, nil)(t.Context(), nil, &grpc.UnaryServerInfo{FullMethod: "/svc/Sec"},
+	_, uErr := authInterceptor(policies, verifier, nil, logger)(t.Context(), nil, &grpc.UnaryServerInfo{FullMethod: "/svc/Sec"},
 		func(context.Context, any) (any, error) { t.Fatal("handler reached"); return nil, nil })
 	if status.Code(uErr) != codes.Unauthenticated || strings.Contains(uErr.Error(), "password") {
 		t.Fatalf("unary non-contract auth err: %v", uErr)
 	}
-	sErr := streamAuthInterceptor(policies, verifier, nil)(nil, wrappedServerStream{ctx: t.Context()}, &grpc.StreamServerInfo{FullMethod: "/svc/Sec"},
+	sErr := streamAuthInterceptor(policies, verifier, nil, logger)(nil, wrappedServerStream{ctx: t.Context()}, &grpc.StreamServerInfo{FullMethod: "/svc/Sec"},
 		func(any, grpc.ServerStream) error { t.Fatal("stream handler reached"); return nil })
 	if status.Code(sErr) != codes.Unauthenticated || strings.Contains(sErr.Error(), "password") {
 		t.Fatalf("stream non-contract auth err: %v", sErr)
+	}
+	if !strings.Contains(logs.String(), "grpc auth verification failed") {
+		t.Fatalf("expected auth failure warning logged, got %q", logs.String())
+	}
+}
+
+func TestGRPCAuthMasksNotFoundAndPreservesUnavailableAndMapperPriority(t *testing.T) {
+	policies := map[string]MethodPolicy{"/svc/Sec": {Policy: contract.PolicyRequireAuth}}
+	nfVerifier := func(context.Context, metadata.MD) (contract.Principal, error) {
+		return contract.Principal{}, contract.NewError(contract.KindNotFound, "USER_MISSING", "alice not found")
+	}
+	_, err := authInterceptor(policies, nfVerifier, nil, slog.Default())(t.Context(), nil, &grpc.UnaryServerInfo{FullMethod: "/svc/Sec"},
+		func(context.Context, any) (any, error) { t.Fatal("handler reached"); return nil, nil })
+	if status.Code(err) != codes.Unauthenticated || strings.Contains(err.Error(), "alice") {
+		t.Fatalf("KindNotFound must be masked to Unauthenticated, got %v", err)
+	}
+
+	unavailVerifier := func(context.Context, metadata.MD) (contract.Principal, error) {
+		return contract.Principal{}, contract.NewError(contract.KindUnavailable, "JWKS_DOWN", "dial tcp 10.0.1.55:2379")
+	}
+	_, err = authInterceptor(policies, unavailVerifier, nil, slog.Default())(t.Context(), nil, &grpc.UnaryServerInfo{FullMethod: "/svc/Sec"},
+		func(context.Context, any) (any, error) { t.Fatal("handler reached"); return nil, nil })
+	if status.Code(err) != codes.Unavailable || status.Convert(err).Message() != unavailableErrorMessage {
+		t.Fatalf("expected sanitized Unavailable, got %v", err)
+	}
+
+	// mapGRPCError must consult mapper first and sanitize Unavailable & wrapped downstream status errors.
+	mapper := func(error) *contract.Error {
+		return contract.NewError(contract.KindInvalidArgument, "MAPPED", "mapped error")
+	}
+	mapped := mapGRPCError(status.Error(codes.NotFound, "raw"), mapper)
+	if status.Code(mapped) != codes.InvalidArgument {
+		t.Fatalf("expected mapper to override downstream status, got %v", mapped)
+	}
+	unavail := mapGRPCError(status.Error(codes.Unavailable, "dial tcp 10.0.1.55:2379"), nil)
+	if status.Code(unavail) != codes.Unavailable || status.Convert(unavail).Message() != unavailableErrorMessage {
+		t.Fatalf("expected sanitized Unavailable, got %v", unavail)
+	}
+	wrapped := mapGRPCError(fmt.Errorf("etcd: %w", status.Error(codes.NotFound, "internal key")), nil)
+	if status.Code(wrapped) != codes.Internal || strings.Contains(wrapped.Error(), "internal key") {
+		t.Fatalf("expected wrapped downstream status redacted to Internal, got %v", wrapped)
 	}
 }

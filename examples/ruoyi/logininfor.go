@@ -228,7 +228,10 @@ func (s *Store) listLogininfors(ctx context.Context, req LogininforListReq) (Tab
 	list := []LogininforR{}
 	for rows.Next() {
 		var l LogininforR
-		if err := rows.Scan(&l.InfoID, &l.UserName, &l.IPAddr, &l.LoginLocation, &l.Browser, &l.OS, &l.Status, &l.Msg, &l.LoginTime); err != nil {
+		if err := rows.Scan(
+			&l.InfoID, &l.UserName, &l.IPAddr, &l.LoginLocation,
+			&l.Browser, &l.OS, &l.Status, &l.Msg, &l.LoginTime,
+		); err != nil {
 			return TableR[LogininforR]{}, fmt.Errorf("ruoyi: scan logininfor: %w", err)
 		}
 		list = append(list, l)

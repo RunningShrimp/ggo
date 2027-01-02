@@ -127,6 +127,11 @@ func TestLocker(t *testing.T, factory func(t *testing.T) spi.Locker) {
 		}
 		for range workers {
 			wg.Go(func() {
+				defer func() {
+					if r := recover(); r != nil {
+						recordErr(errors.New("lock worker panicked"))
+					}
+				}()
 				<-start
 				lease, ok, err := locker.Acquire(ctx, key, 2*time.Second)
 				if err != nil {
@@ -159,5 +164,56 @@ func TestLocker(t *testing.T, factory func(t *testing.T) spi.Locker) {
 			t.Fatalf("concurrent Acquire winners = %d, want 1", got)
 		}
 		check(t, winner.Release(ctx))
+	})
+
+	t.Run("ttl_expiry_and_reacquire", func(t *testing.T) {
+		const (
+			key = "spitest-lock-expiry"
+			ttl = 40 * time.Millisecond
+		)
+		l1, ok, err := locker.Acquire(ctx, key, ttl)
+		check(t, err)
+		if !ok || contract.IsNil(l1) || l1.Token() == 0 {
+			t.Fatalf("Acquire = (%v, %t, %v), want acquired lease", l1, ok, err)
+		}
+		tok1 := l1.Token()
+		if ch := l1.Lost(); ch != nil {
+			select {
+			case <-ch:
+			case <-ctx.Done():
+				t.Fatalf("lease Lost channel did not close after TTL %s", ttl)
+			}
+		}
+		var l2 spi.Lease
+		deadline := time.Now().Add(timeout)
+		for time.Now().Before(deadline) {
+			var reOK bool
+			l2, reOK, err = locker.Acquire(ctx, key, time.Second)
+			check(t, err)
+			if reOK {
+				break
+			}
+			timer := time.NewTimer(10 * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				t.Fatalf("lock did not expire before timeout: %v", ctx.Err())
+			}
+		}
+		if contract.IsNil(l2) {
+			t.Fatalf("lock could not be re-acquired after TTL %s", ttl)
+		}
+		defer func() { _ = l2.Release(ctx) }()
+		if l2.Token() <= tok1 {
+			t.Fatalf("fencing token not monotonic after expiry: %d <= %d", l2.Token(), tok1)
+		}
+		if err := l1.Renew(ctx); err == nil {
+			t.Fatal("expired lease Renew succeeded")
+		}
+		_ = l1.Release(ctx)
+		if dup, dupOK, dupErr := locker.Acquire(ctx, key, time.Second); dup != nil || dupOK || dupErr != nil {
+			t.Fatalf("Acquire after stale expired release = (%v, %t, %v), want (nil, false, nil)", dup, dupOK, dupErr)
+		}
 	})
 }

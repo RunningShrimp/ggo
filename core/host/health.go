@@ -47,17 +47,20 @@ type HealthOption func(*HealthRunner) error
 
 // WithProbeTimeout sets the per-probe deadline.
 func WithProbeTimeout(d time.Duration) HealthOption {
-	return contract.CheckedOption(d > 0, "host: probe timeout must be positive", func(r *HealthRunner) { r.probeTimeout = d })
+	set := func(r *HealthRunner) { r.probeTimeout = d }
+	return contract.CheckedOption(d > 0, "host: probe timeout must be positive", set)
 }
 
 // WithMaxConcurrency sets the maximum number of concurrent readiness probes.
 func WithMaxConcurrency(n int) HealthOption {
-	return contract.CheckedOption(n > 0, "host: max concurrency must be positive", func(r *HealthRunner) { r.maxConcurrency = n })
+	set := func(r *HealthRunner) { r.maxConcurrency = n }
+	return contract.CheckedOption(n > 0, "host: max concurrency must be positive", set)
 }
 
 // WithCacheWindow sets how long a completed HealthReport is reused.
 func WithCacheWindow(d time.Duration) HealthOption {
-	return contract.CheckedOption(d >= 0, "host: cache window must not be negative", func(r *HealthRunner) { r.cacheWindow = d })
+	set := func(r *HealthRunner) { r.cacheWindow = d }
+	return contract.CheckedOption(d >= 0, "host: cache window must not be negative", set)
 }
 
 // WithHealthLogger sets the logger used by HealthRunner.
@@ -120,7 +123,7 @@ func NewHealthRunner(opts ...HealthOption) (*HealthRunner, error) {
 // Check runs or coalesces readiness probes and returns a sanitized HealthReport.
 // Both leader and followers honor ctx.Done() while probes finish in the background.
 func (r *HealthRunner) Check(ctx context.Context) HealthReport {
-	if ctx == nil {
+	if ctx == nil || ctx.Err() != nil {
 		return HealthReport{Status: "degraded"}
 	}
 	if len(r.probes) == 0 {
@@ -183,6 +186,11 @@ func (r *HealthRunner) executeProbes(ctx context.Context) HealthReport {
 	for i, p := range r.probes {
 		sem <- struct{}{}
 		wg.Go(func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					r.logger.ErrorContext(ctx, "health probe worker panic", "component", p.name, "panic", rec)
+				}
+			}()
 			defer func() { <-sem }()
 			results[i] = r.runSingleProbe(ctx, p)
 		})

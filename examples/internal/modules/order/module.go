@@ -22,10 +22,23 @@ import (
 type Option func(*cfg) error
 
 type cfg struct {
-	db            *sql.DB
-	pricing       domain.PricingPort
-	clock         func() time.Time
-	traceInjector func(context.Context, map[string]string)
+	db             *sql.DB
+	pricing        domain.PricingPort
+	clock          func() time.Time
+	traceInjector  func(context.Context, map[string]string)
+	outboxDisabled bool
+}
+
+type noopOutbox struct{}
+
+func (noopOutbox) Write(context.Context, domain.OutboxEvent) error { return nil }
+
+// WithOutboxDisabled substitutes a no-op OutboxWriter when no outbox relay is wired (e.g. monolith).
+func WithOutboxDisabled() Option {
+	return func(c *cfg) error {
+		c.outboxDisabled = true
+		return nil
+	}
 }
 
 func WithDB(db *sql.DB) Option {
@@ -107,10 +120,14 @@ func NewModule(ctx context.Context, opts ...Option) (*Module, error) {
 	if err != nil {
 		return nil, fmt.Errorf("order: tx manager: %w", err)
 	}
+	var outboxWriter domain.OutboxWriter = repo
+	if c.outboxDisabled {
+		outboxWriter = noopOutbox{}
+	}
 	appOpts := []app.Option{
 		app.WithRepo(repo),
 		app.WithPricing(c.pricing),
-		app.WithOutbox(repo),
+		app.WithOutbox(outboxWriter),
 		app.WithTxManager(txMgr),
 	}
 	if c.clock != nil {

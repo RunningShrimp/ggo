@@ -2,12 +2,11 @@
 
 gGo 自有代码（`core/`、`kit/`、`contrib/*`、`analyzer/`、`cmd/ggo/`、`testkit/`、`examples/`，以及 `docs/`、`evals/`、`scripts/` 中的自有部分）依据仓库根 [LICENSE](LICENSE)（Apache-2.0）许可，Copyright 2026 The gGo Framework Authors。
 
-## 第三方直接依赖（go.work 24 个模块 go.mod require，保留原许可与归属）
+## 第三方直接依赖（go.work 9 个模块 go.mod require，保留原许可与归属）
 
 | 模块 | 版本 | 许可 | 归属与来源 |
 |---|---|---|---|
 | connectrpc.com/connect | v1.21.1 | Apache-2.0 | Connect Authors · https://github.com/connectrpc/connect-go |
-| github.com/alibaba/sentinel-golang | v1.0.4 | Apache-2.0 | Alibaba / Sentinel Authors · https://github.com/alibaba/sentinel-golang |
 | github.com/fsnotify/fsnotify | v1.10.1 | BSD 3-Clause | Copyright (c) 2012 The Go Authors & fsnotify Authors · https://github.com/fsnotify/fsnotify |
 | github.com/golang-jwt/jwt/v5 | v5.4.0 | MIT | Copyright (c) 2012 Dave Grijalva; golang-jwt maintainers · https://github.com/golang-jwt/jwt |
 | github.com/jackc/pgx/v5 | v5.14.0 | MIT | Copyright (c) 2013-2021 Jack Christensen · https://github.com/jackc/pgx |
@@ -17,8 +16,8 @@ gGo 自有代码（`core/`、`kit/`、`contrib/*`、`analyzer/`、`cmd/ggo/`、`
 | github.com/prometheus/client_golang | v1.25.0 | Apache-2.0 | The Prometheus Authors · https://github.com/prometheus/client_golang |
 | github.com/redis/go-redis/v9 | v9.24.1 | BSD 2-Clause | Copyright (c) 2013 The github.com/redis/go-redis Authors · https://github.com/redis/go-redis |
 | github.com/restatedev/sdk-go | v1.2.1 | MIT | Copyright (c) 2024 Restate Software, Inc., Restate GmbH · https://github.com/restatedev/sdk-go |
-| github.com/riverqueue/river | v0.51.3 | MPL-2.0 | River Authors（仅 `examples/recipes`）· https://github.com/riverqueue/river |
-| github.com/riverqueue/river/riverdriver/riverpgxv5 | v0.51.3 | MPL-2.0 | River Authors（仅 `examples/recipes`）· https://github.com/riverqueue/river |
+| github.com/riverqueue/river | v0.51.3 | MPL-2.0 | River Authors（仅 `examples`）· https://github.com/riverqueue/river |
+| github.com/riverqueue/river/riverdriver/riverpgxv5 | v0.51.3 | MPL-2.0 | River Authors（仅 `examples`）· https://github.com/riverqueue/river |
 | github.com/twmb/franz-go | v1.22.5 | BSD 3-Clause | Copyright (c) 2020 Travis Bischel · https://github.com/twmb/franz-go |
 | github.com/twmb/franz-go/pkg/kadm | v1.18.0 | BSD 3-Clause | Copyright (c) 2020 Travis Bischel · https://github.com/twmb/franz-go |
 | github.com/twmb/franz-go/pkg/kfake | v0.0.0-20261223045904-d440928ec96b | BSD 3-Clause | Copyright (c) 2020 Travis Bischel · https://github.com/twmb/franz-go |

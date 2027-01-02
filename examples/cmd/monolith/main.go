@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -20,7 +21,6 @@ import (
 
 	"github.com/RunningShrimp/ggo/contrib/config/yaml"
 	promobs "github.com/RunningShrimp/ggo/contrib/obs/prom"
-	"github.com/RunningShrimp/ggo/contrib/openapi"
 	"github.com/RunningShrimp/ggo/core/host"
 	"github.com/RunningShrimp/ggo/core/httpx"
 	"github.com/RunningShrimp/ggo/core/spi"
@@ -30,10 +30,11 @@ import (
 	"github.com/RunningShrimp/ggo/kit/auth"
 	"github.com/RunningShrimp/ggo/kit/data"
 	"github.com/RunningShrimp/ggo/kit/obs"
+	"github.com/RunningShrimp/ggo/kit/openapi"
 )
 
 const (
-	serviceVersion = "1.6.0"
+	serviceVersion = "1.8.0"
 	demoAPIKey     = "monolith-demo-key"
 	demoCorpToken  = "demo-internal-token-1234"
 )
@@ -49,7 +50,11 @@ func resolveSecret(envName, provided, demoValue string, demo bool) (string, erro
 }
 
 func main() {
-	demo := flag.Bool("demo", false, "allow built-in demo API key and internal token when env vars are unset (local demo only)")
+	demo := flag.Bool(
+		"demo",
+		false,
+		"allow built-in demo API key and internal token when env vars are unset (local demo only)",
+	)
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -69,7 +74,9 @@ func run(ctx context.Context, logger *slog.Logger, demo bool) error {
 	if err != nil {
 		return err
 	}
-	if demo && (strings.TrimSpace(os.Getenv("MONOLITH_API_KEY")) == "" || strings.TrimSpace(os.Getenv("CORPDEMO_TOKEN")) == "") {
+	missingDemoEnv := strings.TrimSpace(os.Getenv("MONOLITH_API_KEY")) == "" ||
+		strings.TrimSpace(os.Getenv("CORPDEMO_TOKEN")) == ""
+	if demo && missingDemoEnv {
 		logger.Warn("using built-in demo secrets; do not use --demo in production")
 	}
 	db, err := data.NewDB(ctx,
@@ -99,7 +106,7 @@ func run(ctx context.Context, logger *slog.Logger, demo bool) error {
 	if err != nil {
 		return err
 	}
-	mod, err := order.NewModule(ctx, order.WithDB(db.SQL()), order.WithPricing(localPricing))
+	mod, err := order.NewModule(ctx, order.WithDB(db.SQL()), order.WithPricing(localPricing), order.WithOutboxDisabled())
 	if err != nil {
 		return err
 	}
@@ -136,12 +143,8 @@ func run(ctx context.Context, logger *slog.Logger, demo bool) error {
 	if err != nil {
 		return err
 	}
-	if err := httpx.WithDocsEnabled(true)(srv); err != nil {
-		return err
-	}
-	if err := httpx.WithDocsHandler(docs)(srv); err != nil {
-		return err
-	}
+	srv.Raw(http.MethodGet, "/docs", docs, httpx.RequireAuth())
+	srv.Raw(http.MethodGet, "/docs/", docs, httpx.RequireAuth())
 	if err := srv.Build(); err != nil {
 		return err
 	}
@@ -179,10 +182,14 @@ func run(ctx context.Context, logger *slog.Logger, demo bool) error {
 		if err != nil {
 			return err
 		}
-		hOpts = append(hOpts, host.WithConfigSource(src), host.WithConfigHandler(func(c context.Context, ev spi.ConfigEvent) error {
-			logger.InfoContext(c, "yaml config loaded", "bytes", len(ev.Data), "version", ev.Version)
-			return nil
-		}))
+		hOpts = append(
+			hOpts,
+			host.WithConfigSource(src),
+			host.WithConfigHandler(func(c context.Context, ev spi.ConfigEvent) error {
+				logger.InfoContext(c, "yaml config loaded", "bytes", len(ev.Data), "version", ev.Version)
+				return nil
+			}),
+		)
 	}
 	h, err := host.New(hOpts...)
 	if err != nil {

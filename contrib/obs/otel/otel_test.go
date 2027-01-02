@@ -358,6 +358,7 @@ func TestBaggageMethodNormalizationAndPanicSpan(t *testing.T) {
 	}))
 	defer downstream.Close()
 
+	// Default WrapRoundTripper MUST NOT leak ingress Baggage downstream.
 	client := &http.Client{Transport: p.WrapRoundTripper(http.DefaultTransport)}
 	h := p.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		req, err := http.NewRequestWithContext(r.Context(), "BREW", downstream.URL, nil)
@@ -374,8 +375,31 @@ func TestBaggageMethodNormalizationAndPanicSpan(t *testing.T) {
 	req := httptest.NewRequest("BREW", "/teapot", nil)
 	req.Header.Set("Baggage", "tenant=acme")
 	h.ServeHTTP(httptest.NewRecorder(), req)
+	if gotBaggage != "" {
+		t.Fatalf("default WrapRoundTripper leaked Baggage downstream: %q", gotBaggage)
+	}
+
+	// Opt-in WithBaggagePropagation(true) propagates Baggage.
+	pBag, err := otelobs.NewProvider(t.Context(), otelobs.WithBaggagePropagation(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pBag.OnStop(t.Context()) })
+	bagClient := &http.Client{Transport: pBag.WrapRoundTripper(http.DefaultTransport)}
+	pBag.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		outReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, downstream.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := bagClient.Do(outReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		w.WriteHeader(http.StatusOK)
+	})).ServeHTTP(httptest.NewRecorder(), req)
 	if gotBaggage != "tenant=acme" {
-		t.Fatalf("expected Baggage propagated downstream, got %q", gotBaggage)
+		t.Fatalf("expected Baggage propagated with opt-in, got %q", gotBaggage)
 	}
 
 	// Unrecovered panic must still record codes.Error and HTTP 500 on span before End().
@@ -413,5 +437,44 @@ func TestBaggageMethodNormalizationAndPanicSpan(t *testing.T) {
 	}
 	if statusCode != http.StatusInternalServerError {
 		t.Fatalf("expected panic span http.response.status_code=500, got %d", statusCode)
+	}
+}
+
+func TestStatusRecorderFlushAndPostWritePanicPreserves200(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	p, err := otelobs.NewProvider(t.Context(), otelobs.WithSpanProcessor(rec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.OnStop(t.Context()) })
+
+	h := p.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fl, ok := w.(http.Flusher)
+		if !ok {
+			t.Error("expected statusRecorder to implement http.Flusher")
+		}
+		w.WriteHeader(http.StatusOK)
+		fl.Flush()
+		panic("post-write boom")
+	}))
+	func() {
+		defer func() { _ = recover() }()
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/stream", nil))
+	}()
+	spans := rec.Ended()
+	if len(spans) != 1 {
+		t.Fatalf("expected 1 span, got %d", len(spans))
+	}
+	if spans[0].Status().Code != codes.Error {
+		t.Fatalf("expected panic span status Error, got %v", spans[0].Status().Code)
+	}
+	var statusCode int64
+	for _, a := range spans[0].Attributes() {
+		if string(a.Key) == "http.response.status_code" {
+			statusCode = a.Value.AsInt64()
+		}
+	}
+	if statusCode != http.StatusOK {
+		t.Fatalf("post-write panic overwrote status: got %d, want 200", statusCode)
 	}
 }

@@ -66,6 +66,11 @@ func TestDistributedTestkit_ConsumerGroups(t *testing.T) {
 	}
 	startMember := func(group string, seen map[string]int, counter *atomic.Int32) {
 		wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("group %s panic: %v", group, r)
+				}
+			}()
 			err := b.SubscribeDelivery(subCtx, "orders", func(ctx context.Context, d spi.Delivery) error {
 				mu.Lock()
 				seen[d.Message().ID]++
@@ -276,6 +281,11 @@ func TestDistributedTestkit_BoundedHistory(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("publish worker panic: %v", r)
+				}
+			}()
 			for range 25 {
 				if err := b.Publish(t.Context(), m); err != nil {
 					t.Error(err)
@@ -338,34 +348,6 @@ func TestDistributedTestkit_UnsettledNotAutoAcked(t *testing.T) {
 	if err == nil {
 		t.Fatal("unsettled delivery was silently auto-acked")
 	}
-}
-
-func TestDistributedTestkit_ReplayAndAssertions(t *testing.T) {
-	zero := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	rc := testkit.NewReplayController(zero)
-	err := errors.New("retry")
-	rc.ScriptErrors("send", err, nil, err)
-	var wg sync.WaitGroup
-	for range 32 {
-		wg.Go(func() { rc.Advance(time.Second); _ = rc.Now() })
-	}
-	wg.Wait()
-	if !rc.Now().Equal(zero.Add(32*time.Second)) ||
-		rc.NextError("other") != nil ||
-		!errors.Is(rc.NextError("send"), err) ||
-		rc.NextError("send") != nil ||
-		!errors.Is(rc.NextError("send"), err) ||
-		rc.NextError("send") != nil {
-		t.Fatal("replay drift")
-	}
-	testkit.AssertOutboxPendingCount(t, func(context.Context) (int, error) { return 3, nil }, 3)
-	testkit.AssertOutboxDeadLettered(t, []string{"a", "b"}, "a")
-	seen := map[string]bool{}
-	testkit.AssertInboxIdempotent(t, func(_ context.Context, key string) (bool, error) {
-		dup := seen[key]
-		seen[key] = true
-		return dup, nil
-	}, "once")
 }
 
 type observerTB struct {

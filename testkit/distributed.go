@@ -3,8 +3,10 @@ package testkit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -192,10 +194,13 @@ type delivery struct {
 	retry   atomic.Bool
 }
 
+// Message returns a cloned copy of the underlying delivery message.
 func (d *delivery) Message() spi.Message { return clone(d.msg) }
 
+// Ack acknowledges delivery processing without requeueing.
 func (d *delivery) Ack(ctx context.Context) error { return d.Nack(ctx, false) }
 
+// Nack settles the delivery and optionally requests redelivery.
 func (d *delivery) Nack(ctx context.Context, requeue bool) error {
 	if ctx.Err() == nil {
 		d.once.Do(func() {
@@ -286,6 +291,9 @@ func (b *MemoryBroker) SubscribeDelivery(
 	fn func(context.Context, spi.Delivery) error,
 	opts ...spi.SubscribeOption,
 ) error {
+	if strings.TrimSpace(topic) == "" || fn == nil {
+		return errors.New("testkit: topic and handler are required")
+	}
 	o := spi.SubscribeOptions{Concurrency: 1, Prefetch: 16}
 	if err := contract.ApplyOptions(&o, opts, "nil subscribe option"); err != nil {
 		return err
@@ -315,6 +323,11 @@ func (b *MemoryBroker) SubscribeDelivery(
 
 	for range o.Concurrency {
 		wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					recordErr(fmt.Errorf("testkit: delivery handler panic: %v", r))
+				}
+			}()
 			for runCtx.Err() == nil {
 				item, ok, waitFor, changed := b.claimNext(gs, topic, time.Now())
 				if !ok {
@@ -361,28 +374,6 @@ func (b *MemoryBroker) SubscribeDelivery(
 	return firstErr
 }
 
-// AssertOutboxPendingCount fails t if countFn does not return want pending records.
-func AssertOutboxPendingCount(t testing.TB, countFn func(context.Context) (int, error), want int) {
-	t.Helper()
-	n, err := countFn(t.Context())
-	require(t, err == nil && n == want, "pending %d (%v), want %d", n, err, want)
-}
-
-// AssertOutboxDeadLettered fails t if wantID is absent from ids.
-func AssertOutboxDeadLettered(t testing.TB, ids []string, wantID string) {
-	t.Helper()
-	require(t, slices.Contains(ids, wantID), "%s not dead-lettered: %v", wantID, ids)
-}
-
-// AssertInboxIdempotent verifies markSeen returns false on first sight and true on replay.
-func AssertInboxIdempotent(t testing.TB, markSeen func(context.Context, string) (bool, error), key string) {
-	t.Helper()
-	for _, want := range []bool{false, true} {
-		got, err := markSeen(t.Context(), key)
-		require(t, err == nil && got == want, "%q duplicate %v (%v), want %v", key, got, err, want)
-	}
-}
-
 // RecordedSpan captures trace metadata emitted during test assertions.
 type RecordedSpan struct {
 	Name, TraceID, SpanID, ParentID string
@@ -409,48 +400,4 @@ func AssertSpanTracePropagation(t testing.TB, parent, child RecordedSpan) {
 		parent.SpanID != "" && child.ParentID == parent.SpanID
 	require(t, linked && child.SpanID != "" && child.SpanID != parent.SpanID,
 		"broken trace %s -> %s", parent.Name, child.Name)
-}
-
-// ReplayController provides deterministic clock control and scripted errors for tests.
-type ReplayController struct {
-	mu     sync.Mutex
-	now    time.Time
-	script map[string][]error
-}
-
-// NewReplayController constructs a ReplayController starting at start.
-func NewReplayController(start time.Time) *ReplayController {
-	return &ReplayController{now: start, script: map[string][]error{}}
-}
-
-// Now returns the controller's current virtual timestamp.
-func (rc *ReplayController) Now() time.Time {
-	rc.mu.Lock()
-	defer rc.mu.Unlock()
-	return rc.now
-}
-
-// Advance moves the virtual clock forward by d.
-func (rc *ReplayController) Advance(d time.Duration) {
-	rc.mu.Lock()
-	rc.now = rc.now.Add(d)
-	rc.mu.Unlock()
-}
-
-// ScriptErrors registers the sequence of errors returned by NextError for op.
-func (rc *ReplayController) ScriptErrors(op string, errs ...error) {
-	rc.mu.Lock()
-	rc.script[op] = slices.Clone(errs)
-	rc.mu.Unlock()
-}
-
-// NextError pops and returns the next scripted error for op, or nil once exhausted.
-func (rc *ReplayController) NextError(op string) error {
-	rc.mu.Lock()
-	defer rc.mu.Unlock()
-	if seq := rc.script[op]; len(seq) > 0 {
-		rc.script[op] = seq[1:]
-		return seq[0]
-	}
-	return nil
 }

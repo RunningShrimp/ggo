@@ -142,6 +142,7 @@ type ErrNoMatchingInstances struct {
 	ActiveLabels    map[string]string
 }
 
+// Error formats the no-matching-instances diagnostic summary.
 func (e *ErrNoMatchingInstances) Error() string {
 	return fmt.Sprintf("client: no match for %s (%d discovered, filters %v)", e.Service, e.TotalDiscovered, e.Stages)
 }
@@ -162,25 +163,20 @@ type SelectorOption func(*selectorCfg) error
 
 // WithDiscovery configures the backing service discovery implementation.
 func WithDiscovery(d spi.Discovery) SelectorOption {
-	return contract.CheckedOption(!contract.IsNil(d), "client: invalid option", func(c *selectorCfg) {
-		c.disc = d
-	})
+	return contract.CheckedOption(!contract.IsNil(d), "client: invalid option", func(c *selectorCfg) { c.disc = d })
 }
 
 // WithBalancer configures the load balancer used by Select.
 func WithBalancer(b Balancer) SelectorOption {
-	return contract.CheckedOption(!contract.IsNil(b), "client: invalid option", func(c *selectorCfg) {
-		c.bal = b
-	})
+	return contract.CheckedOption(!contract.IsNil(b), "client: invalid option", func(c *selectorCfg) { c.bal = b })
 }
 
 // WithFilters appends default filters applied during selection and resolution.
 func WithFilters(f ...Filter) SelectorOption {
-	return contract.CheckedOption(
-		!slices.ContainsFunc(f, func(v Filter) bool { return contract.IsNil(v) }),
-		"client: invalid option",
-		func(c *selectorCfg) { c.filters = append(c.filters, f...) },
-	)
+	ok := !slices.ContainsFunc(f, func(v Filter) bool { return contract.IsNil(v) })
+	return contract.CheckedOption(ok, "client: invalid option", func(c *selectorCfg) {
+		c.filters = append(c.filters, f...)
+	})
 }
 
 // WithProtocol appends a FilterProtocol default filter for v.
@@ -188,37 +184,27 @@ func WithProtocol(v string) SelectorOption { return WithFilters(FilterProtocol(v
 
 // WithInitialTimeout configures the timeout for the initial Instances discovery call.
 func WithInitialTimeout(d time.Duration) SelectorOption {
-	return contract.CheckedOption(d > 0, "client: invalid option", func(c *selectorCfg) {
-		c.timeout = d
-	})
+	return contract.CheckedOption(d > 0, "client: invalid option", func(c *selectorCfg) { c.timeout = d })
 }
 
 // WithMaxServices bounds the number of cached service watches maintained by the Selector.
 func WithMaxServices(n int) SelectorOption {
-	return contract.CheckedOption(n > 0, "client: invalid option", func(c *selectorCfg) {
-		c.maxServices = n
-	})
+	return contract.CheckedOption(n > 0, "client: invalid option", func(c *selectorCfg) { c.maxServices = n })
 }
 
 // WithOnWatchError registers a callback invoked when a discovery watch terminates with an error.
 func WithOnWatchError(f func(error)) SelectorOption {
-	return contract.CheckedOption(f != nil, "client: invalid option", func(c *selectorCfg) {
-		c.onError = f
-	})
+	return contract.CheckedOption(f != nil, "client: invalid option", func(c *selectorCfg) { c.onError = f })
 }
 
 // WithSwimlaneFallback enables fallback to the "base" swimlane when a lane has no matches.
 func WithSwimlaneFallback(l string) SelectorOption {
-	return contract.CheckedOption(l == "base", "client: invalid option", func(c *selectorCfg) {
-		c.fallback = l
-	})
+	return contract.CheckedOption(l == "base", "client: invalid option", func(c *selectorCfg) { c.fallback = l })
 }
 
 // WithLogger configures the logger used for rate-limited swimlane fallback warnings.
 func WithLogger(l *slog.Logger) SelectorOption {
-	return contract.CheckedOption(l != nil, "client: invalid option", func(c *selectorCfg) {
-		c.logger = l
-	})
+	return contract.CheckedOption(l != nil, "client: invalid option", func(c *selectorCfg) { c.logger = l })
 }
 
 // Selector caches service discovery snapshots, filters candidates, and selects nodes.
@@ -287,7 +273,18 @@ func (s *Selector) start(f func()) error {
 	if err := s.ctx.Err(); err != nil {
 		return err
 	}
-	s.wg.Go(f)
+	s.wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logger := s.logger
+				if logger == nil {
+					logger = slog.Default()
+				}
+				logger.ErrorContext(s.ctx, "client: background goroutine panic", "panic", r)
+			}
+		}()
+		f()
+	})
 	return nil
 }
 
@@ -335,12 +332,6 @@ func (s *Selector) evictVictimLocked() context.CancelFunc {
 	key, victim, ok := pick(false, true)
 	if !ok {
 		key, victim, ok = pick(false, false)
-	}
-	if !ok {
-		key, victim, ok = pick(true, true)
-	}
-	if !ok {
-		key, victim, ok = pick(true, false)
 	}
 	if !ok {
 		return nil
@@ -437,19 +428,33 @@ func (s *Selector) load(ctx context.Context, key string) (*snapshot, error) {
 	}
 
 	st.once.Do(func() {
+		closeReady := sync.OnceFunc(func() { close(st.ready) })
 		if err := s.start(func() {
+			var readyClosed bool
 			defer st.cancel()
+			defer closeReady()
+			defer func() {
+				if r := recover(); r != nil {
+					if !readyClosed {
+						st.err = fmt.Errorf("client: discovery panic: %v", r)
+					}
+					s.deleteIfCurrent(key, st)
+					panic(r)
+				}
+			}()
 			first, cancel := context.WithTimeout(st.watchCtx, s.timeout)
 			list, e := s.disc.Instances(first, key)
 			cancel()
 			if e != nil {
 				st.err = e
 				s.deleteIfCurrent(key, st)
-				close(st.ready)
+				readyClosed = true
+				closeReady()
 				return
 			}
 			st.store(list)
-			close(st.ready)
+			readyClosed = true
+			closeReady()
 			if st.watchCtx.Err() == nil {
 				s.watch(st, key, st.watchCtx)
 			}
@@ -457,7 +462,7 @@ func (s *Selector) load(ctx context.Context, key string) (*snapshot, error) {
 			st.err = err
 			st.cancel()
 			s.deleteIfCurrent(key, st)
-			close(st.ready)
+			closeReady()
 		}
 	})
 
@@ -509,7 +514,8 @@ func (s *Selector) resolveSnap(ctx context.Context, key string, fs ...Filter) ([
 		TotalDiscovered: len(snap.items),
 		ActiveLabels:    map[string]string{},
 	}
-	lane := SwimlaneFromContext(ctx)
+	var defaultLane, callLane string
+	var hasCallLane bool
 	apply := func(f Filter) {
 		n := len(ns)
 		ns = f.Apply(ctx, ns)
@@ -518,14 +524,26 @@ func (s *Selector) resolveSnap(ctx context.Context, key string, fs ...Filter) ([
 			d.ActiveLabels[f.Name()] = label
 		}
 	}
-	for _, f := range slices.Concat(s.filters, fs) {
+	for _, f := range s.filters {
 		if sf, ok := f.(swimlaneFilter); ok {
-			if lane == "" {
-				lane = sf.label
-			}
+			defaultLane = sf.label
 			continue
 		}
 		apply(f)
+	}
+	for _, f := range fs {
+		if sf, ok := f.(swimlaneFilter); ok {
+			callLane, hasCallLane = sf.label, true
+			continue
+		}
+		apply(f)
+	}
+	lane := defaultLane
+	if ctxLane := SwimlaneFromContext(ctx); ctxLane != "" {
+		lane = ctxLane
+	}
+	if hasCallLane {
+		lane = callLane
 	}
 	base := slices.Clone(ns)
 	apply(FilterSwimlane(lane))

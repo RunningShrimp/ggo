@@ -656,3 +656,89 @@ func TestOrderCancelExpirySKUBoundsAndPayTxError(t *testing.T) {
 		}
 	})
 }
+
+func TestOutboxIdempotencyKeyDistinctAcrossLifecycleAndDisabledMode(t *testing.T) {
+	t.Run("distinct_keys_per_topic", func(t *testing.T) {
+		env := setupEnv(t, "local")
+		ctx := t.Context()
+		created, err := env.mod.Service.Create(ctx, app.CreateCommand{
+			Actor:          app.Actor{Subject: "alice", Tenant: "t1"},
+			SKU:            "sku-book",
+			Quantity:       1,
+			IdempotencyKey: "idem-lifecycle",
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		if _, err := env.mod.Service.Pay(ctx, app.ActionCommand{
+			Actor:   app.Actor{Subject: "alice", Tenant: "t1"},
+			OrderID: created.ID,
+		}); err != nil {
+			t.Fatalf("Pay: %v", err)
+		}
+		pub := &capturePublisher{}
+		relay, err := outbox.NewRelay(outbox.WithStore(env.mod.Repo.Outbox), outbox.WithPublisher(pub), outbox.WithBatchSize(10))
+		if err != nil {
+			t.Fatalf("NewRelay: %v", err)
+		}
+		sent, _, _, err := relay.Flush(ctx)
+		if err != nil || sent != 2 || len(pub.msgs) != 2 {
+			t.Fatalf("Flush = (%d, %v), len=%d", sent, err, len(pub.msgs))
+		}
+		var inbox outbox.InboxStore = env.mod.Repo.Outbox
+		for _, m := range pub.msgs {
+			if m.IdempotencyKey == "" || m.IdempotencyKey == "idem-lifecycle" {
+				t.Fatalf("expected lifecycle-scoped idempotency key for %s, got %q", m.Topic, m.IdempotencyKey)
+			}
+			dup, err := inbox.MarkSeen(ctx, "billing", m.IdempotencyKey, time.Hour)
+			if err != nil || dup {
+				t.Fatalf("consumer deduplicated distinct event %s (key=%q): dup=%v err=%v", m.Topic, m.IdempotencyKey, dup, err)
+			}
+		}
+	})
+
+	t.Run("with_outbox_disabled_writes_zero_rows", func(t *testing.T) {
+		ctx := t.Context()
+		db, err := data.NewDB(ctx,
+			data.WithDriver("sqlite"),
+			data.WithDSN("file:"+filepath.Join(t.TempDir(), "mono.db")+"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)"),
+			data.WithMaxOpenConns(2),
+			data.WithMaxIdleConns(1),
+			data.WithConnMaxLifetime(5*time.Minute),
+			data.WithConnMaxIdleTime(time.Minute),
+		)
+		if err != nil {
+			t.Fatalf("open db: %v", err)
+		}
+		t.Cleanup(func() { _ = db.OnStop(context.Background()) })
+		local, err := pricing.NewLocal(pricing.WithCatalog(newCatalog()))
+		if err != nil {
+			t.Fatalf("local pricing: %v", err)
+		}
+		mod, err := order.NewModule(ctx, order.WithDB(db.SQL()), order.WithPricing(local), order.WithOutboxDisabled())
+		if err != nil {
+			t.Fatalf("NewModule: %v", err)
+		}
+		o, err := mod.Service.Create(ctx, app.CreateCommand{
+			Actor:    app.Actor{Subject: "alice", Tenant: "t1"},
+			SKU:      "sku-book",
+			Quantity: 1,
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		if _, err := mod.Service.Pay(ctx, app.ActionCommand{
+			Actor:   app.Actor{Subject: "alice", Tenant: "t1"},
+			OrderID: o.ID,
+		}); err != nil {
+			t.Fatalf("Pay: %v", err)
+		}
+		var count int
+		if err := db.SQL().QueryRowContext(ctx, `SELECT COUNT(1) FROM ggo_outbox`).Scan(&count); err != nil {
+			t.Fatalf("count outbox: %v", err)
+		}
+		if count != 0 {
+			t.Fatalf("expected 0 outbox rows with WithOutboxDisabled, got %d", count)
+		}
+	})
+}

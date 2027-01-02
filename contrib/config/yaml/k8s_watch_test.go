@@ -70,14 +70,14 @@ func TestK8sSourceAtomicSymlinkRotation(t *testing.T) {
 	s := newTestK8sSource(t, dir, "config.yaml", WithK8sName("mounted"))
 	ev, err := s.Load(t.Context())
 	checkK8s(t, err)
-	if s.Name() != "mounted" || string(ev.Data) != "key: old" || ev.Format != spi.FormatYAML {
+	if s.Name() != "mounted" || string(ev.Data) != `{"key":"old"}` || ev.Format != spi.FormatJSON {
 		t.Fatalf("initial snapshot: %v %s", ev, s.Name())
 	}
 	ch, err := s.Watch(t.Context())
 	checkK8s(t, err)
 	rotateK8s(t, dir, "..2026_12_12_00_00_01", "key: partial")
 	rotateK8s(t, dir, "..2026_12_12_00_00_02", "key: new")
-	expectK8sEvent(t, ch, spi.FormatYAML, "key: new")
+	expectK8sEvent(t, ch, spi.FormatJSON, `{"key":"new"}`)
 	rotateK8s(t, dir, "..2026_12_12_00_00_03", "key: new")
 	select {
 	case e := <-ch:
@@ -85,7 +85,7 @@ func TestK8sSourceAtomicSymlinkRotation(t *testing.T) {
 	case <-time.After(150 * time.Millisecond):
 	}
 	rotateK8s(t, dir, "..2026_12_12_00_00_04", "key: final")
-	expectK8sEvent(t, ch, spi.FormatYAML, "key: final")
+	expectK8sEvent(t, ch, spi.FormatJSON, `{"key":"final"}`)
 	checkK8s(t, s.OnStop(t.Context()))
 	if _, ok := <-ch; ok {
 		t.Fatal("event after shutdown")
@@ -141,12 +141,24 @@ func TestK8sSourcePlainDirectoryAndEmptyFiles(t *testing.T) {
 		t.Fatalf("expected empty JSON file to yield {}, got %q", ev.Data)
 	}
 
-	write("empty.yaml", "")
+	write("empty.yaml", "   \n")
 	ys := newTestK8sSource(t, dir, "empty.yaml")
 	yev, err := ys.Load(t.Context())
 	checkK8s(t, err)
-	if yev.Format != spi.FormatYAML || string(yev.Data) != "{}" {
-		t.Fatalf("expected empty YAML file to yield {}, got %+v", yev)
+	if yev.Format != spi.FormatJSON || string(yev.Data) != "{}" {
+		t.Fatalf("expected empty YAML file to yield FormatJSON {}, got %+v", yev)
+	}
+	write("bad.json", "{")
+	bs := newTestK8sSource(t, dir, "bad.json")
+	if _, err := bs.Load(t.Context()); err == nil {
+		t.Fatal("expected malformed JSON snapshot rejected")
+	}
+	write("ws.json", "  \n\t ")
+	ws := newTestK8sSource(t, dir, "ws.json")
+	wev, err := ws.Load(t.Context())
+	checkK8s(t, err)
+	if wev.Format != spi.FormatJSON || string(wev.Data) != "{}" {
+		t.Fatalf("expected whitespace-only JSON file to yield {}, got %+v", wev)
 	}
 
 	ch, err := s.Watch(t.Context())
@@ -295,8 +307,8 @@ func TestK8sDelayedReadRestartsDebounce(t *testing.T) {
 	checkK8s(t, err)
 	select {
 	case ev := <-out:
-		if elapsed := time.Since(start); elapsed < window || string(ev.Data) != "next" {
-			t.Fatalf("published %q after %v, want next after at least %v", ev.Data, elapsed, window)
+		if elapsed := time.Since(start); elapsed < window || ev.Format != spi.FormatJSON || string(ev.Data) != `"next"` {
+			t.Fatalf("published %+v after %v, want \"next\" FormatJSON after at least %v", ev, elapsed, window)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("replacement was never published")

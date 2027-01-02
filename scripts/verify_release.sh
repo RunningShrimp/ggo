@@ -11,7 +11,7 @@
 #   git show <TAG>:CHANGELOG.md     non-empty and its first version heading equals <TAG>;
 #   third-party notice file covers every direct external dependency across <TAG>:go.work modules;
 #   CLI version constant in <TAG>:cmd/ggo/main.go matches <TAG>;
-#   clean install: empty module + GOFLAGS=-mod=mod go get github.com/RunningShrimp/ggo/core@<TAG>.
+#   clean install: empty module + GOFLAGS=-mod=mod go get core, kit, cmd/ggo at <TAG>.
 #   (go mod download does not validate the declared module path, so it is not used here.)
 #
 # Exit codes: 0 pass; 1 release assets missing; 2 version or toolchain mismatch.
@@ -151,8 +151,8 @@ if [ "$HAS_TAG" -eq 1 ]; then
     done
     total_mods=$((pub_count+ex_count))
     ok "checked $pub_count publishable module tags for $TAG (skipped $ex_count internal examples modules)"
-    if [ "$total_mods" -ne 24 ]; then
-      note "tag $TAG has $total_mods workspace modules (current repository workspace has 24 modules)"
+    if [ "$total_mods" -ne 9 ]; then
+      note "tag $TAG has $total_mods workspace modules (current repository workspace has 9 modules)"
     fi
   fi
 fi
@@ -202,7 +202,8 @@ if [ "$HAS_TAG" -eq 1 ]; then
   else
     deptmp=$(mktemp -d)
     TMP_DIRS+=("$deptmp")
-    DEPS=""
+    DEPS_FILE="$deptmp/deps.tsv"
+    : > "$DEPS_FILE"
     for md in $MOD_DIRS; do
       if [ "$md" = "." ]; then gm_path="go.mod"; else gm_path="$md/go.mod"; fi
       gm=$(git_file "$gm_path")
@@ -220,27 +221,57 @@ import json, sys
 mod = sys.argv[1]
 d = json.load(sys.stdin)
 reqs = d.get("Require") or []
-print(" ".join(
-    r["Path"] for r in reqs
-    if not r.get("Indirect") and r["Path"] != mod and not r["Path"].startswith(mod + "/")
-))
+for r in reqs:
+    if not r.get("Indirect") and r["Path"] != mod and not r["Path"].startswith(mod + "/"):
+        print(r["Path"] + "\t" + r.get("Version", ""))
 ' "$MODULE"); then
         echo "[ERROR] python dependency extraction failed for $gm_path" >&2
         exit 2
       fi
-      if [ -n "$found" ]; then DEPS="$DEPS $found"; fi
+      if [ -n "$found" ]; then printf "%s\n" "$found" >> "$DEPS_FILE"; fi
     done
-    DEPS=$(printf "%s\n" $DEPS | sort -u | tr '\n' ' ')
-    if [ -z "${DEPS// /}" ]; then
+    sort -u -o "$DEPS_FILE" "$DEPS_FILE"
+    if [ ! -s "$DEPS_FILE" ]; then
       ok "no direct third-party dependencies to declare"
     else
-      for d in $DEPS; do
-        if printf "%s" "$NOTICE" | grep -Fq -- "$d"; then
-          ok "third-party notice covers $d"
+      notice_file="$deptmp/NOTICE.md"
+      printf "%s\n" "$NOTICE" > "$notice_file"
+      check_script="$deptmp/check_notice.py"
+      cat > "$check_script" <<'PY'
+import sys
+from pathlib import Path
+
+notice_path, deps_path = Path(sys.argv[1]), Path(sys.argv[2])
+entries = set()
+for raw_line in notice_path.read_text(encoding="utf-8", errors="replace").splitlines():
+    line = raw_line.strip()
+    if not line.startswith("|") or not line.endswith("|"):
+        continue
+    cols = [c.strip().strip(chr(96)) for c in line.strip("|").split("|")]
+    if len(cols) >= 2 and cols[0] and cols[1] and not cols[0].startswith("---"):
+        entries.add((cols[0], cols[1]))
+
+for line in deps_path.read_text(encoding="utf-8", errors="replace").splitlines():
+    if not line.strip():
+        continue
+    mod, ver = line.split("\t", 1)
+    if (mod, ver) in entries:
+        print(f"OK\t{mod}\t{ver}")
+    else:
+        print(f"MISSING\t{mod}\t{ver}")
+PY
+      if ! check_out=$(python3 "$check_script" "$notice_file" "$DEPS_FILE"); then
+        echo "[ERROR] python NOTICE table verification failed" >&2
+        exit 2
+      fi
+      while IFS=$'\t' read -r status dep ver; do
+        [ -z "$status" ] && continue
+        if [ "$status" = "OK" ]; then
+          ok "third-party notice covers $dep $ver"
         else
-          missing_ "third-party notice does not cover direct dependency $d"
+          missing_ "third-party notice table missing exact entry $dep $ver"
         fi
-      done
+      done <<< "$check_out"
     fi
   fi
 else
@@ -284,11 +315,17 @@ elif [ "$HAS_TAG" -eq 0 ]; then
 else
   probe=$(mktemp -d)
   TMP_DIRS+=("$probe")
-  if (cd "$probe" && GOWORK=off go mod init installprobe >/dev/null 2>&1 && GOWORK=off GOFLAGS=-mod=mod go get "$MODULE/core@$TAG" >/dev/null 2>&1); then
-    ok "clean install go get $MODULE/core@$TAG"
-  else
-    pending "module $MODULE/core@$TAG not installable (go get rejects the path, or the tag predates it; publish a new tag to close)"
+  if ! (cd "$probe" && GOWORK=off go mod init installprobe >/dev/null 2>&1); then
+    echo "[ERROR] failed to initialize install probe module" >&2
+    exit 2
   fi
+  for pkg in "$MODULE/core@$TAG" "$MODULE/kit@$TAG" "$MODULE/cmd/ggo@$TAG"; do
+    if (cd "$probe" && GOWORK=off GOFLAGS=-mod=mod go get "$pkg" >/dev/null 2>&1); then
+      ok "clean install go get $pkg"
+    else
+      pending "module $pkg not installable (go get rejects the path, or the tag predates it; publish a new tag to close)"
+    fi
+  done
 fi
 
 if [ "$mismatch" -gt 0 ]; then RC=2; elif [ "$missing" -gt 0 ]; then RC=1; else RC=0; fi

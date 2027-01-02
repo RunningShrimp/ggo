@@ -26,9 +26,10 @@ import (
 
 // Options configures the gGo MCP harness server.
 type Options struct {
-	Root        string
-	MaxChars    int
-	TestTimeout int
+	Root            string
+	MaxChars        int
+	TestTimeout     int
+	SmokeAllowPorts map[uint16]bool
 }
 
 // Option mutates Options when constructing a server with NewServer.
@@ -59,6 +60,22 @@ func WithTestTimeout(sec int) Option {
 	return checked(sec > 0, "test-timeout must be positive", func(o *Options) { o.TestTimeout = sec })
 }
 
+// WithSmokeAllowPorts permits ggo_smoke_call to reach otherwise blocked privileged or local service ports.
+func WithSmokeAllowPorts(ports ...int) Option {
+	return func(o *Options) error {
+		if o.SmokeAllowPorts == nil {
+			o.SmokeAllowPorts = map[uint16]bool{}
+		}
+		for _, p := range ports {
+			if p < 1 || p > 65535 {
+				return fmt.Errorf("invalid smoke allow port %d", p)
+			}
+			o.SmokeAllowPorts[uint16(p)] = true
+		}
+		return nil
+	}
+}
+
 type harness struct{ opts Options }
 
 // NewServer constructs an MCP server exposing the 6 gGo harness tools.
@@ -75,7 +92,7 @@ func NewServer(opts ...Option) (*sdkmcp.Server, error) {
 		return nil, fmt.Errorf("root %q is not a directory", o.Root)
 	}
 	h := &harness{opts: o}
-	srv := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "ggo-harness", Version: "1.7.0"}, nil)
+	srv := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "ggo-harness", Version: "1.8.0"}, nil)
 	sdkmcp.AddTool(srv, &sdkmcp.Tool{
 		Name: "ggo_check", Description: "Run analyzer gate (diff|audit).",
 	}, h.toolCheck)
@@ -99,13 +116,15 @@ func NewServer(opts ...Option) (*sdkmcp.Server, error) {
 }
 
 type checkIn struct {
-	Mode string `json:"mode,omitempty"`
-	Base string `json:"base,omitempty"`
+	Mode      string `json:"mode,omitempty"`
+	Base      string `json:"base,omitempty"`
+	Workspace *bool  `json:"workspace,omitempty"`
 }
 
 type mapIn struct {
-	Module   string `json:"module,omitempty"`
-	Snapshot string `json:"snapshot,omitempty"`
+	Module    string `json:"module,omitempty"`
+	Snapshot  string `json:"snapshot,omitempty"`
+	Workspace *bool  `json:"workspace,omitempty"`
 }
 
 type deltaIn struct {
@@ -148,6 +167,14 @@ type snapshotOut struct {
 	Endpoints []contract.Endpoint `json:"endpoints"`
 }
 
+func (h *harness) useWorkspace(override *bool) bool {
+	if override != nil {
+		return *override
+	}
+	fi, err := os.Stat(filepath.Join(h.opts.Root, "go.work"))
+	return err == nil && !fi.IsDir()
+}
+
 func (h *harness) toolCheck(
 	_ context.Context,
 	_ *sdkmcp.CallToolRequest,
@@ -158,14 +185,14 @@ func (h *harness) toolCheck(
 		return nil, analyzer.Report{}, errors.New("mode must be diff|audit")
 	}
 	rep, err := analyzer.Run(analyzer.Options{
-		Root: h.opts.Root, Mode: in.Mode, DiffBase: cmp.Or(in.Base, "HEAD"), MaxItems: 50, Now: time.Now(),
+		Root: h.opts.Root, Mode: in.Mode, DiffBase: cmp.Or(in.Base, "HEAD"),
+		Workspace: h.useWorkspace(in.Workspace), MaxItems: 50, Now: time.Now(),
 	})
 	if err != nil {
 		return nil, analyzer.Report{}, err
 	}
 	trimSlice(&rep.Violations, &rep.Truncated, &rep, h.opts.MaxChars)
 	trimSlice(&rep.PruneHints, &rep.Truncated, &rep, h.opts.MaxChars)
-	trimSlice(&rep.StaleFingerprints, &rep.Truncated, &rep, h.opts.MaxChars)
 	if err := ensureFits(&rep, h.opts.MaxChars, "check report"); err != nil {
 		return nil, analyzer.Report{}, err
 	}
@@ -177,7 +204,7 @@ func (h *harness) toolMap(
 	_ *sdkmcp.CallToolRequest,
 	in mapIn,
 ) (*sdkmcp.CallToolResult, contract.MapReport, error) {
-	rep, err := contract.Map(h.opts.Root, in.Module, in.Snapshot, h.opts.Root, false)
+	rep, err := contract.Map(h.opts.Root, in.Module, in.Snapshot, h.opts.Root, h.useWorkspace(in.Workspace))
 	if err != nil {
 		return nil, contract.MapReport{}, err
 	}
